@@ -244,6 +244,10 @@ function buildDefaultSettings() {
         sizePresets,
         randomRules: mergeDefaults(DEFAULT_RANDOM_RULES || { categories: [], mandatory: '', exclude: '' }, null),
         translation: mergeDefaults(DEFAULT_TRANSLATION || { provider: 'llm' }, null),
+        packs: {
+            mirror: 'raw',
+            customPrefix: '',
+        },
         capabilities: {
             apiUrl: '',
             fetchedAt: 0,
@@ -831,6 +835,27 @@ export function saveTranslationSettings(patch) {
     saveSettingsSoon();
     notifySettingsChange('translation');
     return settings.translation;
+}
+
+export function getPackSettings() {
+    const settings = getSettings();
+    const current = settings.packs && typeof settings.packs === 'object' ? settings.packs : {};
+    return {
+        mirror: ['raw', 'jsdelivr', 'custom'].includes(current.mirror) ? current.mirror : 'raw',
+        customPrefix: String(current.customPrefix ?? ''),
+    };
+}
+
+export function savePackSettings(patch = {}) {
+    const settings = getSettings();
+    const next = { ...getPackSettings(), ...patch };
+    settings.packs = {
+        mirror: ['raw', 'jsdelivr', 'custom'].includes(next.mirror) ? next.mirror : 'raw',
+        customPrefix: String(next.customPrefix ?? '').trim(),
+    };
+    saveSettingsSoon();
+    notifySettingsChange('packs');
+    return settings.packs;
 }
 
 export function getCapabilities() {

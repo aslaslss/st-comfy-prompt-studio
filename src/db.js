@@ -13,7 +13,10 @@
  */
 
 export const DB_NAME = 'st-comfy-prompt-studio';
-export const DB_VERSION = 1;
+// v2: adds the `packId` index on `tags` and `categories` so wordbook packs can
+// be counted and uninstalled without scanning every record. The upgrade is
+// additive (existing stores/records are untouched).
+export const DB_VERSION = 2;
 export const STORE_NAMES = Object.freeze({
     categories: 'categories',
     tags: 'tags',
@@ -40,12 +43,25 @@ function openDatabase() {
         const request = indexedDB.open(DB_NAME, DB_VERSION);
         request.onupgradeneeded = () => {
             const db = request.result;
+            const upgradeTx = request.transaction;
+            let categoryStore;
+            let tagStore;
             if (!db.objectStoreNames.contains(STORE_NAMES.categories)) {
-                db.createObjectStore(STORE_NAMES.categories, { keyPath: 'id' });
+                categoryStore = db.createObjectStore(STORE_NAMES.categories, { keyPath: 'id' });
+            } else {
+                categoryStore = upgradeTx.objectStore(STORE_NAMES.categories);
+            }
+            if (!categoryStore.indexNames.contains('packId')) {
+                categoryStore.createIndex('packId', 'packId', { unique: false });
             }
             if (!db.objectStoreNames.contains(STORE_NAMES.tags)) {
-                const store = db.createObjectStore(STORE_NAMES.tags, { keyPath: 'id' });
-                store.createIndex('categoryId', 'categoryId', { unique: false });
+                tagStore = db.createObjectStore(STORE_NAMES.tags, { keyPath: 'id' });
+                tagStore.createIndex('categoryId', 'categoryId', { unique: false });
+            } else {
+                tagStore = upgradeTx.objectStore(STORE_NAMES.tags);
+            }
+            if (!tagStore.indexNames.contains('packId')) {
+                tagStore.createIndex('packId', 'packId', { unique: false });
             }
             if (!db.objectStoreNames.contains(STORE_NAMES.promptPresets)) {
                 const store = db.createObjectStore(STORE_NAMES.promptPresets, { keyPath: 'id' });
@@ -148,8 +164,105 @@ export async function bulkPut(storeName, values) {
     });
 }
 
+function yieldToMainThread() {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Writes a large list in separate transactions so the UI can repaint between
+ * chunks. Used by the tag importer and wordbook pack installer.
+ *
+ * @param {string} storeName
+ * @param {object[]} values
+ * @param {{chunkSize?: number, onProgress?: (written: number, total: number) => void}} options
+ * @returns {Promise<number>} number of records written
+ */
+export async function bulkPutChunked(storeName, values, { chunkSize = 400, onProgress = null } = {}) {
+    const list = Array.isArray(values) ? values : [];
+    const size = Math.max(1, Math.min(5000, Number(chunkSize) || 400));
+    let written = 0;
+    for (let start = 0; start < list.length; start += size) {
+        const chunk = list.slice(start, start + size);
+        await withStore(storeName, 'readwrite', (store) => {
+            for (const value of chunk) store.put(value);
+            return chunk.length;
+        });
+        written += chunk.length;
+        if (typeof onProgress === 'function') {
+            try {
+                onProgress(written, list.length);
+            } catch {
+                // progress listeners must never abort an import
+            }
+        }
+        if (start + size < list.length) {
+            // Give the browser a chance to paint progress and handle input.
+            await yieldToMainThread();
+        }
+    }
+    return written;
+}
+
 export async function deleteRecord(storeName, key) {
     return withStore(storeName, 'readwrite', (store) => makeRequestPromise(store.delete(key)));
+}
+
+/**
+ * Deletes every tag that was imported by a wordbook pack (`tag.packId === packId`).
+ * Uses the `packId` index; falls back to a full scan when the index is missing.
+ * @returns {Promise<number>} deleted count
+ */
+export async function deleteTagsByPack(packId) {
+    const id = String(packId || '').trim();
+    if (!id) return 0;
+    const db = await openDatabase();
+    const tx = db.transaction(STORE_NAMES.tags, 'readwrite');
+    const done = transactionDone(tx);
+    const store = tx.objectStore(STORE_NAMES.tags);
+    let deleted = 0;
+    const deleteKeys = (keys) => {
+        for (const key of keys) {
+            store.delete(key);
+            deleted += 1;
+        }
+    };
+    if (store.indexNames.contains('packId')) {
+        const keys = await makeRequestPromise(store.index('packId').getAllKeys(IDBKeyRange.only(id)));
+        deleteKeys(keys);
+    } else {
+        const all = await makeRequestPromise(store.getAll());
+        deleteKeys(all.filter((tag) => tag?.packId === id).map((tag) => tag.id));
+    }
+    await done;
+    return deleted;
+}
+
+/**
+ * @returns {Promise<Record<string, number>>} packId → number of tags
+ */
+export async function getPackTagCounts() {
+    const tags = await getAll(STORE_NAMES.tags);
+    const counts = {};
+    for (const tag of tags) {
+        const packId = String(tag?.packId || '').trim();
+        if (!packId) continue;
+        counts[packId] = (counts[packId] || 0) + 1;
+    }
+    return counts;
+}
+
+/**
+ * Deletes categories by id (used when uninstalling a pack; the caller is
+ * responsible for making sure they are empty first).
+ * @returns {Promise<number>}
+ */
+export async function deleteCategoriesByIds(ids) {
+    const unique = Array.from(new Set((ids || []).filter(Boolean)));
+    if (!unique.length) return 0;
+    return withStore(STORE_NAMES.categories, 'readwrite', (store) => {
+        for (const id of unique) store.delete(id);
+        return unique.length;
+    });
 }
 
 export async function clearStore(storeName) {

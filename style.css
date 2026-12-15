@@ -3882,6 +3882,352 @@ body.cps-body-lock .cps-overlay {
     }
 }
 
+/* ==========================================================================
+   Aborted state, incremental grid, import progress, wordbook packs
+   ========================================================================== */
+
+.cps-status-aborted {
+    color: var(--cps-accent-strong);
+    border-color: rgba(224, 163, 93, 0.36);
+    background: var(--cps-accent-soft);
+}
+
+.cps-status-aborted::before {
+    background: var(--cps-accent);
+}
+
+.cps-progress-fill.is-aborted {
+    background: var(--cps-muted);
+}
+
+.cps-grid-more {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.cps-import-progress {
+    margin-top: 9px;
+    padding: 8px 10px;
+    border: 1px solid var(--cps-line-soft);
+    border-radius: 9px;
+    background: var(--cps-bg-raised);
+}
+
+.cps-import-progress[hidden] {
+    display: none;
+}
+
+.cps-import-progress-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 6px;
+    font-size: 11.5px;
+    color: var(--cps-ink-soft);
+}
+
+.cps-import-progress .cps-progress-track {
+    height: 7px;
+}
+
+.cps-packs {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.cps-packs-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.cps-packs-toolbar .cps-inline-field {
+    gap: 6px;
+    color: var(--cps-muted);
+    font-size: 11.5px;
+}
+
+.cps-packs-toolbar .cps-select {
+    width: auto;
+    min-width: 150px;
+}
+
+.cps-pack-prefix {
+    flex: 1 1 220px;
+    min-width: 160px;
+}
+
+.cps-packs-status {
+    padding: 7px 10px;
+    border: 1px dashed var(--cps-line);
+    border-radius: 8px;
+    background: var(--cps-bg-raised);
+}
+
+.cps-packs-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: min(56vh, 520px);
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.cps-pack-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--cps-line-soft);
+    border-radius: 10px;
+    background: var(--cps-panel-2);
+}
+
+.cps-pack-row.is-installed {
+    border-color: rgba(134, 199, 190, 0.4);
+}
+
+.cps-pack-row.is-busy {
+    border-color: var(--cps-accent);
+}
+
+.cps-pack-main {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.cps-pack-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cps-pack-title b {
+    font-size: 12.5px;
+    color: var(--cps-ink);
+}
+
+.cps-pill-local {
+    color: var(--cps-teal);
+    border-color: rgba(134, 199, 190, 0.35);
+    background: var(--cps-teal-soft);
+}
+
+.cps-pill-remote {
+    color: var(--cps-accent-strong);
+    border-color: rgba(224, 163, 93, 0.35);
+    background: var(--cps-accent-soft);
+}
+
+.cps-pack-state {
+    font-size: 10.5px;
+    color: var(--cps-muted);
+}
+
+.cps-pack-state.is-installed {
+    color: var(--cps-success);
+    font-weight: 600;
+}
+
+.cps-pack-file {
+    word-break: break-all;
+}
+
+.cps-pack-desc {
+    margin: 0;
+    color: var(--cps-ink-soft);
+    font-size: 11.5px;
+    line-height: 1.5;
+}
+
+.cps-pack-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 0 0 auto;
+}
+
+/* ==========================================================================
+   Light theme form controls — high-specificity overrides
+   SillyTavern's global CSS (select / textarea / .text_pole / input) can be
+   very aggressive; every control inside the extension is forced to the light
+   palette with !important and a higher specificity prefix.
+   ========================================================================== */
+
+.cps-overlay,
+.cps-dialog-overlay,
+.cps-modal-overlay,
+.cps-toast-stack {
+    color-scheme: dark;
+}
+
+.cps-overlay.cps-theme-light,
+.cps-light-theme .cps-dialog-overlay,
+.cps-light-theme .cps-modal-overlay,
+.cps-light-theme .cps-toast-stack {
+    color-scheme: light;
+}
+
+html body .cps-overlay.cps-theme-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html body .cps-overlay.cps-theme-light textarea,
+html body .cps-overlay.cps-theme-light select,
+html body.cps-light-theme .cps-dialog-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html body.cps-light-theme .cps-dialog-overlay textarea,
+html body.cps-light-theme .cps-dialog-overlay select,
+html body.cps-light-theme .cps-modal-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html body.cps-light-theme .cps-modal-overlay textarea,
+html body.cps-light-theme .cps-modal-overlay select {
+    background-color: var(--cps-bg-raised) !important;
+    color: var(--cps-ink) !important;
+    border: 1px solid var(--cps-line) !important;
+    -webkit-text-fill-color: var(--cps-ink);
+    caret-color: var(--cps-ink);
+    color-scheme: light;
+    text-shadow: none !important;
+    box-shadow: none;
+}
+
+html body .cps-overlay.cps-theme-light select option,
+html body.cps-light-theme .cps-dialog-overlay select option,
+html body.cps-light-theme .cps-modal-overlay select option {
+    background-color: #f8f5ee !important;
+    color: #1d222b !important;
+}
+
+html body .cps-overlay.cps-theme-light input::placeholder,
+html body .cps-overlay.cps-theme-light textarea::placeholder,
+html body.cps-light-theme .cps-dialog-overlay input::placeholder,
+html body.cps-light-theme .cps-dialog-overlay textarea::placeholder,
+html body.cps-light-theme .cps-modal-overlay input::placeholder,
+html body.cps-light-theme .cps-modal-overlay textarea::placeholder {
+    color: #6a7385 !important;
+    opacity: 1 !important;
+    -webkit-text-fill-color: #6a7385 !important;
+}
+
+html body .cps-overlay.cps-theme-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html body .cps-overlay.cps-theme-light textarea:focus,
+html body .cps-overlay.cps-theme-light select:focus,
+html body.cps-light-theme .cps-dialog-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html body.cps-light-theme .cps-dialog-overlay textarea:focus,
+html body.cps-light-theme .cps-dialog-overlay select:focus,
+html body.cps-light-theme .cps-modal-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html body.cps-light-theme .cps-modal-overlay textarea:focus,
+html body.cps-light-theme .cps-modal-overlay select:focus {
+    border-color: var(--cps-accent) !important;
+    background-color: var(--cps-panel-2) !important;
+    box-shadow: 0 0 0 3px var(--cps-accent-soft) !important;
+    outline: none !important;
+}
+
+html body .cps-overlay.cps-theme-light input[type="search"]::-webkit-search-cancel-button {
+    filter: none;
+}
+
+html body .cps-overlay.cps-theme-light .cps-searchbox,
+html body.cps-light-theme .cps-dialog-overlay .cps-searchbox,
+html body.cps-light-theme .cps-modal-overlay .cps-searchbox {
+    background-color: var(--cps-bg-raised) !important;
+    border-color: var(--cps-line) !important;
+}
+
+html body .cps-overlay.cps-theme-light .cps-searchbox input,
+html body.cps-light-theme .cps-dialog-overlay .cps-searchbox input,
+html body.cps-light-theme .cps-modal-overlay .cps-searchbox input {
+    background-color: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+}
+
+html body .cps-overlay.cps-theme-light .cps-code-editor,
+html body.cps-light-theme .cps-dialog-overlay .cps-code-editor,
+html body.cps-light-theme .cps-modal-overlay .cps-code-editor {
+    background-color: var(--cps-bg-raised) !important;
+    color: var(--cps-ink) !important;
+    border-color: var(--cps-line) !important;
+}
+
+html body.cps-light-theme .cps-dialog-overlay .cps-dialog,
+html body.cps-light-theme .cps-modal-overlay .cps-viz {
+    color: var(--cps-ink);
+}
+
+html body.cps-light-theme .cps-dialog-overlay .cps-dialog-head,
+html body.cps-light-theme .cps-modal-overlay .cps-viz-head,
+html body.cps-light-theme .cps-modal-overlay .cps-viz-inspector {
+    color: var(--cps-ink);
+}
+
+/* ==========================================================================
+   Very narrow screens (≤480px): keep every header action reachable without
+   horizontal scrolling.
+   ========================================================================== */
+
+@media (max-width: 480px) {
+    .cps-header {
+        gap: 6px;
+        padding: 6px 6px;
+        overflow-x: visible;
+    }
+
+    .cps-brand {
+        gap: 0;
+    }
+
+    .cps-brand-copy {
+        display: none;
+    }
+
+    .cps-brand-mark {
+        display: grid;
+        width: 26px;
+        height: 26px;
+        flex: 0 0 26px;
+    }
+
+    .cps-brand-mark svg {
+        width: 16px;
+        height: 16px;
+    }
+
+    .cps-tabs {
+        margin-left: 0;
+        padding: 2px;
+        gap: 0;
+    }
+
+    .cps-tab {
+        padding: 6px 8px;
+        font-size: 10.5px;
+    }
+
+    .cps-header-actions {
+        margin-left: auto;
+        gap: 0;
+    }
+
+    .cps-header-actions .cps-icon-btn,
+    .cps-header-btn {
+        min-width: 28px;
+        min-height: 28px;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .cps-shell,
     .cps-dialog,
