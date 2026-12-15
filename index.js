@@ -1,0 +1,278 @@
+/**
+ * SillyTavern UI extension entry point.
+ *
+ * Lifecycle contract: manifest hooks (SillyTavern 1.18+) call onActivate,
+ * onDisable and onClean. The extension never auto-opens the workbench and never
+ * seeds a default tag library or example workflow.
+ *
+ * Host entry points:
+ *  - #extensionsMenu  → "ComfyUI 全能提示词工作台"
+ *  - #extensions_settings → a compact status card + open button
+ */
+import { createStudio, destroyStudio, getStudio } from './src/ui.js';
+import { initSettings, clearSettings } from './src/profileManager.js';
+import { wipeDatabase, closeDatabase } from './src/db.js';
+import { toast } from './src/uiKit.js';
+
+const MODULE_NAME = 'st-comfy-prompt-studio';
+const MENU_ID = 'cps-menu-entry';
+const MENU_CONTAINER_ID = 'cps-menu-container';
+const SETTINGS_CARD_ID = 'cps-settings-card';
+const APP_READY_EVENT = 'app_ready';
+
+let initialized = false;
+let active = false;
+let menuRetryTimer = null;
+let menuRetries = 0;
+let appReadyHandler = null;
+let documentReadyHandler = null;
+
+function getContext() {
+    try {
+        if (typeof SillyTavern !== 'undefined' && SillyTavern?.getContext) {
+            return SillyTavern.getContext();
+        }
+    } catch (error) {
+        console.warn(`[${MODULE_NAME}] getContext failed`, error);
+    }
+    return null;
+}
+
+function ensureStudio() {
+    return getStudio() || createStudio();
+}
+
+async function openWorkbench(tab = '') {
+    if (!active) return;
+    try {
+        const app = ensureStudio();
+        await app.open(tab);
+    } catch (error) {
+        console.error(`[${MODULE_NAME}] open failed`, error);
+        toast(error?.message || String(error), 'error', { title: '无法打开提示词工作台' });
+    }
+}
+
+function statusText() {
+    const app = getStudio();
+    if (!app?.booted) return '打开后载入配置';
+    try {
+        const profile = app.currentProfile();
+        return profile ? `${profile.name}` : '尚未配置';
+    } catch {
+        return '尚未配置';
+    }
+}
+
+function updateEntryStatus() {
+    const status = document.getElementById('cps-menu-status');
+    if (status) status.textContent = statusText();
+    const cardStatus = document.getElementById('cps-card-status');
+    if (cardStatus) cardStatus.textContent = status ? `当前：${status}` : '';
+}
+
+function ensureMenuEntry() {
+    if (!active) return false;
+    if (document.getElementById(MENU_ID)) return true;
+    const menu = document.getElementById('extensionsMenu');
+    if (!menu) return false;
+    const container = document.createElement('div');
+    container.id = MENU_CONTAINER_ID;
+    container.className = 'extension_container';
+    const button = document.createElement('div');
+    button.id = MENU_ID;
+    button.className = 'menu_button menu_button_icon cps-menu-entry';
+    button.setAttribute('role', 'button');
+    button.setAttribute('tabindex', '0');
+    button.title = '打开 ComfyUI 全能提示词工作台';
+    button.innerHTML = `
+        <i class="fa-solid fa-camera-retro" aria-hidden="true"></i>
+        <span>ComfyUI 全能提示词工作台</span>
+        <span class="cps-menu-status" id="cps-menu-status">打开后载入配置</span>`;
+    button.addEventListener('click', () => {
+        openWorkbench();
+    });
+    button.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openWorkbench();
+        }
+    });
+    container.appendChild(button);
+    menu.appendChild(container);
+    return true;
+}
+
+function ensureSettingsCard() {
+    if (!active) return false;
+    if (document.getElementById(SETTINGS_CARD_ID)) return true;
+    const container = document.getElementById('extensions_settings');
+    if (!container) return false;
+    const card = document.createElement('div');
+    card.id = SETTINGS_CARD_ID;
+    card.className = 'cps-settings-card';
+    card.innerHTML = `
+        <div class="cps-settings-card-head">
+            <div>
+                <b>ComfyUI 全能提示词工作台</b>
+                <span id="cps-card-status" class="cps-settings-card-status">打开后载入配置</span>
+            </div>
+            <button type="button" class="menu_button cps-open-button" id="cps-open-button">
+                <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+                <span>打开</span>
+            </button>
+        </div>
+        <div class="cps-settings-card-grid">
+            <div class="cps-settings-card-row">
+                <span class="cps-settings-card-label">当前配置档</span>
+                <span class="cps-settings-card-value" id="cps-settings-profile">尚未配置</span>
+            </div>
+            <div class="cps-settings-card-row">
+                <span class="cps-settings-card-label">连接状态</span>
+                <span class="cps-settings-card-value"><span class="cps-settings-card-dot" id="cps-settings-connection-dot"></span><span id="cps-settings-connection">未刷新连接</span></span>
+            </div>
+        </div>`;
+    card.querySelector('#cps-open-button')?.addEventListener('click', () => openWorkbench());
+    container.prepend(card);
+    return true;
+}
+
+function retryEntryPoints() {
+    if (!active) return;
+    const menuOk = ensureMenuEntry();
+    const cardOk = ensureSettingsCard();
+    updateEntryStatus();
+    if (menuOk && cardOk) {
+        if (menuRetryTimer) {
+            clearTimeout(menuRetryTimer);
+            menuRetryTimer = null;
+        }
+        bootStatus().catch((error) => {
+            console.warn(`[${MODULE_NAME}] initial boot failed`, error);
+        });
+        return;
+    }
+    menuRetries += 1;
+    if (menuRetries < 30) {
+        menuRetryTimer = setTimeout(retryEntryPoints, 400);
+    }
+}
+
+async function bootStatus() {
+    if (!active) return;
+    const app = ensureStudio();
+    try {
+        await app.boot();
+        updateEntryStatus();
+    } catch (error) {
+        console.error(`[${MODULE_NAME}] boot failed`, error);
+        const cardStatus = document.getElementById('cps-card-status');
+        if (cardStatus) cardStatus.textContent = '载入失败，打开控制台查看错误';
+    }
+}
+
+function scheduleEntryPoints() {
+    if (!active) return;
+    if (document.readyState === 'loading') {
+        documentReadyHandler = () => retryEntryPoints();
+        document.addEventListener('DOMContentLoaded', documentReadyHandler, { once: true });
+    } else {
+        retryEntryPoints();
+    }
+    const ctx = getContext();
+    const eventTypes = ctx?.eventTypes || ctx?.event_types;
+    const readyEvent = eventTypes?.APP_READY || APP_READY_EVENT;
+    if (ctx?.eventSource && !appReadyHandler) {
+        appReadyHandler = () => retryEntryPoints();
+        ctx.eventSource.on(readyEvent, appReadyHandler);
+    }
+}
+
+function removeEntryPoints() {
+    if (menuRetryTimer) {
+        clearTimeout(menuRetryTimer);
+        menuRetryTimer = null;
+    }
+    document.getElementById(MENU_CONTAINER_ID)?.remove();
+    document.getElementById(SETTINGS_CARD_ID)?.remove();
+    documentReadyHandler && document.removeEventListener('DOMContentLoaded', documentReadyHandler);
+    documentReadyHandler = null;
+    const ctx = getContext();
+    if (ctx?.eventSource && appReadyHandler) {
+        ctx.eventSource.removeListener?.(ctx.eventTypes?.APP_READY || ctx.event_types?.APP_READY || APP_READY_EVENT, appReadyHandler);
+        ctx.eventSource.off?.(ctx.eventTypes?.APP_READY || ctx.event_types?.APP_READY || APP_READY_EVENT, appReadyHandler);
+        appReadyHandler = null;
+    }
+    for (const overlay of document.querySelectorAll('.cps-dialog-overlay, .cps-modal-overlay')) {
+        overlay.remove();
+    }
+    document.querySelector('.cps-toast-stack')?.remove();
+    document.body.classList.remove('cps-body-lock', 'cps-light-theme');
+}
+
+/* -------------------------------------------------------------------------- */
+/* Lifecycle hooks (manifest.hooks)                                           */
+/* -------------------------------------------------------------------------- */
+
+export function onActivate() {
+    if (initialized && active) return;
+    const ctx = getContext();
+    if (!ctx?.extensionSettings) {
+        console.error(`[${MODULE_NAME}] SillyTavern context is unavailable; extension cannot initialize.`);
+        return;
+    }
+    initSettings();
+    initialized = true;
+    active = true;
+    menuRetries = 0;
+    globalThis.ComfyPromptStudio = {
+        get version() {
+            return '1.0.0';
+        },
+        open: (tab = '') => openWorkbench(tab),
+        close: () => getStudio()?.close(),
+        get app() {
+            return getStudio() || null;
+        },
+        boot: () => bootStatus(),
+    };
+    scheduleEntryPoints();
+}
+
+export function onDisable() {
+    active = false;
+    initialized = false;
+    removeEntryPoints();
+    destroyStudio();
+    delete globalThis.ComfyPromptStudio;
+    console.info(`[${MODULE_NAME}] disabled; settings and IndexedDB data preserved.`);
+}
+
+export async function onClean() {
+    active = false;
+    initialized = false;
+    removeEntryPoints();
+    // Tear down the mounted workbench and its queue so no in-memory UI
+    // instance survives a "clean extension data" action.
+    destroyStudio();
+    try {
+        await wipeDatabase();
+    } catch (error) {
+        console.warn(`[${MODULE_NAME}] could not wipe IndexedDB`, error);
+    } finally {
+        try {
+            await closeDatabase();
+        } catch {
+            // ignore
+        }
+    }
+    clearSettings();
+    try {
+        const ctx = getContext();
+        ctx?.saveSettingsDebounced?.();
+    } catch {
+        // ignore
+    }
+    delete globalThis.ComfyPromptStudio;
+    console.info(`[${MODULE_NAME}] extension data cleaned.`);
+}

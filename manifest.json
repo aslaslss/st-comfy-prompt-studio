@@ -1,0 +1,15 @@
+{
+    "display_name": "ComfyUI 全能提示词工作台",
+    "loading_order": 110,
+    "js": "index.js",
+    "css": "style.css",
+    "author": "Comfy Prompt Studio contributors",
+    "version": "1.0.0",
+    "auto_update": false,
+    "minimum_client_version": "1.18.0",
+    "hooks": {
+        "activate": "onActivate",
+        "disable": "onDisable",
+        "clean": "onClean"
+    }
+}

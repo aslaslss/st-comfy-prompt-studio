@@ -1,0 +1,628 @@
+/**
+ * Lightweight native SVG workflow topology viewer.
+ *
+ *  - parses ComfyUI API-format links [nodeId, outputIndex]
+ *  - automatic layered layout
+ *  - zoom / pan / fit
+ *  - click a node to highlight its upstream (ancestors) and downstream nodes
+ *  - edit primitive node inputs in a side inspector
+ *
+ * No external drawing library is used.
+ */
+import {
+    findWorkflowNodes,
+    getNodeNeighborhood,
+    getWorkflowPlaceholderUsage,
+    validateWorkflowJson,
+} from './workflowEngine.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const NODE_WIDTH = 224;
+const NODE_HEIGHT = 134;
+const X_GAP = 76;
+const Y_GAP = 30;
+const PADDING = 40;
+let activeVisualizer = null;
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function isLink(value) {
+    return Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && Number.isInteger(value[1]);
+}
+
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function clone(value) {
+    return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+}
+
+function familyForClass(classType) {
+    const name = String(classType || '');
+    if (/text.*encode|prompt|conditioning/i.test(name)) return 'text';
+    if (/sampler|ksample/i.test(name)) return 'sampler';
+    if (/checkpoint|unet|loader|vae|clip/i.test(name)) return 'loader';
+    if (/lora/i.test(name)) return 'lora';
+    if (/save|preview|image/i.test(name)) return 'output';
+    if (/latent|empty/i.test(name)) return 'latent';
+    return 'misc';
+}
+
+function truncate(value, max = 28) {
+    const text = String(value ?? '');
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function formatValue(value) {
+    if (isLink(value)) return `← #${value[0]}.${value[1]}`;
+    if (typeof value === 'boolean') return value ? 'true' : 'false';
+    if (typeof value === 'number') return String(value);
+    if (typeof value === 'string') return truncate(value, 26);
+    if (Array.isArray(value)) return `[${value.length}]`;
+    if (isPlainObject(value)) return '{…}';
+    return String(value);
+}
+
+function graphDepth(nodes) {
+    const depth = new Map();
+    const visiting = new Set();
+    const compute = (id) => {
+        if (depth.has(id)) return depth.get(id);
+        if (visiting.has(id)) return 0;
+        visiting.add(id);
+        const node = nodes.get(id);
+        let value = 0;
+        for (const input of Object.values(node?.inputs || {})) {
+            if (isLink(input)) {
+                const parentId = String(input[0]);
+                if (nodes.has(parentId)) value = Math.max(value, compute(parentId) + 1);
+            }
+        }
+        visiting.delete(id);
+        depth.set(id, value);
+        return value;
+    };
+    for (const id of nodes.keys()) compute(id);
+    return depth;
+}
+
+/**
+ * Creates the overlay, SVG, inspector, pan/zoom handlers, and graph renderer.
+ * @param {object|string} workflowInput
+ * @param {{title?: string, onApply?: (workflow: object) => void, onNotify?: (message: string, type?: string) => void}} options
+ */
+export function openWorkflowVisualizer(workflowInput, { title = '工作流可视化', onApply = null, onNotify = null } = {}) {
+    activeVisualizer?.close();
+    const notify = typeof onNotify === 'function' ? onNotify : () => {};
+    const validation = validateWorkflowJson(workflowInput);
+    if (!validation.ok) {
+        const message = validation.error || '工作流 JSON 无法解析。';
+        notify(message, 'error');
+        throw new Error(message);
+    }
+
+    let workflow = clone(validation.workflow);
+    let selectedNodeId = '';
+    let scale = 1;
+    let translateX = 0;
+    let translateY = 0;
+    let nodePositions = new Map();
+    let nodeGroups = new Map();
+    let edgePaths = [];
+    let schemaWarnings = validation.warnings || [];
+
+    const overlay = document.createElement('div');
+    overlay.className = 'cps-modal-overlay cps-viz-overlay';
+    overlay.innerHTML = `
+        <div class="cps-viz" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+            <header class="cps-viz-head">
+                <div class="cps-viz-head-main">
+                    <b>${escapeHtml(title)}</b>
+                    <span class="cps-meta cps-viz-count"></span>
+                </div>
+                <div class="cps-viz-tools">
+                    <button type="button" class="cps-icon-btn" data-viz-action="zoom-out" title="缩小"><i class="fa-solid fa-minus"></i></button>
+                    <span class="cps-viz-zoom">100%</span>
+                    <button type="button" class="cps-icon-btn" data-viz-action="zoom-in" title="放大"><i class="fa-solid fa-plus"></i></button>
+                    <button type="button" class="cps-btn cps-btn-ghost" data-viz-action="fit">适配</button>
+                    <button type="button" class="cps-btn cps-btn-ghost" data-viz-action="reset">100%</button>
+                    <button type="button" class="cps-icon-btn" data-viz-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+            </header>
+            <div class="cps-viz-body">
+                <div class="cps-viz-stage">
+                    <svg class="cps-viz-svg" xmlns="${SVG_NS}" tabindex="0" aria-label="节点拓扑画布"></svg>
+                    <div class="cps-viz-hint">拖拽画布平移 · 滚轮缩放 · 点击节点查看上下游</div>
+                </div>
+                <aside class="cps-viz-inspector" aria-label="节点参数"></aside>
+            </div>
+            <footer class="cps-viz-foot">
+                <div class="cps-viz-warning"></div>
+                <div class="cps-form-actions">
+                    <button type="button" class="cps-btn cps-btn-ghost" data-viz-action="close">取消</button>
+                    <button type="button" class="cps-btn cps-btn-primary" data-viz-action="apply">应用修改</button>
+                </div>
+            </footer>
+        </div>`;
+
+    const svg = overlay.querySelector('.cps-viz-svg');
+    const stage = overlay.querySelector('.cps-viz-stage');
+    const inspector = overlay.querySelector('.cps-viz-inspector');
+    const zoomLabel = overlay.querySelector('.cps-viz-zoom');
+    const countLabel = overlay.querySelector('.cps-viz-count');
+    const warningBox = overlay.querySelector('.cps-viz-warning');
+    const warningTexts = [...schemaWarnings];
+    const graph = svg.appendChild(document.createElementNS(SVG_NS, 'g'));
+    graph.classList.add('cps-viz-graph');
+    const defs = svg.appendChild(document.createElementNS(SVG_NS, 'defs'));
+    defs.innerHTML = `
+        <marker id="cps-viz-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" class="cps-viz-arrow-head"></path>
+        </marker>`;
+
+    const updateZoomLabel = () => {
+        zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+    };
+
+    const applyTransform = () => {
+        graph.setAttribute('transform', `translate(${translateX} ${translateY}) scale(${scale})`);
+        updateZoomLabel();
+    };
+
+    const svgPoint = (event) => {
+        const rect = svg.getBoundingClientRect();
+        return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    };
+
+    const zoomAt = (delta, cx, cy) => {
+        const oldScale = scale;
+        const nextScale = Math.max(0.22, Math.min(2.2, oldScale * delta));
+        if (nextScale === oldScale) return;
+        const point = { x: Number.isFinite(cx) ? cx : svg.clientWidth / 2, y: Number.isFinite(cy) ? cy : svg.clientHeight / 2 };
+        translateX = point.x - ((point.x - translateX) / oldScale) * nextScale;
+        translateY = point.y - ((point.y - translateY) / oldScale) * nextScale;
+        scale = nextScale;
+        applyTransform();
+    };
+
+    const fitToView = () => {
+        let maxX = 0;
+        let maxY = 0;
+        for (const position of nodePositions.values()) {
+            maxX = Math.max(maxX, position.x + NODE_WIDTH);
+            maxY = Math.max(maxY, position.y + NODE_HEIGHT);
+        }
+        const width = Math.max(1, maxX + PADDING);
+        const height = Math.max(1, maxY + PADDING);
+        const viewportW = Math.max(200, svg.clientWidth || stage.clientWidth);
+        const viewportH = Math.max(200, svg.clientHeight || stage.clientHeight);
+        scale = Math.max(0.22, Math.min(1.5, Math.min((viewportW - 40) / width, (viewportH - 40) / height)));
+        translateX = Math.max(16, (viewportW - width * scale) / 2);
+        translateY = Math.max(16, (viewportH - height * scale) / 2);
+        applyTransform();
+    };
+
+    const resetZoom = () => {
+        scale = 1;
+        translateX = 20;
+        translateY = 20;
+        applyTransform();
+    };
+
+    function buildLayout() {
+        const nodes = new Map(findWorkflowNodes(workflow).map(({ id, node }) => [String(id), node]));
+        const depth = graphDepth(nodes);
+        const layers = new Map();
+        for (const [id, node] of nodes.entries()) {
+            const d = depth.get(id) || 0;
+            if (!layers.has(d)) layers.set(d, []);
+            layers.get(d).push({ id, node });
+        }
+        nodePositions = new Map();
+        for (const [d, items] of [...layers.entries()].sort((a, b) => a[0] - b[0])) {
+            items.sort((a, b) => {
+                const ax = Number(a.id);
+                const bx = Number(b.id);
+                if (Number.isFinite(ax) && Number.isFinite(bx)) return ax - bx;
+                return String(a.id).localeCompare(String(b.id));
+            });
+            for (let row = 0; row < items.length; row += 1) {
+                nodePositions.set(items[row].id, {
+                    x: PADDING + d * (NODE_WIDTH + X_GAP),
+                    y: PADDING + row * (NODE_HEIGHT + Y_GAP),
+                    depth: d,
+                });
+            }
+        }
+    }
+
+    function renderEdges() {
+        for (const path of edgePaths) path.remove();
+        edgePaths = [];
+        for (const [targetId, node] of Object.entries(workflow)) {
+            if (!isPlainObject(node)) continue;
+            for (const [inputName, value] of Object.entries(node.inputs || {})) {
+                if (!isLink(value)) continue;
+                const sourceId = String(value[0]);
+                const sourcePosition = nodePositions.get(sourceId);
+                const targetPosition = nodePositions.get(targetId);
+                if (!sourcePosition || !targetPosition) continue;
+                const startX = sourcePosition.x + NODE_WIDTH;
+                const startY = sourcePosition.y + NODE_HEIGHT / 2;
+                const endX = targetPosition.x;
+                const endY = targetPosition.y + NODE_HEIGHT / 2;
+                const distance = Math.max(40, Math.abs(endX - startX));
+                const path = document.createElementNS(SVG_NS, 'path');
+                path.setAttribute('d', `M ${startX} ${startY} C ${startX + distance * 0.45} ${startY}, ${endX - distance * 0.45} ${endY}, ${endX} ${endY}`);
+                path.classList.add('cps-viz-edge');
+                path.setAttribute('marker-end', 'url(#cps-viz-arrow)');
+                path.dataset.source = sourceId;
+                path.dataset.target = targetId;
+                path.dataset.input = inputName;
+                graph.appendChild(path);
+                edgePaths.push(path);
+            }
+        }
+    }
+
+    function nodeParameterPreview(node, limit = 3) {
+        const inputs = Object.entries(node.inputs || {}).filter(([key]) => !/^(clip|model|vae|positive|negative|samples|images|latent_image)$/i.test(key));
+        return inputs.slice(0, limit);
+    }
+
+    function renderNodes() {
+        for (const group of nodeGroups.values()) group.remove();
+        nodeGroups = new Map();
+        for (const [id, position] of nodePositions.entries()) {
+            const node = workflow[id];
+            if (!isPlainObject(node)) continue;
+            const group = document.createElementNS(SVG_NS, 'g');
+            group.classList.add('cps-viz-node', `cps-viz-family-${familyForClass(node.class_type)}`);
+            group.setAttribute('transform', `translate(${position.x} ${position.y})`);
+            group.dataset.nodeId = id;
+            group.setAttribute('role', 'button');
+            group.setAttribute('tabindex', '0');
+            group.setAttribute('aria-label', `节点 ${id}：${node.class_type}`);
+
+            const body = document.createElementNS(SVG_NS, 'rect');
+            body.setAttribute('width', NODE_WIDTH);
+            body.setAttribute('height', NODE_HEIGHT);
+            body.classList.add('cps-viz-node-bg');
+            group.appendChild(body);
+
+            const accent = document.createElementNS(SVG_NS, 'rect');
+            accent.setAttribute('width', 4);
+            accent.setAttribute('height', NODE_HEIGHT);
+            accent.classList.add('cps-viz-node-accent');
+            group.appendChild(accent);
+
+            const title = document.createElementNS(SVG_NS, 'text');
+            title.setAttribute('x', 14);
+            title.setAttribute('y', 24);
+            title.classList.add('cps-viz-node-title');
+            title.textContent = truncate(node._meta?.title || node.class_type, 25);
+            group.appendChild(title);
+
+            const idText = document.createElementNS(SVG_NS, 'text');
+            idText.setAttribute('x', NODE_WIDTH - 12);
+            idText.setAttribute('y', 24);
+            idText.setAttribute('text-anchor', 'end');
+            idText.classList.add('cps-viz-node-id');
+            idText.textContent = `#${id}`;
+            group.appendChild(idText);
+
+            const classText = document.createElementNS(SVG_NS, 'text');
+            classText.setAttribute('x', 14);
+            classText.setAttribute('y', 42);
+            classText.classList.add('cps-viz-node-class');
+            classText.textContent = truncate(node.class_type, 30);
+            group.appendChild(classText);
+
+            const inputs = nodeParameterPreview(node);
+            if (inputs.length) {
+                inputs.forEach(([key, value], row) => {
+                    const text = document.createElementNS(SVG_NS, 'text');
+                    text.setAttribute('x', 14);
+                    text.setAttribute('y', 60 + row * 16);
+                    text.classList.add('cps-viz-node-param');
+                    text.textContent = `${key}: ${formatValue(value)}`;
+                    group.appendChild(text);
+                });
+            } else {
+                const text = document.createElementNS(SVG_NS, 'text');
+                text.setAttribute('x', 14);
+                text.setAttribute('y', 62);
+                text.classList.add('cps-viz-node-param');
+                text.textContent = '（没有可显示的参数）';
+                group.appendChild(text);
+            }
+
+            const usage = getWorkflowPlaceholderUsage(node.inputs || {});
+            if (usage.tokens.length) {
+                const badge = document.createElementNS(SVG_NS, 'text');
+                badge.setAttribute('x', 14);
+                badge.setAttribute('y', NODE_HEIGHT - 12);
+                badge.classList.add('cps-viz-node-badge');
+                badge.textContent = `${usage.tokens.slice(0, 2).join(' ')}${usage.tokens.length > 2 ? ` +${usage.tokens.length - 2}` : ''}`;
+                group.appendChild(badge);
+            }
+
+            group.addEventListener('click', (event) => {
+                event.stopPropagation();
+                if (wasDragging) return;
+                selectNode(id);
+            });
+            group.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    selectNode(id);
+                }
+            });
+            graph.appendChild(group);
+            nodeGroups.set(id, group);
+        }
+    }
+
+    function clearHighlight() {
+        for (const group of nodeGroups.values()) {
+            group.classList.remove('is-selected', 'is-upstream', 'is-downstream', 'is-dimmed');
+        }
+        for (const path of edgePaths) path.classList.remove('is-upstream', 'is-downstream', 'is-dimmed');
+    }
+
+    function highlightNode(nodeId) {
+        clearHighlight();
+        if (!nodeId) return;
+        const { upstream, downstream } = getNodeNeighborhood(workflow, nodeId);
+        for (const [id, group] of nodeGroups.entries()) {
+            group.classList.remove('is-selected', 'is-upstream', 'is-downstream', 'is-dimmed');
+            if (id === nodeId) group.classList.add('is-selected');
+            else if (upstream.has(id)) group.classList.add('is-upstream');
+            else if (downstream.has(id)) group.classList.add('is-downstream');
+            else group.classList.add('is-dimmed');
+        }
+        for (const path of edgePaths) {
+            path.classList.remove('is-upstream', 'is-downstream', 'is-dimmed');
+            const inUpstream = upstream.has(path.dataset.source) || upstream.has(path.dataset.target) || path.dataset.target === nodeId;
+            const inDownstream = downstream.has(path.dataset.source) || downstream.has(path.dataset.target) || path.dataset.source === nodeId;
+            if (inUpstream && inDownstream) path.classList.add('is-upstream');
+            else if (inDownstream) path.classList.add('is-downstream');
+            else if (inUpstream) path.classList.add('is-upstream');
+            else path.classList.add('is-dimmed');
+        }
+    }
+
+    function renderInspector() {
+        if (!selectedNodeId || !workflow[selectedNodeId]) {
+            inspector.innerHTML = `
+                <div class="cps-viz-empty">
+                    <div class="cps-viz-empty-mark">◇</div>
+                    <b>还没有选中节点</b>
+                    <p>点击任意节点查看参数、占位符状态和上下游连接。</p>
+                </div>`;
+            return;
+        }
+        const node = workflow[selectedNodeId];
+        const usage = getWorkflowPlaceholderUsage(node.inputs || {});
+        const { upstream, downstream } = getNodeNeighborhood(workflow, selectedNodeId);
+        const inputRows = Object.entries(node.inputs || {}).map(([key, value]) => {
+            if (isLink(value)) {
+                const sourceId = String(value[0]);
+                return `
+                    <div class="cps-viz-field">
+                        <label>${escapeHtml(key)}</label>
+                        <div class="cps-viz-link-row">
+                            <span class="cps-viz-link">← #${escapeHtml(sourceId)} 输出 ${value[1]}</span>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-jump="${escapeHtml(sourceId)}">定位上游</button>
+                        </div>
+                    </div>`;
+            }
+            if (typeof value === 'boolean') {
+                return `
+                    <div class="cps-viz-field">
+                        <label>${escapeHtml(key)}</label>
+                        <label class="cps-switch"><input type="checkbox" data-edit-field="${escapeHtml(key)}" data-edit-type="boolean" ${value ? 'checked' : ''}><span></span></label>
+                    </div>`;
+            }
+            if (typeof value === 'number') {
+                return `
+                    <div class="cps-viz-field">
+                        <label>${escapeHtml(key)}</label>
+                        <input type="number" step="any" data-edit-field="${escapeHtml(key)}" data-edit-type="number" value="${escapeHtml(value)}">
+                    </div>`;
+            }
+            if (typeof value === 'string') {
+                const isLong = value.length > 52 || value.includes('\n');
+                const placeholder = value.trim().match(/^%[a-z_]+%$/)?.[0] || '';
+                return `
+                    <div class="cps-viz-field ${placeholder ? 'has-placeholder' : ''}">
+                        <label>${escapeHtml(key)}${placeholder ? `<span class="cps-pill cps-pill-accent">${escapeHtml(placeholder)}</span>` : ''}</label>
+                        ${isLong
+        ? `<textarea rows="3" data-edit-field="${escapeHtml(key)}" data-edit-type="string">${escapeHtml(value)}</textarea>`
+        : `<input type="text" data-edit-field="${escapeHtml(key)}" data-edit-type="string" value="${escapeHtml(value)}">`}
+                    </div>`;
+            }
+            return `
+                <div class="cps-viz-field">
+                    <label>${escapeHtml(key)} <span class="cps-meta">JSON</span></label>
+                    <textarea rows="3" data-edit-field="${escapeHtml(key)}" data-edit-type="json">${escapeHtml(JSON.stringify(value, null, 2))}</textarea>
+                </div>`;
+        }).join('');
+        inspector.innerHTML = `
+            <div class="cps-viz-inspector-head">
+                <div>
+                    <b class="cps-viz-inspector-title">${escapeHtml(node._meta?.title || node.class_type)}</b>
+                    <div class="cps-meta">#${escapeHtml(selectedNodeId)} · ${escapeHtml(node.class_type)}</div>
+                </div>
+                <button type="button" class="cps-icon-btn" data-viz-action="clear-selection" title="取消选中"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="cps-viz-counts">
+                <span class="cps-pill">上游 ${upstream.size}</span>
+                <span class="cps-pill">下游 ${downstream.size}</span>
+                ${usage.tokens.length ? `<span class="cps-pill cps-pill-accent">占位符 ${usage.tokens.length}</span>` : ''}
+            </div>
+            ${usage.tokens.length ? `<div class="cps-viz-usage">${usage.tokens.map((token) => `<span class="cps-pill cps-pill-accent">${escapeHtml(token)}</span>`).join(' ')}</div>` : ''}
+            <div class="cps-viz-fields">${inputRows || '<div class="cps-meta">这个节点没有输入参数。</div>'}</div>`;
+
+        inspector.querySelectorAll('[data-edit-field]').forEach((input) => {
+            input.addEventListener('change', () => {
+                const field = input.dataset.editField;
+                const type = input.dataset.editType;
+                let nextValue = input.value;
+                try {
+                    if (type === 'number') nextValue = Number(input.value);
+                    if (type === 'boolean') nextValue = Boolean(input.checked);
+                    if (type === 'json') nextValue = JSON.parse(input.value);
+                    if (type === 'number' && !Number.isFinite(nextValue)) throw new Error('数字无效');
+                    node.inputs[field] = nextValue;
+                    input.classList.remove('is-invalid');
+                    renderGraph({ preserveSelection: true });
+                } catch (error) {
+                    input.classList.add('is-invalid');
+                    notify(`参数 ${field} 修改失败：${error.message}`, 'error');
+                }
+            });
+        });
+        inspector.querySelectorAll('[data-jump]').forEach((button) => {
+            button.addEventListener('click', () => selectNode(button.dataset.jump));
+        });
+    }
+
+    function selectNode(nodeId) {
+        if (!workflow[nodeId]) return;
+        selectedNodeId = String(nodeId);
+        highlightNode(selectedNodeId);
+        renderInspector();
+    }
+
+    function renderGraph({ preserveSelection = false } = {}) {
+        buildLayout();
+        renderEdges();
+        renderNodes();
+        if (preserveSelection && selectedNodeId) highlightNode(selectedNodeId);
+        if (!preserveSelection) clearHighlight();
+        countLabel.textContent = `${Object.keys(workflow).length} 个节点 · ${edgePaths.length} 条连接`;
+        warningTexts.length = 0;
+        const usage = getWorkflowPlaceholderUsage(workflow);
+        if (!usage.has('%prompt%')) {
+            warningTexts.push('缺少 %prompt%：编辑区提示词不会进入工作流。请用「简易修改」绑定。');
+        }
+        if (!usage.has('%negative_prompt%')) {
+            warningTexts.push('缺少 %negative_prompt%：负面提示词不会进入工作流。');
+        }
+        warningBox.textContent = warningTexts.join(' ');
+        warningBox.classList.toggle('is-visible', warningTexts.length > 0);
+        if (!selectedNodeId) renderInspector();
+    }
+
+    let wasDragging = false;
+    let dragging = false;
+    let dragStart = null;
+    let dragOrigin = null;
+
+    function onWindowPointerMove(event) {
+        if (!dragging) return;
+        const point = svgPoint(event);
+        const dx = point.x - dragStart.x;
+        const dy = point.y - dragStart.y;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) wasDragging = true;
+        translateX = dragOrigin.x + dx;
+        translateY = dragOrigin.y + dy;
+        applyTransform();
+    }
+
+    function onWindowPointerUp() {
+        if (!dragging) return;
+        dragging = false;
+        stage.classList.remove('is-panning');
+        setTimeout(() => { wasDragging = false; }, 0);
+    }
+
+    overlay.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        if (event.target.closest('.cps-viz-node') || event.target.closest('.cps-viz-inspector') || event.target.closest('.cps-viz-head') || event.target.closest('.cps-viz-foot')) return;
+        dragging = true;
+        wasDragging = false;
+        dragStart = svgPoint(event);
+        dragOrigin = { x: translateX, y: translateY };
+        stage.classList.add('is-panning');
+    });
+
+    svg.addEventListener('wheel', (event) => {
+        event.preventDefault();
+        const point = svgPoint(event);
+        const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+        zoomAt(factor, point.x, point.y);
+    }, { passive: false });
+
+    const keyHandler = (event) => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            close();
+        }
+    };
+    document.addEventListener('keydown', keyHandler);
+
+    const close = () => {
+        if (activeVisualizer === controller) activeVisualizer = null;
+        document.removeEventListener('keydown', keyHandler);
+        window.removeEventListener('pointermove', onWindowPointerMove);
+        window.removeEventListener('pointerup', onWindowPointerUp);
+        overlay.remove();
+    };
+
+    overlay.querySelectorAll('[data-viz-action]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const action = button.dataset.vizAction;
+            if (action === 'close') close();
+            else if (action === 'zoom-in') zoomAt(1.18);
+            else if (action === 'zoom-out') zoomAt(1 / 1.18);
+            else if (action === 'fit') fitToView();
+            else if (action === 'reset') resetZoom();
+            else if (action === 'clear-selection') {
+                selectedNodeId = '';
+                clearHighlight();
+                renderInspector();
+            } else if (action === 'apply') {
+                try {
+                    const result = validateWorkflowJson(workflow);
+                    if (!result.ok) throw new Error(result.error);
+                    onApply?.(result.workflow);
+                    close();
+                } catch (error) {
+                    warningTexts.length = 0;
+                    warningBox.textContent = `无法应用：${error.message}`;
+                    warningBox.classList.add('is-visible');
+                }
+            }
+        });
+    });
+
+    overlay.addEventListener('click', (event) => {
+        if (event.target === overlay) close();
+    });
+
+    const controller = { close, getWorkflow: () => clone(workflow) };
+    activeVisualizer = controller;
+    document.body.appendChild(overlay);
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    renderGraph();
+    requestAnimationFrame(() => {
+        fitToView();
+        overlay.querySelector('.cps-viz')?.classList.add('is-ready');
+    });
+    return controller;
+}
+
+export function closeWorkflowVisualizer() {
+    activeVisualizer?.close();
+}

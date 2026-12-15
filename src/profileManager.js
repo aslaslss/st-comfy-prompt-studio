@@ -1,0 +1,955 @@
+/**
+ * Settings namespace + CRUD for ComfyUI profiles, workflow presets and fixed
+ * prompt presets.
+ *
+ * Lightweight data is stored in SillyTavern.extensionSettings[MODULE_NAME] and
+ * persisted with saveSettingsDebounced(). Big data (tag library, editor prompt
+ * presets, history and image blobs) belongs to IndexedDB (db.js).
+ */
+import {
+    DEFAULT_FIXED_PRESET,
+    DEFAULT_PROFILE,
+    DEFAULT_RANDOM_RULES,
+    DEFAULT_SIZE_PRESETS,
+    DEFAULT_TRANSLATION,
+} from './defaultData.js';
+import { normalizeWorkflowInput, validateWorkflowJson } from './workflowEngine.js';
+
+export const MODULE_NAME = 'st-comfy-prompt-studio';
+export const SETTINGS_SCHEMA_VERSION = 1;
+export const profileEvents = new EventTarget();
+
+let fallbackSettings = null;
+let initialized = false;
+
+export function getStoreContext() {
+    try {
+        if (typeof SillyTavern !== 'undefined' && SillyTavern?.getContext) {
+            return SillyTavern.getContext();
+        }
+    } catch {
+        // ignore and fall through
+    }
+    return null;
+}
+
+export function deepClone(value) {
+    if (value === undefined) return undefined;
+    if (typeof structuredClone === 'function') {
+        return structuredClone(value);
+    }
+    return JSON.parse(JSON.stringify(value));
+}
+
+export function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function makeId(prefix) {
+    const cryptoObj = globalThis.crypto;
+    const uuid = cryptoObj?.randomUUID
+        ? cryptoObj.randomUUID()
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    return `${prefix}_${uuid.replaceAll('-', '').slice(0, 18)}`;
+}
+
+/**
+ * Adds missing default keys without replacing existing user values.
+ * Arrays are treated as user-owned once present.
+ */
+export function mergeDefaults(defaultValue, currentValue) {
+    if (Array.isArray(defaultValue)) {
+        return Array.isArray(currentValue) ? currentValue : deepClone(defaultValue);
+    }
+    if (isPlainObject(defaultValue)) {
+        const output = isPlainObject(currentValue) ? { ...currentValue } : {};
+        for (const [key, value] of Object.entries(defaultValue)) {
+            output[key] = mergeDefaults(value, output[key]);
+        }
+        return output;
+    }
+    return currentValue === undefined ? deepClone(defaultValue) : currentValue;
+}
+
+function nowIso() {
+    return new Date().toISOString();
+}
+
+function normalizeFixedPreset(input, fallbackName = '默认') {
+    const base = {
+        id: makeId('fx'),
+        name: fallbackName,
+        pre: '',
+        post: '',
+        negative: '',
+        triggers: { enabled: true, rules: [] },
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+    };
+    if (!isPlainObject(input)) {
+        return base;
+    }
+    const preset = { ...base, ...input };
+    preset.id = typeof input.id === 'string' && input.id ? input.id : base.id;
+    preset.name = String(input.name || fallbackName).trim() || fallbackName;
+    preset.pre = String(input.pre ?? '');
+    preset.post = String(input.post ?? '');
+    preset.negative = String(input.negative ?? '');
+    const triggers = isPlainObject(input.triggers) ? input.triggers : {};
+    preset.triggers = {
+        enabled: triggers.enabled !== false,
+        rules: Array.isArray(triggers.rules) ? triggers.rules.map((rule) => normalizeTriggerRule(rule)).filter(Boolean) : [],
+    };
+    return preset;
+}
+
+export function normalizeTriggerRule(input) {
+    if (!isPlainObject(input)) return null;
+    const allowedSources = new Set(['chat_latest', 'editor', 'character']);
+    const allowedModes = new Set(['contains', 'regex']);
+    const allowedActions = new Set(['append_pre', 'append_post', 'append_negative', 'replace', 'enable_lora']);
+    return {
+        id: typeof input.id === 'string' && input.id ? input.id : makeId('rule'),
+        name: String(input.name || '未命名规则').trim() || '未命名规则',
+        enabled: input.enabled !== false,
+        source: allowedSources.has(input.source) ? input.source : 'chat_latest',
+        mode: allowedModes.has(input.mode) ? input.mode : 'contains',
+        pattern: String(input.pattern ?? ''),
+        action: allowedActions.has(input.action) ? input.action : 'append_post',
+        value: String(input.value ?? ''),
+        loraName: String(input.loraName ?? ''),
+    };
+}
+
+function normalizeProfile(input, fallbackName = '新配置档案') {
+    const profile = {
+        id: makeId('profile'),
+        name: fallbackName,
+        workflowId: '',
+        fixedPresetId: '',
+        gen: {
+            model: '',
+            sampler: 'euler',
+            scheduler: 'normal',
+            vae: 'Automatic',
+            clip: '',
+            width: 832,
+            height: 1216,
+            steps: 28,
+            cfg: 6,
+            seed: -1,
+            sizePresetId: '',
+        },
+        loras: [],
+        fixLoraSyntax: true,
+        fallbackPromptLoras: true,
+    };
+    if (!isPlainObject(input)) {
+        return profile;
+    }
+    const source = input;
+    profile.id = typeof source.id === 'string' && source.id ? source.id : profile.id;
+    profile.name = String(source.name || fallbackName).trim() || fallbackName;
+    profile.workflowId = typeof source.workflowId === 'string' ? source.workflowId : '';
+    profile.fixedPresetId = typeof source.fixedPresetId === 'string' ? source.fixedPresetId : '';
+    if (isPlainObject(source.gen)) {
+        profile.gen = {
+            ...profile.gen,
+            ...source.gen,
+            width: clampNumber(source.gen.width, 64, 8192, 832),
+            height: clampNumber(source.gen.height, 64, 8192, 1216),
+            steps: clampNumber(source.gen.steps, 1, 500, 28),
+            cfg: clampNumber(source.gen.cfg, 0, 100, 6),
+            seed: Number.isFinite(Number(source.gen.seed)) ? Math.trunc(Number(source.gen.seed)) : -1,
+            model: String(source.gen.model ?? ''),
+            sampler: String(source.gen.sampler ?? 'euler'),
+            scheduler: String(source.gen.scheduler ?? 'normal'),
+            vae: String(source.gen.vae ?? 'Automatic'),
+            clip: String(source.gen.clip ?? ''),
+            sizePresetId: String(source.gen.sizePresetId ?? ''),
+        };
+    }
+    profile.loras = Array.isArray(source.loras)
+        ? source.loras.map((lora) => normalizeLora(lora)).filter(Boolean)
+        : [];
+    profile.fixLoraSyntax = source.fixLoraSyntax !== false;
+    profile.fallbackPromptLoras = source.fallbackPromptLoras !== false;
+    return profile;
+}
+
+export function normalizeLora(input) {
+    if (!isPlainObject(input)) return null;
+    const name = String(input.name || '').trim();
+    if (!name) return null;
+    return {
+        id: typeof input.id === 'string' && input.id ? input.id : makeId('lora'),
+        name,
+        enabled: input.enabled !== false,
+        strengthModel: clampNumber(input.strengthModel ?? input.strength_model, 0, 10, 1),
+        strengthClip: clampNumber(input.strengthClip ?? input.strength_clip, 0, 10, 1),
+        trigger: String(input.trigger ?? ''),
+    };
+}
+
+function clampNumber(value, min, max, fallback) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return Math.min(max, Math.max(min, number));
+}
+
+function normalizeWorkflowPreset(input, fallbackName = '新工作流') {
+    const raw = isPlainObject(input) ? input : {};
+    const preset = {
+        id: typeof raw.id === 'string' && raw.id ? raw.id : makeId('wf'),
+        name: String(raw.name || fallbackName).trim() || fallbackName,
+        json: null,
+        createdAt: raw.createdAt || nowIso(),
+        updatedAt: raw.updatedAt || nowIso(),
+    };
+    try {
+        preset.json = normalizeWorkflowInput(raw.json ?? raw.workflow ?? raw.data ?? null);
+    } catch {
+        preset.json = null;
+    }
+    return preset;
+}
+
+function buildDefaultSettings() {
+    const sizePresets = deepClone(DEFAULT_SIZE_PRESETS || []);
+    const profile = normalizeProfile(
+        {
+            ...(DEFAULT_PROFILE || {}),
+            workflowId: '',
+            fixedPresetId: 'fx_default',
+            gen: {
+                ...(DEFAULT_PROFILE?.gen || {}),
+                sizePresetId: (DEFAULT_SIZE_PRESETS || []).find((preset) => preset.width === 832 && preset.height === 1216)?.id || '',
+            },
+        },
+        '默认档案',
+    );
+    profile.id = 'profile_default';
+    const fixedPreset = normalizeFixedPreset({ ...(DEFAULT_FIXED_PRESET || {}), id: 'fx_default' }, '默认');
+    return {
+        schemaVersion: SETTINGS_SCHEMA_VERSION,
+        connection: {
+            apiUrl: 'http://127.0.0.1:8188',
+            timeoutSec: clampNumber(DEFAULT_PROFILE?.comfyApi?.timeoutSec, 30, 7200, 1800),
+            concurrency: clampNumber(DEFAULT_PROFILE?.comfyApi?.concurrency, 1, 10, 2),
+        },
+        activeProfileId: 'profile_default',
+        profiles: { profile_default: profile },
+        workflows: {},
+        fixedPresets: { fx_default: fixedPreset },
+        sizePresets,
+        randomRules: mergeDefaults(DEFAULT_RANDOM_RULES || { categories: [], mandatory: '', exclude: '' }, null),
+        translation: mergeDefaults(DEFAULT_TRANSLATION || { provider: 'llm' }, null),
+        capabilities: {
+            apiUrl: '',
+            fetchedAt: 0,
+            models: [],
+            checkpoints: [],
+            unets: [],
+            samplers: [],
+            schedulers: [],
+            vaes: [],
+            clips: [],
+            loras: [],
+        },
+        ui: {
+            theme: 'dark',
+            sidebarCollapsed: false,
+            activeTab: 'workbench',
+            tagSize: 'md',
+            showTagDelete: true,
+            editorMode: 'capsule',
+            libraryCollapsed: false,
+            showTagImages: true,
+            autoAddSearch: false,
+            previewCollapsed: false,
+            aiChatCount: 6,
+            editMode: false,
+        },
+        draft: {
+            text: '',
+        },
+    };
+}
+
+function saveContextSettings() {
+    const ctx = getStoreContext();
+    try {
+        ctx?.saveSettingsDebounced?.();
+    } catch {
+        // SillyTavern is not available (tests / early bootstrap).
+    }
+}
+
+export function saveSettingsSoon() {
+    saveContextSettings();
+}
+
+function notifySettingsChange(type = 'settings') {
+    try {
+        profileEvents.dispatchEvent(new CustomEvent('change', { detail: { type } }));
+    } catch {
+        // EventTarget is always available in SillyTavern; ignore exotic hosts.
+    }
+}
+
+function ensureUniqueName(baseName, existingNames) {
+    const base = String(baseName || '未命名').trim() || '未命名';
+    if (!existingNames.includes(base)) return base;
+    let index = 2;
+    while (existingNames.includes(`${base} ${index}`)) index += 1;
+    return `${base} ${index}`;
+}
+
+function getExistingNames(collection, excludeId = '') {
+    return Object.values(collection || {})
+        .filter((item) => item && item.id !== excludeId)
+        .map((item) => String(item.name || ''));
+}
+
+function ensureActiveReferences(settings) {
+    const profiles = settings.profiles;
+    const profileIds = Object.keys(profiles);
+    if (!profileIds.length) {
+        const fallback = normalizeProfile(DEFAULT_PROFILE, '默认档案');
+        fallback.id = 'profile_default';
+        profiles[fallback.id] = fallback;
+        settings.activeProfileId = fallback.id;
+    }
+    if (!profiles[settings.activeProfileId]) {
+        settings.activeProfileId = profileIds[0] || Object.keys(profiles)[0];
+    }
+    for (const profile of Object.values(profiles)) {
+        if (!profile.workflowId || !settings.workflows[profile.workflowId]) {
+            profile.workflowId = Object.keys(settings.workflows)[0] || '';
+        }
+        if (!profile.fixedPresetId || !settings.fixedPresets[profile.fixedPresetId]) {
+            profile.fixedPresetId = Object.keys(settings.fixedPresets)[0] || '';
+        }
+    }
+    if (!Object.keys(settings.fixedPresets).length) {
+        const fixed = normalizeFixedPreset({ ...DEFAULT_FIXED_PRESET, id: 'fx_default' }, '默认');
+        settings.fixedPresets[fixed.id] = fixed;
+    }
+    return settings;
+}
+
+export function initSettings({ force = false } = {}) {
+    const ctx = getStoreContext();
+    const defaults = buildDefaultSettings();
+    if (!ctx?.extensionSettings) {
+        fallbackSettings = mergeDefaults(defaults, fallbackSettings);
+        ensureActiveReferences(fallbackSettings);
+        initialized = true;
+        return fallbackSettings;
+    }
+    const current = ctx.extensionSettings[MODULE_NAME];
+    const before = deepClone(current || {});
+    const merged = mergeDefaults(defaults, current);
+
+    // Default profiles, workflows and fixed presets must not reappear after the
+    // user deletes them. Preserve non-empty user collections and only merge the
+    // per-item shape (so later-added fields still receive defaults).
+    if (isPlainObject(current?.profiles) && Object.keys(current.profiles).length) {
+        merged.profiles = {};
+        for (const [id, profile] of Object.entries(current.profiles)) {
+            merged.profiles[id] = normalizeProfile({ ...mergeDefaults(DEFAULT_PROFILE, profile), id, name: profile?.name }, profile?.name);
+        }
+    }
+    if (isPlainObject(current?.workflows) && Object.keys(current.workflows).length) {
+        merged.workflows = {};
+        for (const [id, workflow] of Object.entries(current.workflows)) {
+            const source = isPlainObject(workflow) ? workflow : {};
+            merged.workflows[id] = normalizeWorkflowPreset({ ...source, id }, source.name || '工作流');
+        }
+    }
+    if (isPlainObject(current?.fixedPresets) && Object.keys(current.fixedPresets).length) {
+        merged.fixedPresets = {};
+        for (const [id, fixed] of Object.entries(current.fixedPresets)) {
+            merged.fixedPresets[id] = normalizeFixedPreset({ ...fixed, id }, fixed?.name || '默认');
+        }
+    }
+    if (Array.isArray(current?.sizePresets) && current.sizePresets.length) {
+        merged.sizePresets = current.sizePresets;
+    }
+    const settings = ensureActiveReferences(merged);
+    settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
+    ctx.extensionSettings[MODULE_NAME] = settings;
+    const changed = force || JSON.stringify(before) !== JSON.stringify(settings);
+    initialized = true;
+    if (changed) {
+        saveSettingsSoon();
+        notifySettingsChange('init');
+    }
+    return settings;
+}
+
+export function getSettings() {
+    if (!initialized) {
+        return initSettings();
+    }
+    const ctx = getStoreContext();
+    if (ctx?.extensionSettings) {
+        return ctx.extensionSettings[MODULE_NAME];
+    }
+    return fallbackSettings;
+}
+
+export function getConnection() {
+    return getSettings().connection;
+}
+
+export function updateConnection(patch = {}) {
+    const settings = getSettings();
+    settings.connection = { ...settings.connection, ...patch };
+    settings.connection.concurrency = clampNumber(settings.connection.concurrency, 1, 10, 2);
+    settings.connection.timeoutSec = clampNumber(settings.connection.timeoutSec, 30, 7200, 1800);
+    saveSettingsSoon();
+    notifySettingsChange('connection');
+    return settings.connection;
+}
+
+export function getProfiles() {
+    return getSettings().profiles;
+}
+
+export function getActiveProfile() {
+    const settings = getSettings();
+    return settings.profiles[settings.activeProfileId] || Object.values(settings.profiles)[0] || null;
+}
+
+export function getProfile(profileId) {
+    return getSettings().profiles[profileId] || null;
+}
+
+export function setActiveProfile(profileId) {
+    const settings = getSettings();
+    if (!settings.profiles[profileId]) {
+        throw new Error('找不到这个配置档案。');
+    }
+    settings.activeProfileId = profileId;
+    saveSettingsSoon();
+    notifySettingsChange('active-profile');
+    return settings.profiles[profileId];
+}
+
+export function createProfile(name = '新配置档案', { sourceProfileId = '', activate = true } = {}) {
+    const settings = getSettings();
+    const source = settings.profiles[sourceProfileId] || getActiveProfile();
+    const existingNames = getExistingNames(settings.profiles);
+    const profile = normalizeProfile(
+        {
+            ...(source ? deepClone(source) : deepClone(DEFAULT_PROFILE)),
+            id: makeId('profile'),
+            name: ensureUniqueName(name, existingNames),
+        },
+        name,
+    );
+    profile.id = profile.id || makeId('profile');
+    profile.loras = profile.loras.map((lora) => ({ ...lora, id: makeId('lora') }));
+    settings.profiles[profile.id] = profile;
+    if (activate) settings.activeProfileId = profile.id;
+    saveSettingsSoon();
+    notifySettingsChange('profile-create');
+    return profile;
+}
+
+export function duplicateProfile(profileId, name = '') {
+    const source = getProfile(profileId);
+    if (!source) throw new Error('找不到要复制的配置档案。');
+    const settings = getSettings();
+    const existingNames = getExistingNames(settings.profiles);
+    const baseName = name || `${source.name} 副本`;
+    const profile = normalizeProfile(
+        {
+            ...deepClone(source),
+            id: makeId('profile'),
+            name: ensureUniqueName(baseName, existingNames),
+        },
+        baseName,
+    );
+    profile.id = profile.id || makeId('profile');
+    profile.loras = profile.loras.map((lora) => ({ ...lora, id: makeId('lora') }));
+    settings.profiles[profile.id] = profile;
+    settings.activeProfileId = profile.id;
+    saveSettingsSoon();
+    notifySettingsChange('profile-duplicate');
+    return profile;
+}
+
+export function renameProfile(profileId, name) {
+    const settings = getSettings();
+    const profile = settings.profiles[profileId];
+    if (!profile) throw new Error('找不到这个配置档案。');
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('配置档案名不能为空。');
+    const existingNames = getExistingNames(settings.profiles, profileId);
+    if (existingNames.includes(clean)) {
+        throw new Error('已经存在同名配置档案。');
+    }
+    profile.name = clean;
+    saveSettingsSoon();
+    notifySettingsChange('profile-rename');
+    return profile;
+}
+
+export function deleteProfile(profileId) {
+    const settings = getSettings();
+    const ids = Object.keys(settings.profiles);
+    if (!settings.profiles[profileId]) throw new Error('找不到这个配置档案。');
+    if (ids.length <= 1) throw new Error('至少要保留一个配置档案。');
+    delete settings.profiles[profileId];
+    if (settings.activeProfileId === profileId) {
+        settings.activeProfileId = Object.keys(settings.profiles)[0];
+    }
+    saveSettingsSoon();
+    notifySettingsChange('profile-delete');
+}
+
+export function updateActiveProfile(patch = {}) {
+    const profile = getActiveProfile();
+    if (!profile) throw new Error('当前没有可用配置档案。');
+    Object.assign(profile, patch);
+    saveSettingsSoon();
+    notifySettingsChange('profile-update');
+    return profile;
+}
+
+export function updateProfileGen(patch = {}) {
+    const profile = getActiveProfile();
+    if (!profile) throw new Error('当前没有可用配置档案。');
+    profile.gen = { ...profile.gen, ...patch };
+    saveSettingsSoon();
+    notifySettingsChange('gen-update');
+    return profile;
+}
+
+export function exportProfileBundle(profileId = '') {
+    const settings = getSettings();
+    const profile = settings.profiles[profileId || settings.activeProfileId];
+    if (!profile) throw new Error('找不到要导出的配置档案。');
+    const workflow = settings.workflows[profile.workflowId] || null;
+    const fixedPreset = settings.fixedPresets[profile.fixedPresetId] || null;
+    return {
+        schemaVersion: 1,
+        type: 'st-comfy-prompt-studio-profile',
+        exportedAt: nowIso(),
+        profile: deepClone(profile),
+        workflow: workflow ? deepClone(workflow) : null,
+        fixedPreset: fixedPreset ? deepClone(fixedPreset) : null,
+    };
+}
+
+export function importProfileBundle(input, { activate = true } = {}) {
+    if (!isPlainObject(input)) throw new Error('配置档案 JSON 格式不正确。');
+    const rawProfile = isPlainObject(input.profile) ? input.profile : input;
+    if (!isPlainObject(rawProfile)) throw new Error('配置档案 JSON 缺少 profile 对象。');
+    const settings = getSettings();
+    const profile = normalizeProfile(rawProfile, String(rawProfile.name || '导入档案'));
+    profile.id = makeId('profile');
+    profile.name = ensureUniqueName(profile.name, getExistingNames(settings.profiles));
+
+    let workflow = null;
+    if (isPlainObject(input.workflow) && isPlainObject(input.workflow.json || input.workflow)) {
+        const source = input.workflow.json ? input.workflow : { name: '导入工作流', json: input.workflow };
+        workflow = normalizeWorkflowPreset(
+            {
+                ...source,
+                id: makeId('wf'),
+                name: ensureUniqueName(String(source.name || '导入工作流'), getExistingNames(settings.workflows)),
+            },
+            '导入工作流',
+        );
+        settings.workflows[workflow.id] = workflow;
+        profile.workflowId = workflow.id;
+    } else {
+        profile.workflowId = Object.keys(settings.workflows)[0] || '';
+    }
+
+    let fixed = null;
+    if (isPlainObject(input.fixedPreset)) {
+        fixed = normalizeFixedPreset(
+            {
+                ...input.fixedPreset,
+                id: makeId('fx'),
+                name: ensureUniqueName(String(input.fixedPreset.name || '导入固定词'), getExistingNames(settings.fixedPresets)),
+            },
+            '导入固定词',
+        );
+        settings.fixedPresets[fixed.id] = fixed;
+        profile.fixedPresetId = fixed.id;
+    } else {
+        profile.fixedPresetId = Object.keys(settings.fixedPresets)[0] || '';
+    }
+
+    profile.loras = profile.loras.map((lora) => ({ ...lora, id: makeId('lora') }));
+    settings.profiles[profile.id] = profile;
+    if (activate) settings.activeProfileId = profile.id;
+    saveSettingsSoon();
+    notifySettingsChange('profile-import');
+    return profile;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workflow presets                                                           */
+/* -------------------------------------------------------------------------- */
+
+export function getWorkflows() {
+    return getSettings().workflows;
+}
+
+export function getWorkflow(workflowId) {
+    return getSettings().workflows[workflowId] || null;
+}
+
+export function getActiveWorkflow() {
+    const profile = getActiveProfile();
+    return profile ? getWorkflow(profile.workflowId) : null;
+}
+
+export function createWorkflow(name = '新工作流', json = null, { assignToActive = true } = {}) {
+    const settings = getSettings();
+    if (json === null || json === undefined) {
+        throw new Error('当前版本不内置示例工作流。请导入 ComfyUI 导出的 API Format JSON。');
+    }
+    const sourceJson = json;
+    const validation = validateWorkflowJson(sourceJson, { allowUiFormat: false });
+    if (!validation.ok) {
+        throw new Error(validation.error);
+    }
+    const existingNames = getExistingNames(settings.workflows);
+    const preset = normalizeWorkflowPreset(
+        {
+            id: makeId('wf'),
+            name: ensureUniqueName(name, existingNames),
+            json: validation.workflow,
+        },
+        name,
+    );
+    preset.id = preset.id || makeId('wf');
+    settings.workflows[preset.id] = preset;
+    if (assignToActive) {
+        const profile = getActiveProfile();
+        if (profile) profile.workflowId = preset.id;
+    }
+    saveSettingsSoon();
+    notifySettingsChange('workflow-create');
+    return preset;
+}
+
+export function saveWorkflow(workflowId, name = null, json = null) {
+    const settings = getSettings();
+    const preset = settings.workflows[workflowId];
+    if (!preset) throw new Error('找不到这个工作流预设。');
+    if (name !== null && name !== undefined) {
+        const cleanName = String(name).trim();
+        if (!cleanName) throw new Error('工作流名称不能为空。');
+        const existingNames = getExistingNames(settings.workflows, workflowId);
+        if (existingNames.includes(cleanName)) throw new Error('已经存在同名工作流预设。');
+        preset.name = cleanName;
+    }
+    if (json !== null && json !== undefined) {
+        const validation = validateWorkflowJson(json, { allowUiFormat: false });
+        if (!validation.ok) throw new Error(validation.error);
+        preset.json = validation.workflow;
+    }
+    preset.updatedAt = nowIso();
+    saveSettingsSoon();
+    notifySettingsChange('workflow-save');
+    return preset;
+}
+
+export function importWorkflow(name, json, { assignToActive = true } = {}) {
+    const validation = validateWorkflowJson(json, { allowUiFormat: false });
+    if (!validation.ok) throw new Error(validation.error);
+    return createWorkflow(name || '导入工作流', validation.workflow, { assignToActive });
+}
+
+export function deleteWorkflow(workflowId) {
+    const settings = getSettings();
+    if (!settings.workflows[workflowId]) throw new Error('找不到这个工作流预设。');
+    delete settings.workflows[workflowId];
+    for (const profile of Object.values(settings.profiles)) {
+        if (profile.workflowId === workflowId) {
+            profile.workflowId = Object.keys(settings.workflows)[0] || '';
+        }
+    }
+    saveSettingsSoon();
+    notifySettingsChange('workflow-delete');
+}
+
+/* -------------------------------------------------------------------------- */
+/* Fixed prompt presets                                                       */
+/* -------------------------------------------------------------------------- */
+
+export function getFixedPresets() {
+    return getSettings().fixedPresets;
+}
+
+export function getFixedPreset(fixedId) {
+    return getSettings().fixedPresets[fixedId] || null;
+}
+
+export function getActiveFixedPreset() {
+    const profile = getActiveProfile();
+    return profile ? getFixedPreset(profile.fixedPresetId) : null;
+}
+
+export function createFixedPreset(name = '新固定词预设', { sourceId = '', assignToActive = true } = {}) {
+    const settings = getSettings();
+    const source = settings.fixedPresets[sourceId] || getActiveFixedPreset();
+    const existingNames = getExistingNames(settings.fixedPresets);
+    const preset = normalizeFixedPreset(
+        {
+            ...(source ? deepClone(source) : deepClone(DEFAULT_FIXED_PRESET)),
+            id: makeId('fx'),
+            name: ensureUniqueName(name, existingNames),
+            createdAt: nowIso(),
+            updatedAt: nowIso(),
+        },
+        name,
+    );
+    preset.id = preset.id || makeId('fx');
+    settings.fixedPresets[preset.id] = preset;
+    if (assignToActive) {
+        const profile = getActiveProfile();
+        if (profile) profile.fixedPresetId = preset.id;
+    }
+    saveSettingsSoon();
+    notifySettingsChange('fixed-create');
+    return preset;
+}
+
+export function saveFixedPreset(fixedId, patch = {}) {
+    const settings = getSettings();
+    const existing = settings.fixedPresets[fixedId];
+    if (!existing) throw new Error('找不到这个固定提示词预设。');
+    if (patch.name !== undefined) {
+        const cleanName = String(patch.name || '').trim();
+        if (!cleanName) throw new Error('固定词预设名不能为空。');
+        const existingNames = getExistingNames(settings.fixedPresets, fixedId);
+        if (existingNames.includes(cleanName)) throw new Error('已经存在同名固定词预设。');
+    }
+    const updated = normalizeFixedPreset({ ...existing, ...patch, id: fixedId }, existing.name);
+    updated.createdAt = existing.createdAt || nowIso();
+    updated.updatedAt = nowIso();
+    settings.fixedPresets[fixedId] = updated;
+    saveSettingsSoon();
+    notifySettingsChange('fixed-save');
+    return updated;
+}
+
+export function renameFixedPreset(fixedId, name) {
+    return saveFixedPreset(fixedId, { name });
+}
+
+export function deleteFixedPreset(fixedId) {
+    const settings = getSettings();
+    if (!settings.fixedPresets[fixedId]) throw new Error('找不到这个固定词预设。');
+    if (Object.keys(settings.fixedPresets).length <= 1) throw new Error('至少要保留一个固定词预设。');
+    delete settings.fixedPresets[fixedId];
+    for (const profile of Object.values(settings.profiles)) {
+        if (profile.fixedPresetId === fixedId) {
+            profile.fixedPresetId = Object.keys(settings.fixedPresets)[0] || '';
+        }
+    }
+    saveSettingsSoon();
+    notifySettingsChange('fixed-delete');
+}
+
+export function setActiveFixedPreset(fixedId) {
+    const settings = getSettings();
+    if (!settings.fixedPresets[fixedId]) throw new Error('找不到这个固定词预设。');
+    const profile = getActiveProfile();
+    if (!profile) throw new Error('当前没有可用配置档案。');
+    profile.fixedPresetId = fixedId;
+    saveSettingsSoon();
+    notifySettingsChange('fixed-active');
+    return settings.fixedPresets[fixedId];
+}
+
+/* -------------------------------------------------------------------------- */
+/* Size presets / tags / rules                                                 */
+/* -------------------------------------------------------------------------- */
+
+export function getSizePresets() {
+    return getSettings().sizePresets;
+}
+
+export function addSizePreset(label, width, height) {
+    const settings = getSettings();
+    const cleanLabel = String(label || '').trim();
+    const w = clampNumber(width, 64, 8192, 0);
+    const h = clampNumber(height, 64, 8192, 0);
+    if (!cleanLabel) throw new Error('尺寸预设名称不能为空。');
+    if (!w || !h) throw new Error('宽高必须是 64 到 8192 之间的数字。');
+    const preset = {
+        id: makeId('size'),
+        label: cleanLabel,
+        width: Math.round(w),
+        height: Math.round(h),
+    };
+    settings.sizePresets.push(preset);
+    saveSettingsSoon();
+    notifySettingsChange('size-create');
+    return preset;
+}
+
+export function deleteSizePreset(sizeId) {
+    const settings = getSettings();
+    if (settings.sizePresets.length <= 1) throw new Error('至少要保留一个尺寸预设。');
+    const index = settings.sizePresets.findIndex((item) => item.id === sizeId);
+    if (index < 0) throw new Error('找不到这个尺寸预设。');
+    settings.sizePresets.splice(index, 1);
+    saveSettingsSoon();
+    notifySettingsChange('size-delete');
+}
+
+export function getRandomRules() {
+    return getSettings().randomRules;
+}
+
+export function saveRandomRules(rules) {
+    const settings = getSettings();
+    settings.randomRules = mergeDefaults(DEFAULT_RANDOM_RULES || { categories: [] }, rules || {});
+    saveSettingsSoon();
+    notifySettingsChange('random-rules');
+    return settings.randomRules;
+}
+
+export function getTranslationSettings() {
+    return getSettings().translation;
+}
+
+export function saveTranslationSettings(patch) {
+    const settings = getSettings();
+    settings.translation = { ...settings.translation, ...patch };
+    saveSettingsSoon();
+    notifySettingsChange('translation');
+    return settings.translation;
+}
+
+export function getCapabilities() {
+    return getSettings().capabilities;
+}
+
+export function cacheCapabilities(apiUrl, capabilities) {
+    const settings = getSettings();
+    settings.capabilities = {
+        apiUrl: String(apiUrl || ''),
+        fetchedAt: Date.now(),
+        models: Array.isArray(capabilities.models) ? capabilities.models : [],
+        checkpoints: Array.isArray(capabilities.checkpoints) ? capabilities.checkpoints : [],
+        unets: Array.isArray(capabilities.unets) ? capabilities.unets : [],
+        samplers: Array.isArray(capabilities.samplers) ? capabilities.samplers : [],
+        schedulers: Array.isArray(capabilities.schedulers) ? capabilities.schedulers : [],
+        vaes: Array.isArray(capabilities.vaes) ? capabilities.vaes : [],
+        clips: Array.isArray(capabilities.clips) ? capabilities.clips : [],
+        loras: Array.isArray(capabilities.loras) ? capabilities.loras : [],
+    };
+    saveSettingsSoon();
+    notifySettingsChange('capabilities');
+    return settings.capabilities;
+}
+
+/* -------------------------------------------------------------------------- */
+/* LoRA stack                                                                 */
+/* -------------------------------------------------------------------------- */
+
+export function getActiveLoras() {
+    return getActiveProfile()?.loras || [];
+}
+
+export function addLora(lora) {
+    const profile = getActiveProfile();
+    if (!profile) throw new Error('当前没有可用配置档案。');
+    const normalized = normalizeLora({ ...lora, id: makeId('lora') });
+    if (!normalized) throw new Error('LoRA 名称不能为空。');
+    if (profile.loras.some((item) => item.name === normalized.name)) {
+        throw new Error('这个 LoRA 已经在列表里了。');
+    }
+    profile.loras.push(normalized);
+    saveSettingsSoon();
+    notifySettingsChange('lora-add');
+    return normalized;
+}
+
+export function updateLora(loraId, patch) {
+    const profile = getActiveProfile();
+    if (!profile) throw new Error('当前没有可用配置档案。');
+    const lora = profile.loras.find((item) => item.id === loraId);
+    if (!lora) throw new Error('找不到这个 LoRA。');
+    Object.assign(lora, patch);
+    saveSettingsSoon();
+    notifySettingsChange('lora-update');
+    return lora;
+}
+
+export function removeLora(loraId) {
+    const profile = getActiveProfile();
+    if (!profile) throw new Error('当前没有可用配置档案。');
+    profile.loras = profile.loras.filter((item) => item.id !== loraId);
+    saveSettingsSoon();
+    notifySettingsChange('lora-remove');
+}
+
+/* -------------------------------------------------------------------------- */
+/* UI state / draft                                                           */
+/* -------------------------------------------------------------------------- */
+
+export function getUiState() {
+    return getSettings().ui;
+}
+
+export function setUiState(patch) {
+    const settings = getSettings();
+    settings.ui = { ...settings.ui, ...patch };
+    saveSettingsSoon();
+    return settings.ui;
+}
+
+export function saveDraftText(text) {
+    const settings = getSettings();
+    settings.draft = { ...settings.draft, text: String(text ?? '') };
+    saveSettingsSoon();
+}
+
+export function getDraftText() {
+    return String(getSettings().draft?.text ?? '');
+}
+
+export function replaceSettings(nextSettings) {
+    const settings = mergeDefaults(buildDefaultSettings(), nextSettings);
+    settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
+    ensureActiveReferences(settings);
+    const ctx = getStoreContext();
+    if (ctx?.extensionSettings) {
+        ctx.extensionSettings[MODULE_NAME] = settings;
+        saveSettingsSoon();
+    } else {
+        fallbackSettings = settings;
+    }
+    initialized = true;
+    notifySettingsChange('restore');
+    return settings;
+}
+
+export function clearSettings() {
+    const ctx = getStoreContext();
+    if (ctx?.extensionSettings) {
+        delete ctx.extensionSettings[MODULE_NAME];
+    }
+    fallbackSettings = null;
+    initialized = false;
+}
+
+export default {
+    MODULE_NAME,
+    getSettings,
+    initSettings,
+    getActiveProfile,
+};

@@ -1,0 +1,89 @@
+/**
+ * Default values for Comfy Prompt Studio.
+ *
+ * Deliberately contains NO default tag library and NO example workflow.
+ * The user imports their own ComfyUI API workflow and tag library.
+ * These defaults therefore cover only the extension's connection-neutral
+ * scaffolding: size presets, a fixed-prompt preset, profile parameters,
+ * random-rule placeholder and translation settings.
+ */
+
+export const DEFAULT_SIZE_PRESETS = [
+    { id: 'size_512_512', label: '512x512 (1:1)', width: 512, height: 512 },
+    { id: 'size_768_1024', label: '768x1024 (3:4)', width: 768, height: 1024 },
+    { id: 'size_832_1216', label: '832x1216 (竖图)', width: 832, height: 1216 },
+    { id: 'size_1024_1024', label: '1024x1024 (1:1)', width: 1024, height: 1024 },
+    { id: 'size_1216_832', label: '1216x832 (横图)', width: 1216, height: 832 },
+    { id: 'size_1024_1536', label: '1024x1536 (2:3)', width: 1024, height: 1536 },
+    { id: 'size_1536_1024', label: '1536x1024 (3:2)', width: 1536, height: 1024 },
+    { id: 'size_1920_1080', label: '1920x1080 (16:9)', width: 1920, height: 1080 },
+];
+
+export const DEFAULT_FIXED_PRESET = {
+    id: 'fx_default',
+    name: '默认',
+    pre: 'masterpiece, best quality, highly detailed',
+    post: '',
+    negative: 'lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, jpeg artifacts, signature, watermark, username, blurry',
+    triggers: {
+        enabled: true,
+        rules: [
+            {
+                id: 'rule_example_rain',
+                name: '雨天氛围补充',
+                enabled: true,
+                source: 'chat_latest',
+                mode: 'contains',
+                // "contains" mode splits multiple keywords with "|", so the
+                // example rule must use "|" rather than a comma.
+                pattern: 'rain|雨',
+                action: 'append_post',
+                value: 'rain, wet hair, cinematic lighting',
+                loraName: '',
+            },
+        ],
+    },
+};
+
+export const DEFAULT_PROFILE = {
+    id: 'profile_default',
+    name: '默认档案',
+    workflowId: '',
+    fixedPresetId: 'fx_default',
+    comfyApi: {
+        timeoutSec: 1800,
+        concurrency: 2,
+    },
+    gen: {
+        // 工作流导入后，由用户在模型/采样覆盖区选择。
+        model: '',
+        sampler: 'euler',
+        scheduler: 'normal',
+        vae: 'Automatic',
+        clip: '',
+        width: 832,
+        height: 1216,
+        steps: 28,
+        cfg: 6,
+        seed: -1,
+        sizePresetId: 'size_832_1216',
+    },
+    loras: [],
+    fixLoraSyntax: true,
+    fallbackPromptLoras: true,
+};
+
+export const DEFAULT_RANDOM_RULES = {
+    // 分类规则由用户在标签库导入后配置；这里不预置任何分类。
+    categories: [],
+    mandatory: '',
+    exclude: '',
+};
+
+export const DEFAULT_TRANSLATION = {
+    provider: 'llm',
+    apiUrl: 'http://127.0.0.1:8080/v1',
+    apiKey: '',
+    model: '',
+    systemPrompt: 'Return only comma-separated Danbooru tags in English. No explanations, no quotes, no markdown.',
+};
