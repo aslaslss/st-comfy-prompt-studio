@@ -70,7 +70,7 @@ SillyTavern 里打开工作台 →「出图设置」→「工作流」→ 点「
 - `UNETLoader` / GGUF 等 `unet_name` → 显示为 `UNet: 文件名`
 - 采样器、调度器、VAE、CLIP、LoRA（`lora_name` 与含 LoRA 的字段）
 
-这些值填充到可搜索下拉框，也可手动输入。模型带前缀显示，注入工作流时会自动去掉前缀。
+这些值填充到可搜索下拉框，也可手动输入。模型带前缀显示，注入工作流时会自动去掉前缀；「可视化」检查器里的 LoRA / 模型 / 采样参数同样使用这份缓存下拉（写回 JSON 时同样去前缀）。
 
 ### 3. 导入标签库
 
@@ -189,6 +189,9 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 - `简易修改` 会扫描常见的 `CLIPTextEncode`、`KSampler`、`EmptyLatentImage`、`CheckpointLoaderSimple`、`UNETLoader`、`VAELoader`、`CLIPLoader`、`LoraLoader` 等节点字段，并提供下拉绑定。
 - `自动识别并绑定` 会按 KSampler 的 `positive` / `negative` 上下游尽量找到对应的文本编码节点。
 - `可视化` 使用原生 SVG 自动排布节点与连线，支持缩放、拖拽、点击节点高亮上下游、在右侧修改基础参数。
+- 可视化右侧检查器还支持：
+  - **资产可搜索下拉**（`input + datalist`，仍可手动输入）：`lora_name` 与 rgthree Power Lora Loader 槽位（`lora_1` 等，含启用开关、LoRA 下拉与权重）使用已缓存的 LoRA 列表；`ckpt_name` / `unet_name` 使用 Checkpoint / UNet 列表；`vae_name`、`clip_name*`、`sampler_name`、`scheduler` 分别使用 VAE / CLIP / 采样器 / 调度器列表。当前原始值始终保留为默认选项，不会被清空；模型字段显示、手输编辑和写回 JSON 时都会去掉 `Checkpoint: ` / `UNet: ` 前缀。若尚未刷新过 ComfyUI 数据，字段下方会给出轻量提示，仍可直接手输。
+  - **占位符一键绑定**：提示词字段（`CLIPTextEncode.text`、`TextGenerate*` 等）提供 `设为 %prompt%`、`设为 %negative_prompt%`、`追加 %loras%`（已包含时不重复追加）与 `恢复原值`；模型、VAE、CLIP、采样器、调度器、宽度、高度、步数、CFG、种子（`seed` / `noise_seed`）等字段提供对应的 `设为 %model%`、`设为 %width%`、`设为 %steps%`、`设为 %cfg%`、`设为 %seed%` 等按钮与 `恢复原值`。点击后立即更新画布上的占位符徽标与顶部缺少 `%prompt%` / `%negative_prompt%` 提示；数值字段写入占位符时按字符串保存，恢复数字时保持数字类型；「恢复原值」恢复为打开可视化时的初始值。
 - 检测到缺少 `%prompt%` 时，工作台会主动提示并引导打开「简易修改」。
 
 ### LoRA 注入规则
@@ -231,15 +234,108 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 
 ---
 
+## 随机 Tag 规则（模板 / 自动语义识别）
+
+编辑区工具条的「随机 Tag」按当前随机规则抽取标签；旁边的模式徽标显示本次写入方式（`替换编辑区` / `追加编辑区`），点击即可切换。
+
+- **随机规则对话框**：
+  - **模板**：下拉框 + 快捷标签栏，内置 4 个模板，可随时修改、新建、另存、重命名、删除：
+    - `日常人像`（默认）：人物 2、服饰 2、表情动作 1、画面 1、场景 1、环境 1、镜头 1；
+    - `轻度极简`（适配 MOSS）：人物 1、服饰 1、表情动作 1、场景 1、镜头 1；
+    - `古风汉服`：人物 2、汉服 2、表情动作 1、场景 1、环境 1、镜头 1（普通服饰 0）；
+    - `奇幻魔法`：人物 2、服饰 1、魔法系 2、表情动作 1、画面 1、环境 1、镜头 1。
+  - **自动语义识别**：按你标签库里的**真实分类名与标签数**动态归类（不写死分类），覆盖主体（人物/角色/外貌/发型）、服饰、动作表情、画面/场景/环境/镜头/物品、汉服/奇幻/机甲/赛博等垂直题材；名称含 `Danbooru` / `全量` / `总库` 或单分类超过 3000 条的**超大杂项库**默认归 0 并排在末尾；内置模板在未手动修改时，会按当前分类自动计算配比（没有对应分类自动跳过，同名语义分类均分数量）。
+  - **模板管理**：`+ 新建模板`、`保存修改`（覆盖当前模板）、`另存为新模板`、`重命名`、`删除`（自定义模板可删；内置模板删除按钮禁用，可点 `恢复智能默认` 还原）、`按当前分类智能填充`、`全部清零`；修改任意模板后点「保存修改」生效，切换模板立即生效。模板保存在扩展设置的 `randomRules` 中，旧版随机规则会自动迁移为 `legacy_custom` 模板。
+  - **写入模式**：`替换编辑区`（默认推荐，清空编辑区后写入本次结果）或 `追加到编辑区`（保留已有标签，跳过重复追加）。
+  - **允许 NSFW**（默认关闭）：独立开关；开启后自动匹配模板给识别到的 NSFW 分类分配 1~2 个标签，关闭时 NSFW 分类归 0 且抽取时被跳过。
+  - **实时汇总与布局**：顶部显示 `预计每次抽取：X 个标签（已启用 N 个分类）`；分类卡片为紧凑双列网格（移动端回退单列），已启用分类排前，数量为 0 与超大词库排后。
+  - **排除词**：命中的中文或英文词不参与抽取；旁边「填入常用防雷词」可一键追加 `monochrome, greyscale, comic, watermark, text, signature` 等并自动去重。
+  - **空规则兜底**：若所有分类数量都是 0 且没有必选标签，点「一键随机 Tag」不会静默失败，而是按当前标签库自动执行一次「日常人像」智能匹配抽词并 Toast 提示，可再回规则里微调。
+
+---
+
+## 提示词输入自动匹配（实时联想补全）
+
+在以下位置输入提示词时，会在光标下方弹出联想补全列表：主提示词编辑区（文本模式）、出图设置中的固定正面（前置/后置）与固定负面文本框。编辑区工具条提供 `输入自动匹配` 勾选开关（默认开启）。
+
+- **弹窗**：每行左右双栏（左英文 Tag、右中文释义），最多显示前 40 条，可垂直滚动；当前高亮项使用主题高亮色，右上角有圆角 `×` 关闭按钮；完整适配暗黑与亮色主题。
+- **触发与匹配**：只取光标所在的当前词段（按 `,`、`，`、换行切分），自动剥离前导权重括号如 `(` 并保留你的括号结构；输入至少 1 个非空字符即触发；兼容中文输入法组合过程（组合期间不弹/不响应，结束后再匹配）。
+  - 英文：支持 `_` 与空格互换，排序优先级为前缀完全匹配 > 单词边界匹配 > 子串包含匹配；
+  - 中文：直接匹配释义，排序同样为前缀 > 分隔符后 > 子串；
+  - 同级优先短词与精选分类，超大词库分类靠后。
+- **上屏**：`↑` / `↓` 切换高亮（自动滚动）、`Enter` 或 `Tab` 确认、`Esc` / 点 `×` / 点外部关闭；鼠标悬停切换高亮、单击上屏。上屏只替换当前词段为选中英文 Tag，若后方没有逗号会自动补 `, ` 并把光标移到逗号之后；编辑区上屏会立即同步胶囊列表、Token 计数与草稿，固定词框上屏会立即持久化。
+- **性能**：检索只使用内存中的轻量索引（仅在启动加载标签库、导入/恢复标签库、安装/卸载词库包后重建），按键不会访问 IndexedDB；输入经过约 80ms 防抖，单次最多渲染 40 条 DOM。
+
+---
+
+## 中文匹配对照栏（编辑区下方）
+
+提示词编辑区（文本模式与胶囊模式都会显示）下方、「编辑区 X 项 / ≈ X tokens」统计栏上方，新增实时「中文匹配对照」栏：
+
+- 复用内存中的标签搜索索引做反向查表（不查 IndexedDB、不调用 LLM），每次编辑区变化（输入、胶囊增删、权重修改、预设载入、备份恢复等）都会同步刷新；
+- 每个 Tag 显示为中文芯片，自动剥离权重括号、兼容空格/下划线写法、识别权重 0 的禁用项，并在芯片右侧标出 `×1.2`、`禁用` 或 `LoRA`；
+- 禁用项为灰字 + 删除线；未收录的词（角色名、自然语言、LoRA 等）用浅色虚线标签保留原文，不会静默丢失；
+- 单击任意中文芯片即可切换对应 Tag 的启用/禁用状态，并立即同步回编辑区与胶囊；
+- 默认展开，右侧有「收起 / 展开」小开关，状态保存在界面偏好 `ui.glossaryCollapsed`；摘要行显示 `X 个已对照 · Y 个未收录 · Z 个已禁用`。
+
+---
+
+## 角色预设与服装预设（衣柜）
+
+主弹窗顶栏新增第三个主标签页「角色与衣柜」，内含「角色预设」与「服装预设」两个子页签；数据保存在 IndexedDB 的 `characters` / `outfits` 两个 objectStore（数据库版本 v3），并纳入全量 JSON 备份导出/导入与 `onClean` 清理。
+
+### 角色预设
+
+- 字段：角色名、性别（女性 / 男性 / 其他）、默认风格（MOSS / Tag / Anima / NAI）、来源类型（世界书 / 龙血玄黄数据库 / 手动）、来源名称、一句话介绍、外貌与身材、推荐服装（角色自带，可多选）、时间戳；
+- **人衣严格分离**：外貌字段只写五官、脸型、发型发色、瞳色、年龄感、身高体型、身材曲线、肤色、身体特征；保存时若检测到裙 / 衣 / 裤 / 鞋 / 袜 / 帽 / 外套 / 内衣 / 配饰等服装词会拒绝保存并提示；
+- 支持按性别（全部 / 女性 / 男性）、风格标签、关键词搜索筛选；手动新建、编辑、删除；
+- 选中或展开角色卡片后，下方显示：
+  - **推荐服装（角色自带）**：置顶展示，可一键 `角色 + 推荐装写入编辑区`（追加 / 替换）；
+  - **所有服装（衣柜混搭）**：列出衣柜里全部服装，支持部位筛选与搜索，可多选混搭，把「当前角色外貌 + 所选服装」拼接写入编辑区；
+  - `仅写入角色外貌`（追加 / 替换）；
+  - `转换风格`：调用当前配置的 LLM 在 MOSS / Tag / Anima / NAI 之间互转外貌描述，结果可微调后保存，同样带服装词校验。
+
+### 服装预设（衣柜）
+
+服装子页顶部有两个严格分离的页签：
+
+- **页签 A「提取与自建衣柜」**：读写 IndexedDB 的 `outfits`。精细部位包括 `套装 set`（卡片醒目显示来源角色徽章，如 `来源：顾采薇`）、`上装 top`、`下装 bottom`、`连衣裙/全身装 dress`、`外套 outerwear`、`内衣/贴身 underwear`、`鞋袜/腿饰 footwear`、`配饰/头饰 accessory`；支持单选整套写入，也支持跨部位多选拼装后「合成写入编辑区」或「另存为新套装」。
+- **页签 B「标签库服饰（只读映射）」**：只读扫描本地标签库中名称含「服饰 / 服装 / 汉服 / 鞋 / 配饰 / 内衣 / 穿搭」等分类的标签，按部位关键词分桶（未命中归「其他服饰」），可加入穿搭槽或直接写入编辑区；**不会把标签复制进 `outfits` 数据库**。
+
+---
+
+## 从世界书 / 龙血玄黄·数据库提取人物与服装
+
+角色与衣柜页右上角「从世界书 / 数据库提取」打开提取向导，内置提取提示词（`src/extractPrompts.js`），开箱即用。
+
+- **数据源**：`酒馆世界书` | `龙血玄黄·数据库 (shujuku)` | `导入数据库 JSON 文件`。
+- **世界书**：自动收集当前角色绑定、当前聊天绑定与全局启用的世界书，选中某本后列出条目（标题 / 关键词 / 搜索 / 勾选），只把勾选条目的正文送给提取引擎。
+- **shujuku**：表清单（表名 + `2行·10列`）、自动智能预选（正向表名/列命中且非空；不勾 `日记/纪要/备忘录/地图/技能/检定/杂表`）；展开可勾选人物行（姓名 / 性别 / 前 40 字外貌预览）；可过滤性别、允许跳过超长剧情列（`过往经历`、`最近亲密互动`、`恋爱日记`），只喂 姓名 / 性别 / 一句话介绍 / 身份 / 外貌特征 / 服装 等字段。
+- **配置**：性别过滤（全部 / 仅女性 / 仅男性）；目标风格 4 选 1（MOSS 自然语言英文段落、Danbooru Tag、Anima、NovelAI NAI）；`同时将套装拆分为散件（上装/下装/鞋袜/配饰）`（默认关）；`排除超长纯剧情字段`（默认勾选）；「高级 / 查看提示词」折叠区可临时微调系统提示词（不写入设置）。
+- **核心规则**：强制严格 JSON；宁缺毋滥不脑补；人衣严格分离；套装 `category: "set"` + `sourceCharacterName`；勾选拆散件时再拆出各部位。
+- **预览与入库**：解析后在弹窗预览里可勾选角色/服装、微调字段、删除拆件；同名角色可选择「覆盖更新外貌」或「保留原外貌、仅追加新套装到推荐服装」；点击「确认入库」后写入 IndexedDB 并显示「新增 X 个角色、更新 Y 个角色、新增 Z 件服装」。预览中若角色外貌混入服装词会阻止入库并提示。
+
+### 与 `AlbusKen/shujuku` 的只读对接说明
+
+扩展对 `AlbusKen/shujuku`（酒馆数据库 / 龙血玄黄）**只读、无侵入**，不修改它的表、聊天记录或任何全局对象，分三层依次尝试：
+
+1. **宿主 API 层**：检测 `window.AutoCardUpdaterAPI`（兼容 `AutoCardUpdaterV2API`），调用 `exportTableAsJson()` 等导出方法读取当前数据库快照；
+2. **聊天快照层**：当宿主 API 不可用时，读取最近聊天记录末尾的 `TavernDB_ACU_*` 快照（消息 `extra` 字段中的表数据）；
+3. **JSON 文件层**：用户可自行导出并上传数据库 JSON 文件，复用同一解析器（兼容 `sheet_*` 形态 `{ name, content: [[表头], [行...]] }` 以及 `rows` / `headers` 变体）。
+
+界面会明确标注当前实际使用的来源（`AutoCardUpdaterAPI.exportTableAsJson()` / 聊天记录快照 / 导入文件）；任何浏览与提取操作都不会回写数据库，也不会因为浏览数据而自动写入衣柜。
+
+---
+
 ## 存储分层
 
 | 数据                                                 | 位置                                                                                                 | 说明                             |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------ |
-| 当前档案、多套档案结构、工作流预设、固定提示词与触发器、连接/生成参数、尺寸预设、翻译配置、界面偏好、词库包下载源 | `SillyTavern.getContext().extensionSettings['st-comfy-prompt-studio']` + `saveSettingsDebounced()` | 随酒馆设置保存，跨设备取决于酒馆设置同步           |
-| 分类、标签、编辑区提示词预设、生图历史、图片 Blob                        | 当前浏览器 IndexedDB（库名 `st-comfy-prompt-studio`，v2 起标签与分类带 `packId` 索引）                                                       | 支持全量 JSON 导出/恢复；历史最多自动保留 200 条；词库包按 `packId` 卸载 |
+| 当前档案、多套档案结构、工作流预设、固定提示词与触发器、连接/生成参数、尺寸预设、随机规则（含模板）、翻译配置、界面偏好（含 `ui.autoMatch`、`ui.glossaryCollapsed`、衣柜子页签/筛选/当前角色）、词库包下载源 | `SillyTavern.getContext().extensionSettings['st-comfy-prompt-studio']` + `saveSettingsDebounced()` | 随酒馆设置保存，跨设备取决于酒馆设置同步           |
+| 分类、标签、编辑区提示词预设、角色预设（`characters`）、服装预设（`outfits`）、生图历史、图片 Blob | 当前浏览器 IndexedDB（库名 `st-comfy-prompt-studio`，v2 起标签与分类带 `packId` 索引；v3 新增 `characters` / `outfits`，`onupgradeneeded` 幂等升级旧库不丢数据） | 支持全量 JSON 导出/恢复（含角色与服装）；历史最多自动保留 200 条；词库包按 `packId` 卸载 |
 
 - 「导出数据」默认包含历史与图片 Base64，可能很大；可取消勾选。
-- 导入全量备份会覆盖当前扩展设置和 IndexedDB 数据。若备份刻意不含历史，导入时保留现有本地历史。
+- 导入全量备份会覆盖当前扩展设置和 IndexedDB 数据（分类/标签/预设/角色/服装/历史）。若备份刻意不含历史，导入时保留现有本地历史；旧版备份没有 `characters` / `outfits` 字段时按空数组处理。
 - 词库包下载源（`packs.mirror`：`raw` / `jsdelivr` / `custom`，以及 `packs.customPrefix`）同样保存在酒馆设置中，刷新后保留。
 - **注意：** 翻译 API Key 会以明文进入酒馆 `settings.json` 和备份 JSON，共享实例请勿填写敏感 Key。
 - 卸载/禁用不会自动删除数据；在扩展管理器点「Clean extension data」会执行 `onClean`，清空本扩展的 IndexedDB 和设置命名空间。
@@ -270,17 +366,23 @@ st-comfy-prompt-studio/
 │   └── weilin_NSFW词库_2025_04_01_001.sql
 └── src/
     ├── defaultData.js         # 仅默认脚手架，不含标签库/工作流
-    ├── db.js                  # IndexedDB（分类/标签/预设/历史/备份，v2 packId 索引、分批写入）
+    ├── db.js                  # IndexedDB（分类/标签/预设/角色/服装/历史/备份，v3，分批写入）
     ├── profileManager.js      # extensionSettings 中的档案/工作流/固定词/词库包下载源 CRUD
     ├── comfyApi.js            # REST/WS、/object_info、队列、超时、中断、轮询
     ├── workflowEngine.js      # 占位符、触发词、LoRA 注入、映射与校验
     ├── workflowVisualizer.js  # 原生 SVG 节点拓扑与参数编辑
     ├── promptParser.js        # 文本/胶囊双向解析、权重、随机规则
+    ├── randomRules.js         # 随机规则语义识别、内置模板、模板 CRUD、旧配置迁移、NSFW 联动
+    ├── tagAutocomplete.js     # 输入自动匹配：内存索引、词段分析、匹配排序、回填计算
+    ├── editorGlossary.js      # 编辑区中文匹配对照：内存索引反查、权重/禁用/LoRA 识别、摘要
+    ├── wardrobe.js            # 角色/服装纯逻辑：部位分类、人衣校验、混搭拼接、合并、标签库只读映射
+    ├── extractPrompts.js      # 内置人物与服装提取 / 风格转换提示词、JSON 解析与归一化
+    ├── loreDatabaseAdapter.js # 双数据源适配：世界书探测/回退、shujuku 三层只读、智能选表/选行
     ├── tagImport.js           # 文本/CSV/JSON/WeiLin JSON/SQL 词库解析与格式识别
     ├── packManager.js         # 词库包清单、镜像 URL、GitHub 树拉取与错误提示
-    ├── stIntegration.js       # 聊天读取、generateQuietPrompt、翻译、插图
+    ├── stIntegration.js       # 聊天读取、generateQuietPrompt、翻译、插图、配置化 LLM 分发
     ├── uiKit.js               # 对话框/Toast/文件下载等原生 DOM 小工具
-    └── ui.js                  # 主弹窗、两个标签页、全部事件与生成流程
+    └── ui.js                  # 主弹窗、三个主标签页（工作台 / 角色与衣柜 / 出图设置）、全部事件与生成流程
 ```
 
 没有服务端组件、没有构建步骤、没有 npm 依赖。
@@ -298,6 +400,11 @@ st-comfy-prompt-studio/
 - 「刷新云端列表」走 GitHub 未认证 API（每 IP 每小时约 60 次），超限时扩展会提示并回退到内置清单；内置的 Danbooru 分卷清单不依赖该接口。jsDelivr CDN 对刚推送的文件可能有缓存延迟，此时可切回 GitHub Raw 或稍后重试。
 - 词库包安装后的标签/分类归属依赖 `packId`（IndexedDB v2）。从 v1 升级的旧库不会丢数据，但升级前手动导入的标签没有 `packId`，不会被任何词库包的「卸载」删除。
 - 从本地目录安装时，词库包地址按 `import.meta.url` 解析为 `<扩展目录>/packs/…`；已在桩环境验证，仍建议在真实 SillyTavern 扩展目录下点一次「安装」确认静态资源可读。
+- 随机规则的分类语义按分类名关键词与标签数自动识别；如果你的分类命名非常特殊（既不含「人物/服饰/场景/镜头」等常见词），模板会自动跳过该分类，你可以在对话框里手动为它设置抽取数量，或用「另存为新模板」保存自己的配比。
+- 输入自动匹配依赖浏览器 `compositionstart` / `compositionend` 处理中文输入法；已在 Chromium 桩环境用合成事件验证，macOS / Windows 各输入法的真实组合时序仍建议在真实酒馆里体验一次。
+- 角色与衣柜：`AlbusKen/shujuku` 的只读接口（`window.AutoCardUpdaterAPI.exportTableAsJson()`、`TavernDB_ACU_*` 聊天快照、JSON 文件）在桩环境用 mock 数据验证；不同版本的 shujuku 若修改了 API 名称或快照字段，可退回「导入数据库 JSON 文件」继续使用。
+- 提取向导依赖当前配置的 LLM（酒馆 `generateQuietPrompt` 或扩展设置里的 OpenAI 兼容接口）；不同模型对「严格 JSON」「人衣分离」的遵循程度不同，入库前请在预览里核对并按需微调，外貌含服装词时扩展会阻止入库。
+- 标签库服饰页签是只读映射，命中分类取决于本地标签库的分类命名（服饰 / 服装 / 汉服 / 鞋 / 配饰 / 内衣 / 穿搭 等）；未命中分类的标签不会出现在该页签，也不会被复制进衣柜数据库。
 
 ---
 
@@ -327,26 +434,39 @@ st-comfy-prompt-studio/
 
 以下结果均为实际运行记录；联调脚本放在工作区 `.research/`（不属于扩展仓库，不会随 GitHub 安装下发）。
 
-- **语法检查**：`index.js` 与 `src/*.js` 共 13 个 ES Module 全部通过 `node --check`。
-- **纯逻辑单测**：`node .research/cps-core.test.mjs` → `CORE TESTS PASS`（提示词解析/权重/禁用/序列化、工作流校验与自动绑定、占位符类型保持、触发器、LoRA 计划、`/object_info` 解析、`TaskQueue` 并发上限、`profileManager` 空工作流起点；以及新增的 `tagImport` 格式识别与解析：真实 WeiLin `tags_2025_03_31.sql` 3926 行 / 10 分类、NSFW 词库 161 行、Danbooru 分卷 2000 行，多行 `INSERT` / 反引号 / 转义 / 注释 / 中英文写反保护 / 通用表与位置插入，WeiLin JSON 包装、嵌套分类树、字典、DB dump；`packManager` 的三种镜像 URL 拼接、GitHub 树解析、本地优先合并与清单校验）。
+- **语法检查**：`index.js` 与 `src/*.js` 共 19 个 ES Module 全部通过 `node --check`。
+- **纯逻辑单测**：`node .research/cps-core.test.mjs` → `CORE TESTS PASS`（提示词解析/权重/禁用/序列化、工作流校验与自动绑定、占位符类型保持、触发器、LoRA 计划、`/object_info` 解析、`TaskQueue` 并发上限、`profileManager` 空工作流起点；`tagImport` 格式识别与解析：真实 WeiLin `tags_2025_03_31.sql` 3926 行 / 10 分类、NSFW 词库 161 行、Danbooru 分卷 2000 行，多行 `INSERT` / 反引号 / 转义 / 注释 / 中英文写反保护 / 通用表与位置插入，WeiLin JSON 包装、嵌套分类树、字典、DB dump；`packManager` 的三种镜像 URL 拼接、GitHub 树解析、本地优先合并与清单校验；`randomRules` 分类语义识别（含 `bulk` 名称与 >3000 条判定、`nsfw` 名称正则）、4 个内置模板配比、同名语义分类均分、无对应分类跳过、NSFW 开关分配 1~2 个、旧配置迁移 `legacy_custom`、模板 CRUD / 重命名 / 复制 / 删除内置抛错、`prepareRandomRules` 自动填充与定制保留、NSFW 剥离、常用防雷词去重；`randomPickTags` 的 NSFW 门控与 `avoidTags`；`profileManager` 的随机规则迁移与 `ui.autoMatch === true`；`tagAutocomplete` 的索引 bulk 判定、词段分析与前导括号、空格/下划线/单词边界/子串/中文/bulk 排序、`limit 40`、回填替换/自动补逗号/保留括号与换行；以及本轮新增的 `editorGlossary` 反查（权重/禁用/未收录/LoRA 识别与摘要）、`wardrobe`（8 部位分类、人衣校验词表、混搭拼接、推荐服装、筛选、同名合并 append/overwrite、标签库只读映射不修改原数组）、`extractPrompts`（4 种风格提示词特征、拆散件开关、JSON 容错解析与归一化、风格转换提示词与解析）、`loreDatabaseAdapter`（世界书名称收集/条目归一化/host 与 `/api/worldinfo/get` 回退、shujuku 三层只读与错误回退、`sheet_*` 多形态解析、智能选表与跳过原因、行预览、性别过滤/长剧情列排除/行子集/字数预算截断））。
 - **manifest 校验**：`validate-extension-manifest.mjs` → `pass: true`，0 错误 / 0 警告。
-- **浏览器 UI 联调（SillyTavern 桩 + mock ComfyUI）**：`node .research/cps-browser-test.mjs` 驱动 headless Chrome 跑完 44 个步骤，全部通过（截图在 `.research/shots/`）：
+- **浏览器 UI 联调（SillyTavern 桩 + mock ComfyUI）**：`node .research/cps-browser-test.mjs` 驱动 headless Chrome 跑完 57 个步骤，全部通过（截图在 `.research/shots/`）：
+  - **中文匹配对照栏**：文本/胶囊双模式显示、位于编辑区与统计栏之间、权重 `×1.2` / 禁用删除线 / 未收录原文 / LoRA 徽标与摘要计数；单击芯片切换启用/禁用并同步编辑区；折叠开关与持久化；亮色下各芯片文字对比度 ≥ 4.5；截图 `27-glossary-text-mode.png`、`28-glossary-dark.png`、`29-glossary-light.png`；
+  - **角色预设**：第三主标签页与侧栏隐藏、空态、人衣分离校验拒绝服装词、新建/编辑/删除、性别与风格筛选、搜索、IndexedDB 持久化；
+  - **服装衣柜**：新建 8 部位服装、部位筛选、单件追加/替换写入、跨部位混搭合成写入、另存为新套装（记录 `partIds`）、标签库服饰只读映射（搜索/加入穿搭槽/直接写入/替换写入，不写入 `outfits` 存储）；截图 `30-wardrobe-outfits-dark.png`；
+  - **提取向导（世界书）**：自动加载绑定世界书、已启用条目预选与已禁用条目标记、高级提示词临时微调与重置、4 种风格提示词切换、拆散件默认关 / 排除超长字段默认开、预览生成、服装词拦截、预览微调后入库、`sourceType/sourceName/style` 与推荐服装关联、提示词包含选中条目正文；截图 `32-extract-dark.png`；
+  - **提取向导（shujuku）**：`AutoCardUpdaterAPI.exportTableAsJson()` 来源提示、3 张表与 `2行·7列` 元信息、智能预选仅勾选人物表、展开人物行与已排除超长剧情列提示、多表同时展开、勾选行增减与页脚「将发送 N 条资料」、性别过滤跳过提示、Anima + 拆散件 + 排除长字段后预览 4 个角色与拆件数、取消勾选林夏、陆沉覆盖更新 / 顾采薇保留原外貌仅追加新套装、入库统计 Toast「新增 1 个角色、更新 2 个角色、新增 13 件服装」、提示词不含剧情长字段；
+  - **shujuku 回退**：删除全局 API 后读取聊天记录 `TavernDB_ACU_*` 快照；导入 JSON 文件复用同一解析器，浏览/提取不写衣柜；
+  - **角色详情**：推荐服装与来源徽章、仅写入外貌、角色 + 推荐装追加/替换、混搭多件写入、转换风格（服装词拦截 + MOSS 结果保存）、服装编辑与删除同步清理角色推荐关联；截图 `31-wardrobe-dark.png`；
+  - **全量备份 + 亮色对比度**：备份含 3 个角色与全部服装、删除后恢复关系完整；亮色下角色卡片/徽章/筛选芯片/来源徽章/详情文字对比度 ≥ 4.5；提取向导亮色下表格名/配置标签/风格卡片/来源页签/行名对比度 ≥ 4.5；截图 `33-wardrobe-light.png`、`34-extract-light.png`；
   - 空库启动（无默认标签库/工作流/预设）、入口注入、弹窗打开；
   - 批量导入 `中文,english_tag`、分类管理、标签卡片 → 胶囊（禁用/权重/滚轮/拖拽/删除）、文本与胶囊双向同步；
   - 编辑区预设增删改查、翻译（酒馆 LLM 桩）、随机规则与随机 Tag；
+  - **随机规则升级**：临时注入 NSFW 命名分类、名称含「总库」分类、3001 条超大分类（验证 >3000 自动屏蔽）后，断言对话框 4 个内置模板与快捷标签、替换/追加模式、NSFW 默认关、实时汇总 `预计每次抽取：9 个标签（已启用 7 个分类）`、已启用分类排在前面、超大/NSFW 分类数量为 0；开启 NSFW 后汇总 11 且 NSFW 分类获得 1~2 个；关闭恢复 9；「填入常用防雷词」追加并去重；修改后「保存修改」Toast 与持久化（`customized === true`）；「恢复智能默认」还原；390px 移动端单列回退；截图 `24-random-rules-dialog.png`；
+  - **随机规则模板 CRUD + 模式 + 兜底**：另存为自定义模板、重命名、保存；新建空白模板汇总 0 后删除（内置模板删除按钮禁用）；切换为追加模式后工具条徽标显示「追加编辑区」，随机只追加不覆盖、不重复；切回替换模式后整区替换；规则全部清零后点随机自动触发「日常人像」兜底并 Toast 提示；
+  - **提示词输入自动匹配**：英文前缀（`adorable`）双栏弹窗、`ArrowDown` + `Enter` 上屏并同步胶囊/Token/草稿；中文（`可爱`）命中释义并含 `adorable`/`可爱的` 与 `adorable_girl`/`可爱的女孩`、精选分类排在超大库前、鼠标点击上屏；空格/下划线互换；`Escape` 与右上角 `×` 关闭且不关闭工作台；IME `compositionstart` 期间不弹、`compositionend` 后弹出；关闭 `输入自动匹配` 开关后不弹、重新开启恢复；设置页固定正面框输入并上屏后值已持久化；暗色与亮色主题截图（`25-autocomplete-dark.png`、`26-autocomplete-light.png`）并断言弹窗亮度与活动行/英文/中文对比度 ≥ 4.5；
   - `/object_info` 连接刷新（Checkpoint/UNet 前缀、采样器、调度器、VAE、CLIP、LoRA）、死端口时的 CORS 指引提示；
+  - **顶栏忙碌指示器**：空闲时指示器隐藏且图标无任何动画（不再常驻 `fa-spin`），执行真实异步任务期间才显示 `cps-busy-spin` 旋转与任务名，完成后恢复隐藏、动画停止且 busy 计数归零；
   - 模型/采样覆盖、尺寸预设、宽高互换、种子 `-1` 随机、CFG 小数、并发与超时输入；
   - 工作流导入、`简易修改`（扫描与自动绑定、缺 `%prompt%` 引导修复并保存）、SVG `可视化`（节点/连线、选中高亮、参数编辑写回 JSON）；
+  - **可视化增强**：LoRA / Checkpoint / UNet 字段从 `/object_info` 缓存列表下拉选择并写回（写入值不含 `Checkpoint: ` / `UNet: ` 前缀）、rgthree Power Lora Loader 槽位开关与 LoRA 下拉、`CLIPTextEncode` 多行文本 `设为 %prompt%` → 画布徽标与顶部警告实时刷新 → `恢复原值` → 再设 `%prompt%` 并点击「应用修改」写回 JSON、数值字段占位符与恢复数字类型、无缓存时的轻量提示；
   - 固定提示词、触发器编辑（含非法正则拦截）、LoRA 堆叠（权重/触发词/去重）；
   - 一键生成：占位符替换与数值类型保持、LoRA 注入节点、触发器追加、WebSocket 进度、`/history` 轮询、`/view` 预览、历史 Blob 入库；
   - 最终提示词对话框、`发送到当前聊天`（`/api/images/upload` + `extra.media` 消息）、历史详情与复现参数、AI 组词只选库内标签；
   - 节点校验失败提示、并发队列排队、`中止生成`（清队列 + `/queue` + `/interrupt`，进度条与状态统一显示「已中止」）、WebSocket 失败自动降级轮询；
-  - **亮色主题表单控件**：导入弹窗、简易修改对话框、可视化检查器里的 `select` / `textarea` / `input` 计算样式断言（背景亮度 > 0.55、文字对比度 ≥ 4.5、`color-scheme: light`，占位符对比度 ≥ 3、`option` 浅底深字）；
+  - **亮色主题表单控件**：导入弹窗、简易修改对话框、可视化检查器里的 `select` / `textarea` / `input` 计算样式断言（背景亮度 > 0.55、文字对比度 ≥ 4.5、`color-scheme: light`，占位符对比度 ≥ 3、`option` 浅底深字），并覆盖可视化新增控件（资产输入框、快捷占位符按钮、资产标签、空缓存提示）；
   - **SQL / WeiLin JSON 导入**：粘贴 WeiLin 表结构 SQL（多行 `INSERT`、注释、重复行、中英文写反）与 `{name,tags}` 包装 JSON（嵌套分类），校验「新增 / 跳过重复 / 创建分类」统计、分类与子类归属、库内不出现中文英文标签；
   - **词库包**：27 条内置清单（2 本地 + 25 远程）、本地安装 WeiLin 通用词库（3926 行 → 3632 条新标签、跳过重复 293、创建分类 9、无效 1）、标签网格增量渲染（120 → 加载更多 → 240，`已显示 240 / 3653 个`）、重新安装确认与不重复计数、按 `packId` 卸载只删本包数据；GitHub API mock 刷新云端列表（本地同名优先合并、发现新分卷）、jsDelivr 安装 Danbooru 分卷（校验 CDN URL 与 `Danbooru` 分类归属）、自定义镜像成功与 HTTP 502 失败提示、GitHub Raw 404 时建议切换 jsDelivr、API 403 时回退内置清单；
   - **全量备份端到端**：导出（捕获 Blob，校验类型/设置/3653 标签/14 分类/预设/历史图片 Base64）→ 修改模型并清空历史 → 通过真实文件选择与确认框导入恢复（数据、模型、工作流绑定、历史图片 Blob 全部还原）；
   - 明暗主题、侧栏折叠、390px 移动端布局（头部无横向滚动，右侧 AI / 历史 / 主题 / 侧栏 / 关闭按钮均在视口内且 `elementFromPoint` 命中测试可点）、刷新后设置与 IndexedDB 持久化、`onDisable/onActivate/onClean` 生命周期。
-- **仍然未验证（需真实环境验收）**：真实 SillyTavern 1.18.0 的 GitHub URL 安装、扩展启用/禁用/清理行为、设置跨刷新持久化到 `settings.json`、真实 LLM 的 `generateQuietPrompt` 返回格式、真实 `/api/images/upload` 与聊天媒体消息渲染/保存、真实 ComfyUI 的 WebSocket 时序与多任务并发、真实图片 `/view` 跨域读取、真实外网访问 GitHub API / raw.githubusercontent.com / jsDelivr 下载词库包、真实 SillyTavern 下 `packs/` 静态资源路径。**mock ComfyUI、酒馆桩与 CDP 网络拦截不等于真实宿主验收。**
+- **仍然未验证（需真实环境验收）**：真实 SillyTavern 1.18.0 的 GitHub URL 安装、扩展启用/禁用/清理行为、设置跨刷新持久化到 `settings.json`、真实 LLM 的 `generateQuietPrompt` 返回格式与提取 JSON 稳定性、真实 `/api/images/upload` 与聊天媒体消息渲染/保存、真实 ComfyUI 的 WebSocket 时序与多任务并发、真实图片 `/view` 跨域读取、真实外网访问 GitHub API / raw.githubusercontent.com / jsDelivr 下载词库包、真实 SillyTavern 下 `packs/` 静态资源路径、真实 `AlbusKen/shujuku` 的 `AutoCardUpdaterAPI` / `TavernDB_ACU_*` 快照字段、真实世界书 `/api/worldinfo/get` 响应结构。**mock ComfyUI、酒馆桩与 CDP 网络拦截不等于真实宿主验收。**
 
 ### 本地复跑联调（开发用）
 
@@ -356,4 +476,4 @@ node .research/cps-browser-test.mjs          # 启动桩页面 + mock ComfyUI + 
 node .research/cps-harness-server.mjs        # 仅启动服务，手动在浏览器打开 http://127.0.0.1:18080/cps-harness.html
 ```
 
-联调脚本：`cps-harness.html`（最小酒馆 DOM + 上下文桩，含离线 Font Awesome 字形占位以便图标按钮在截图中可见）、`cps-mock-comfy.mjs`（REST + WebSocket mock）、`cps-harness-server.mjs`（静态服务 + `/api/images/upload` 桩 + `/__mock/weilin/*` 自定义镜像样例与 `/fail` 故障路径）、`cps-browser-test.mjs`（CDP 驱动，使用 `Fetch` 域拦截 `api.github.com` / `raw.githubusercontent.com` / `cdn.jsdelivr.net` 以离线模拟云端词库包）。关键截图：`15-light-import-dialog.png`、`16-light-simple-map.png`、`17-light-visualizer.png`、`18-sql-import.png`、`19-packs-dialog.png`、`20-tags-incremental.png`、`21-packs-remote-list.png`、`22-packs-remote-installed.png`、`23-backup-restored.png`、`13-mobile.png`。
+联调脚本：`cps-harness.html`（最小酒馆 DOM + 上下文桩，含离线 Font Awesome 字形占位以便图标按钮在截图中可见）、`cps-mock-comfy.mjs`（REST + WebSocket mock）、`cps-harness-server.mjs`（静态服务 + `/api/images/upload` 桩 + `/__mock/weilin/*` 自定义镜像样例与 `/fail` 故障路径）、`cps-browser-test.mjs`（CDP 驱动，使用 `Fetch` 域拦截 `api.github.com` / `raw.githubusercontent.com` / `cdn.jsdelivr.net` 以离线模拟云端词库包）。关键截图：`06-visualizer.png`、`06d-visualizer-enhancements.png`、`06e-visualizer-applied.png`、`06f-visualizer-empty-caps.png`、`15-light-import-dialog.png`、`16-light-simple-map.png`、`17-light-visualizer.png`、`18-sql-import.png`、`19-packs-dialog.png`、`20-tags-incremental.png`、`21-packs-remote-list.png`、`22-packs-remote-installed.png`、`23-backup-restored.png`、`24-random-rules-dialog.png`、`25-autocomplete-dark.png`、`26-autocomplete-light.png`、`27-glossary-text-mode.png`、`28-glossary-dark.png`、`29-glossary-light.png`、`30-wardrobe-outfits-dark.png`、`31-wardrobe-dark.png`、`32-extract-dark.png`、`33-wardrobe-light.png`、`34-extract-light.png`、`13-mobile.png`。

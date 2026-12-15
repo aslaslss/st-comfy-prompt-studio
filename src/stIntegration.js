@@ -196,7 +196,7 @@ function extractChatCompletionText(payload) {
  * Calls the optional OpenAI-compatible endpoint configured in Settings.
  * @returns {Promise<string>} raw model text
  */
-export async function generateWithTranslationApi(prompt, config) {
+export async function generateWithTranslationApi(prompt, config, options = {}) {
     const url = buildChatCompletionsUrl(config?.apiUrl);
     const model = String(config?.model || '').trim();
     if (!model) {
@@ -217,11 +217,11 @@ export async function generateWithTranslationApi(prompt, config) {
             body: JSON.stringify({
                 model,
                 messages: [
-                    { role: 'system', content: buildSystemInstruction(config) },
+                    { role: 'system', content: String(options?.systemPrompt || '').trim() || buildSystemInstruction(config) },
                     { role: 'user', content: String(prompt ?? '') },
                 ],
                 temperature: 0.2,
-                max_tokens: 500,
+                max_tokens: Math.min(4000, Math.max(200, Number(options?.maxTokens) || 500)),
             }),
             signal: controller.signal,
             credentials: 'omit',
@@ -257,6 +257,33 @@ export async function generateWithTranslationApi(prompt, config) {
     } finally {
         clearTimeout(timer);
     }
+}
+
+/**
+ * Dispatches a structured (system + user) prompt to whichever LLM provider the
+ * user configured for the extension: SillyTavern's quiet prompt or the
+ * optional OpenAI-compatible endpoint. Used by the character/wardrobe
+ * extraction engine and style conversion.
+ * @returns {Promise<string>} raw model text
+ */
+export async function generateWithConfiguredLLM({
+    systemPrompt = '',
+    userPrompt = '',
+    responseLength = 1200,
+    config = null,
+    quietName = 'Comfy Prompt Studio Extract',
+} = {}) {
+    const cfg = config || {};
+    const system = String(systemPrompt || '').trim();
+    const user = String(userPrompt || '').trim();
+    if (cfg?.provider === 'api') {
+        return generateWithTranslationApi(user, { ...cfg, systemPrompt: system || cfg.systemPrompt }, {
+            systemPrompt: system || cfg.systemPrompt,
+            maxTokens: Math.max(800, Number(responseLength) || 1200),
+        });
+    }
+    const prompt = system ? `${system}\n\n${user}` : user;
+    return generateWithSTLLM(prompt, { responseLength, quietName });
 }
 
 async function translateThroughProvider(prompt, config) {

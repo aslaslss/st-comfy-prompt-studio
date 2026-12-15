@@ -6,6 +6,10 @@
  *  - zoom / pan / fit
  *  - click a node to highlight its upstream (ancestors) and downstream nodes
  *  - edit primitive node inputs in a side inspector
+ *  - asset fields (LoRA / checkpoint / UNet / VAE / CLIP / sampler / scheduler)
+ *    are searchable datalist combos fed by the cached /object_info capabilities
+ *  - prompt & parameter fields offer one-click placeholder binding
+ *    (%prompt%, %negative_prompt%, %loras%, %model%, %width%, …) with restore
  *
  * No external drawing library is used.
  */
@@ -23,6 +27,29 @@ const X_GAP = 76;
 const Y_GAP = 30;
 const PADDING = 40;
 let activeVisualizer = null;
+
+const PLACEHOLDER_TOKEN_RE = /^%[a-z_]+%$/;
+const PROMPT_FIELD_RE = /^(text|prompt|positive|negative|positive_prompt|negative_prompt|prompt_text|text_prompt|system_prompt|user_prompt)$/i;
+const NUMERIC_PLACEHOLDER_FIELDS = new Set(['width', 'height', 'steps', 'cfg', 'seed', 'noise_seed', 'rand_seed']);
+const FIELD_PLACEHOLDER_MAP = Object.freeze({
+    ckpt_name: '%model%',
+    unet_name: '%model%',
+    vae_name: '%vae%',
+    clip_name: '%clip%',
+    clip_name1: '%clip%',
+    clip_name2: '%clip%',
+    clip_name3: '%clip%',
+    sampler_name: '%sampler%',
+    scheduler: '%scheduler%',
+    width: '%width%',
+    height: '%height%',
+    steps: '%steps%',
+    cfg: '%cfg%',
+    seed: '%seed%',
+    noise_seed: '%seed%',
+    rand_seed: '%seed%',
+});
+const EMPTY_CAPABILITIES_HINT = '暂未拉取 ComfyUI 列表，可先在「出图设置 → ComfyUI 连接」点击「连接刷新数据」，或直接手动输入。';
 
 function escapeHtml(value) {
     return String(value ?? '')
@@ -43,6 +70,49 @@ function isPlainObject(value) {
 
 function clone(value) {
     return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+}
+
+function isPlaceholderToken(value) {
+    return typeof value === 'string' && PLACEHOLDER_TOKEN_RE.test(value.trim());
+}
+
+function stripModelPrefix(value) {
+    return String(value ?? '').replace(/^\s*(?:checkpoint|unet)\s*:\s*/i, '').trim();
+}
+
+function normalizeCapabilities(input) {
+    const source = isPlainObject(input) ? input : {};
+    const list = (value) => (Array.isArray(value) ? value.map((item) => String(item ?? '')).filter(Boolean) : []);
+    return {
+        checkpoints: list(source.checkpoints),
+        unets: list(source.unets),
+        models: list(source.models),
+        vaes: list(source.vaes),
+        clips: list(source.clips),
+        samplers: list(source.samplers),
+        schedulers: list(source.schedulers),
+        loras: list(source.loras),
+        nodeCount: Number(source.nodeCount) || 0,
+    };
+}
+
+function assetBindingFor(field, caps) {
+    const key = String(field || '');
+    if (key === 'lora_name') return { listKey: 'loras', label: 'LoRA', list: caps.loras, model: false };
+    if (key === 'ckpt_name') return { listKey: 'checkpoints', label: 'Checkpoint', list: caps.checkpoints, model: true };
+    if (key === 'unet_name') return { listKey: 'unets', label: 'UNet', list: caps.unets, model: true };
+    if (key === 'vae_name') return { listKey: 'vaes', label: 'VAE', list: caps.vaes, model: false };
+    if (/^clip_name\d?$/.test(key)) return { listKey: 'clips', label: 'CLIP', list: caps.clips, model: false };
+    if (key === 'sampler_name') return { listKey: 'samplers', label: '采样器', list: caps.samplers, model: false };
+    if (key === 'scheduler') return { listKey: 'schedulers', label: '调度器', list: caps.schedulers, model: false };
+    return null;
+}
+
+/** rgthree Power Lora Loader style slot: { on, lora, strength, strengthTwo }. */
+function isLoraSlotValue(field, value) {
+    if (!isPlainObject(value)) return false;
+    if (/^lora_\d+$/i.test(String(field || ''))) return true;
+    return typeof value.lora === 'string' && ('strength' in value || 'strengthTwo' in value || 'on' in value);
 }
 
 function familyForClass(classType) {
@@ -94,12 +164,22 @@ function graphDepth(nodes) {
     return depth;
 }
 
+function safeDomId(value) {
+    return String(value ?? '').replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
 /**
  * Creates the overlay, SVG, inspector, pan/zoom handlers, and graph renderer.
  * @param {object|string} workflowInput
- * @param {{title?: string, onApply?: (workflow: object) => void, onNotify?: (message: string, type?: string) => void}} options
+ * @param {{
+ *   title?: string,
+ *   onApply?: (workflow: object) => void,
+ *   onNotify?: (message: string, type?: string) => void,
+ *   capabilities?: object,
+ * }} options `capabilities` is the cached `/object_info` result
+ *   ({ checkpoints, unets, vaes, clips, loras, samplers, schedulers, … }).
  */
-export function openWorkflowVisualizer(workflowInput, { title = '工作流可视化', onApply = null, onNotify = null } = {}) {
+export function openWorkflowVisualizer(workflowInput, { title = '工作流可视化', onApply = null, onNotify = null, capabilities = null } = {}) {
     activeVisualizer?.close();
     const notify = typeof onNotify === 'function' ? onNotify : () => {};
     const validation = validateWorkflowJson(workflowInput);
@@ -110,6 +190,13 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
     }
 
     let workflow = clone(validation.workflow);
+    const caps = normalizeCapabilities(capabilities);
+    // Snapshot of every input value when the visualizer opens, used by
+    // "恢复原值" so a mis-click can always be undone.
+    const initialInputs = new Map();
+    for (const [id, node] of Object.entries(workflow)) {
+        if (isPlainObject(node) && isPlainObject(node.inputs)) initialInputs.set(String(id), clone(node.inputs));
+    }
     let selectedNodeId = '';
     let scale = 1;
     let translateX = 0;
@@ -400,6 +487,116 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
         }
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Inspector rendering helpers                                         */
+    /* ------------------------------------------------------------------ */
+
+    function quickRow(field, buttons, initial, current, appends = []) {
+        const changed = initial !== undefined && JSON.stringify(initial) !== JSON.stringify(current);
+        const parts = [];
+        for (const item of buttons) {
+            parts.push(`<button type="button" class="cps-viz-quick-btn" data-viz-set="${escapeHtml(field)}" data-viz-value="${escapeHtml(item.token)}" title="把 ${escapeHtml(field)} 设为 ${escapeHtml(item.token)}">${escapeHtml(item.label)}</button>`);
+        }
+        for (const item of appends) {
+            parts.push(`<button type="button" class="cps-viz-quick-btn" data-viz-append="${escapeHtml(field)}" data-viz-value="${escapeHtml(item.token)}" title="在现有文本后追加 ${escapeHtml(item.token)}（已包含时不重复追加）">${escapeHtml(item.label)}</button>`);
+        }
+        parts.push(`<button type="button" class="cps-viz-quick-btn is-restore" data-viz-restore="${escapeHtml(field)}" title="恢复为打开可视化时的原始值" ${changed ? '' : 'disabled'}>恢复原值</button>`);
+        return `<div class="cps-viz-quick" role="group" aria-label="${escapeHtml(field)} 快捷操作">${parts.join('')}</div>`;
+    }
+
+    function renderLoraSlotField(field, value, initial) {
+        const baseId = `cps-viz-dl-${safeDomId(selectedNodeId)}-${safeDomId(field)}-lora`;
+        const current = typeof value.lora === 'string' ? value.lora : '';
+        const options = [];
+        if (current) options.push(current);
+        for (const item of caps.loras) if (!options.includes(item)) options.push(item);
+        const numericEntries = Object.entries(value).filter(([prop, item]) => typeof item === 'number' && prop !== 'on');
+        const hint = caps.loras.length === 0
+            ? `<div class="cps-viz-field-hint" data-viz-empty-caps="1">${escapeHtml(EMPTY_CAPABILITIES_HINT)}</div>`
+            : '';
+        const changed = initial !== undefined && JSON.stringify(initial) !== JSON.stringify(value);
+        return `
+            <div class="cps-viz-field cps-viz-lora-slot" data-field="${escapeHtml(field)}">
+                <label>${escapeHtml(field)} <span class="cps-pill">LoRA 槽位</span>${caps.loras.length ? `<span class="cps-viz-asset-tag">LoRA · ${caps.loras.length}</span>` : ''}</label>
+                <div class="cps-viz-rgthree">
+                    ${Object.prototype.hasOwnProperty.call(value, 'on')
+        ? `<label class="cps-switch" title="启用/禁用该槽位"><input type="checkbox" data-rg-on="${escapeHtml(field)}" ${value.on ? 'checked' : ''}><span class="cps-switch-track"></span></label>`
+        : ''}
+                    <input type="text" data-rg-lora="${escapeHtml(field)}" list="${baseId}" autocomplete="off" value="${escapeHtml(current)}" placeholder="选择或输入 LoRA…">
+                    <datalist id="${baseId}">${options.map((option) => `<option value="${escapeHtml(option)}"></option>`).join('')}</datalist>
+                    ${numericEntries.map(([prop, item]) => `<label class="cps-viz-mini-num"><span>${escapeHtml(prop)}</span><input type="number" step="any" data-rg-num="${escapeHtml(field)}" data-rg-prop="${escapeHtml(prop)}" value="${escapeHtml(item)}"></label>`).join('')}
+                </div>
+                ${hint}
+                <div class="cps-viz-quick" role="group" aria-label="${escapeHtml(field)} 快捷操作">
+                    <button type="button" class="cps-viz-quick-btn is-restore" data-viz-restore="${escapeHtml(field)}" title="恢复为打开可视化时的原始槽位设置" ${changed ? '' : 'disabled'}>恢复原值</button>
+                </div>
+            </div>`;
+    }
+
+    function renderStringField(node, key, value, initial) {
+        const placeholder = isPlaceholderToken(value) ? value.trim() : '';
+        const asset = assetBindingFor(key, caps);
+        const paramToken = FIELD_PLACEHOLDER_MAP[key] || '';
+        const promptLike = PROMPT_FIELD_RE.test(key);
+        const isLong = promptLike || value.length > 52 || value.includes('\n');
+        let listAttr = '';
+        let datalist = '';
+        let displayValue = value;
+        if (asset) {
+            const rawCurrent = asset.model ? stripModelPrefix(value) : value;
+            displayValue = rawCurrent;
+            const options = [];
+            if (rawCurrent && !isPlaceholderToken(rawCurrent)) options.push(rawCurrent);
+            for (const item of asset.list) if (!options.includes(item)) options.push(item);
+            const listId = `cps-viz-dl-${safeDomId(selectedNodeId)}-${safeDomId(key)}`;
+            listAttr = ` list="${listId}" autocomplete="off"`;
+            datalist = `<datalist id="${listId}">${options.map((option) => `<option value="${escapeHtml(option)}"></option>`).join('')}</datalist>`;
+        }
+        const assetHint = asset && asset.list.length === 0
+            ? `<div class="cps-viz-field-hint" data-viz-empty-caps="1">${escapeHtml(EMPTY_CAPABILITIES_HINT)}</div>`
+            : '';
+        const quickButtons = [];
+        if (promptLike) {
+            quickButtons.push({ token: '%prompt%', label: '设为 %prompt%' });
+            quickButtons.push({ token: '%negative_prompt%', label: '设为 %negative_prompt%' });
+        }
+        if (paramToken) quickButtons.push({ token: paramToken, label: `设为 ${paramToken}` });
+        const quick = quickButtons.length || promptLike
+            ? quickRow(key, quickButtons, initial, value, promptLike ? [{ token: '%loras%', label: '追加 %loras%' }] : [])
+            : '';
+        const control = asset
+            ? `<input type="text" data-edit-field="${escapeHtml(key)}" data-edit-type="string" data-edit-asset="${escapeHtml(asset.listKey)}"${asset.model ? ' data-edit-model="1"' : ''} value="${escapeHtml(displayValue)}"${listAttr} placeholder="${escapeHtml(`选择或输入 ${asset.label}…`)}">`
+            : (isLong
+                ? `<textarea rows="3" data-edit-field="${escapeHtml(key)}" data-edit-type="string">${escapeHtml(value)}</textarea>`
+                : `<input type="text" data-edit-field="${escapeHtml(key)}" data-edit-type="string" value="${escapeHtml(value)}">`);
+        const tag = asset
+            ? `<span class="cps-viz-asset-tag">${escapeHtml(asset.label)} · ${asset.list.length}</span>`
+            : (promptLike ? '<span class="cps-viz-asset-tag is-prompt">提示词</span>' : '');
+        return `
+            <div class="cps-viz-field ${placeholder ? 'has-placeholder' : ''}" data-field="${escapeHtml(key)}">
+                <label>${escapeHtml(key)}${placeholder ? `<span class="cps-pill cps-pill-accent">${escapeHtml(placeholder)}</span>` : ''}${tag}</label>
+                ${control}
+                ${datalist}
+                ${assetHint}
+                ${quick}
+            </div>`;
+    }
+
+    function renderNumericField(key, value, initial) {
+        const placeholder = typeof value === 'string' && isPlaceholderToken(value) ? value.trim() : '';
+        const token = FIELD_PLACEHOLDER_MAP[key] || '';
+        const control = typeof value === 'number'
+            ? `<input type="number" step="any" data-edit-field="${escapeHtml(key)}" data-edit-type="number" data-edit-numeric="1" value="${escapeHtml(value)}">`
+            : `<input type="text" inputmode="decimal" data-edit-field="${escapeHtml(key)}" data-edit-type="number" data-edit-numeric="1" value="${escapeHtml(value)}" placeholder="${escapeHtml(token ? `数字或 ${token}` : '数字')}">`;
+        const quick = token ? quickRow(key, [{ token, label: `设为 ${token}` }], initial, value) : '';
+        return `
+            <div class="cps-viz-field ${placeholder ? 'has-placeholder' : ''}" data-field="${escapeHtml(key)}">
+                <label>${escapeHtml(key)}${placeholder ? `<span class="cps-pill cps-pill-accent">${escapeHtml(placeholder)}</span>` : ''}${token ? `<span class="cps-viz-asset-tag">${escapeHtml(token)}</span>` : ''}</label>
+                ${control}
+                ${quick}
+            </div>`;
+    }
+
     function renderInspector() {
         if (!selectedNodeId || !workflow[selectedNodeId]) {
             inspector.innerHTML = `
@@ -411,13 +608,15 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
             return;
         }
         const node = workflow[selectedNodeId];
+        const initialNode = initialInputs.get(String(selectedNodeId)) || {};
         const usage = getWorkflowPlaceholderUsage(node.inputs || {});
         const { upstream, downstream } = getNodeNeighborhood(workflow, selectedNodeId);
         const inputRows = Object.entries(node.inputs || {}).map(([key, value]) => {
+            const initial = initialNode[key];
             if (isLink(value)) {
                 const sourceId = String(value[0]);
                 return `
-                    <div class="cps-viz-field">
+                    <div class="cps-viz-field" data-field="${escapeHtml(key)}">
                         <label>${escapeHtml(key)}</label>
                         <div class="cps-viz-link-row">
                             <span class="cps-viz-link">← #${escapeHtml(sourceId)} 输出 ${value[1]}</span>
@@ -427,31 +626,22 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
             }
             if (typeof value === 'boolean') {
                 return `
-                    <div class="cps-viz-field">
+                    <div class="cps-viz-field" data-field="${escapeHtml(key)}">
                         <label>${escapeHtml(key)}</label>
-                        <label class="cps-switch"><input type="checkbox" data-edit-field="${escapeHtml(key)}" data-edit-type="boolean" ${value ? 'checked' : ''}><span></span></label>
+                        <label class="cps-switch"><input type="checkbox" data-edit-field="${escapeHtml(key)}" data-edit-type="boolean" ${value ? 'checked' : ''}><span class="cps-switch-track"></span></label>
                     </div>`;
             }
-            if (typeof value === 'number') {
-                return `
-                    <div class="cps-viz-field">
-                        <label>${escapeHtml(key)}</label>
-                        <input type="number" step="any" data-edit-field="${escapeHtml(key)}" data-edit-type="number" value="${escapeHtml(value)}">
-                    </div>`;
+            if (isLoraSlotValue(key, value)) {
+                return renderLoraSlotField(key, value, initial);
+            }
+            if (typeof value === 'number' || (NUMERIC_PLACEHOLDER_FIELDS.has(key) && typeof value === 'string')) {
+                return renderNumericField(key, value, initial);
             }
             if (typeof value === 'string') {
-                const isLong = value.length > 52 || value.includes('\n');
-                const placeholder = value.trim().match(/^%[a-z_]+%$/)?.[0] || '';
-                return `
-                    <div class="cps-viz-field ${placeholder ? 'has-placeholder' : ''}">
-                        <label>${escapeHtml(key)}${placeholder ? `<span class="cps-pill cps-pill-accent">${escapeHtml(placeholder)}</span>` : ''}</label>
-                        ${isLong
-        ? `<textarea rows="3" data-edit-field="${escapeHtml(key)}" data-edit-type="string">${escapeHtml(value)}</textarea>`
-        : `<input type="text" data-edit-field="${escapeHtml(key)}" data-edit-type="string" value="${escapeHtml(value)}">`}
-                    </div>`;
+                return renderStringField(node, key, value, initial);
             }
             return `
-                <div class="cps-viz-field">
+                <div class="cps-viz-field" data-field="${escapeHtml(key)}">
                     <label>${escapeHtml(key)} <span class="cps-meta">JSON</span></label>
                     <textarea rows="3" data-edit-field="${escapeHtml(key)}" data-edit-type="json">${escapeHtml(JSON.stringify(value, null, 2))}</textarea>
                 </div>`;
@@ -472,23 +662,107 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
             ${usage.tokens.length ? `<div class="cps-viz-usage">${usage.tokens.map((token) => `<span class="cps-pill cps-pill-accent">${escapeHtml(token)}</span>`).join(' ')}</div>` : ''}
             <div class="cps-viz-fields">${inputRows || '<div class="cps-meta">这个节点没有输入参数。</div>'}</div>`;
 
+        const afterChange = () => {
+            renderGraph({ preserveSelection: true });
+            renderInspector();
+        };
+
+        const applyEdit = (input, rawValue, meta) => {
+            const field = input.dataset.editField;
+            let next = rawValue;
+            try {
+                if (meta.type === 'boolean') next = Boolean(rawValue);
+                else if (meta.type === 'json') next = JSON.parse(String(rawValue));
+                else if (meta.numeric) {
+                    const text = String(rawValue).trim();
+                    if (isPlaceholderToken(text)) next = text;
+                    else {
+                        const parsed = Number(text);
+                        if (text === '' || !Number.isFinite(parsed)) throw new Error('数字无效');
+                        next = parsed;
+                    }
+                } else if (meta.type === 'number') {
+                    next = Number(rawValue);
+                    if (!Number.isFinite(next)) throw new Error('数字无效');
+                }
+                if (meta.model && typeof next === 'string') next = stripModelPrefix(next);
+                node.inputs[field] = next;
+                input.classList.remove('is-invalid');
+                afterChange();
+            } catch (error) {
+                input.classList.add('is-invalid');
+                notify(`参数 ${field} 修改失败：${error.message}`, 'error');
+            }
+        };
+
         inspector.querySelectorAll('[data-edit-field]').forEach((input) => {
             input.addEventListener('change', () => {
-                const field = input.dataset.editField;
-                const type = input.dataset.editType;
-                let nextValue = input.value;
-                try {
-                    if (type === 'number') nextValue = Number(input.value);
-                    if (type === 'boolean') nextValue = Boolean(input.checked);
-                    if (type === 'json') nextValue = JSON.parse(input.value);
-                    if (type === 'number' && !Number.isFinite(nextValue)) throw new Error('数字无效');
-                    node.inputs[field] = nextValue;
-                    input.classList.remove('is-invalid');
-                    renderGraph({ preserveSelection: true });
-                } catch (error) {
-                    input.classList.add('is-invalid');
-                    notify(`参数 ${field} 修改失败：${error.message}`, 'error');
+                const meta = {
+                    type: input.dataset.editType,
+                    numeric: input.dataset.editNumeric === '1',
+                    model: input.dataset.editModel === '1',
+                };
+                const rawValue = meta.type === 'boolean' ? input.checked : input.value;
+                applyEdit(input, rawValue, meta);
+            });
+        });
+        inspector.querySelectorAll('[data-viz-set]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const field = button.dataset.vizSet;
+                node.inputs[field] = button.dataset.vizValue;
+                afterChange();
+            });
+        });
+        inspector.querySelectorAll('[data-viz-append]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const field = button.dataset.vizAppend;
+                const token = button.dataset.vizValue;
+                const current = typeof node.inputs[field] === 'string' ? node.inputs[field] : '';
+                if (!current.includes(token)) {
+                    const trimmed = current.replace(/\s+$/, '');
+                    node.inputs[field] = trimmed ? `${trimmed}, ${token}` : token;
                 }
+                afterChange();
+            });
+        });
+        inspector.querySelectorAll('[data-viz-restore]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const field = button.dataset.vizRestore;
+                const initial = initialNode[field];
+                if (initial === undefined) return;
+                node.inputs[field] = clone(initial);
+                afterChange();
+            });
+        });
+        inspector.querySelectorAll('[data-rg-on]').forEach((input) => {
+            input.addEventListener('change', () => {
+                const field = input.dataset.rgOn;
+                const slot = isPlainObject(node.inputs[field]) ? node.inputs[field] : {};
+                node.inputs[field] = { ...slot, on: Boolean(input.checked) };
+                afterChange();
+            });
+        });
+        inspector.querySelectorAll('[data-rg-lora]').forEach((input) => {
+            input.addEventListener('change', () => {
+                const field = input.dataset.rgLora;
+                const slot = isPlainObject(node.inputs[field]) ? node.inputs[field] : {};
+                node.inputs[field] = { ...slot, lora: String(input.value ?? '').trim() };
+                afterChange();
+            });
+        });
+        inspector.querySelectorAll('[data-rg-num]').forEach((input) => {
+            input.addEventListener('change', () => {
+                const field = input.dataset.rgNum;
+                const prop = input.dataset.rgProp;
+                const slot = isPlainObject(node.inputs[field]) ? node.inputs[field] : {};
+                const parsed = Number(input.value);
+                if (!Number.isFinite(parsed)) {
+                    input.classList.add('is-invalid');
+                    notify(`参数 ${field}.${prop} 修改失败：数字无效`, 'error');
+                    return;
+                }
+                node.inputs[field] = { ...slot, [prop]: parsed };
+                afterChange();
             });
         });
         inspector.querySelectorAll('[data-jump]').forEach((button) => {
@@ -593,6 +867,16 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
                 renderInspector();
             } else if (action === 'apply') {
                 try {
+                    // Model dropdown values carry a "Checkpoint: "/"UNet: " prefix in
+                    // the cached list; never write that prefix into workflow JSON.
+                    for (const node of Object.values(workflow)) {
+                        if (!isPlainObject(node) || !isPlainObject(node.inputs)) continue;
+                        for (const key of ['ckpt_name', 'unet_name']) {
+                            if (typeof node.inputs[key] === 'string') {
+                                node.inputs[key] = stripModelPrefix(node.inputs[key]);
+                            }
+                        }
+                    }
                     const result = validateWorkflowJson(workflow);
                     if (!result.ok) throw new Error(result.error);
                     onApply?.(result.workflow);

@@ -77,6 +77,14 @@ import {
     bulkPutChunked,
     deleteTagsByPack,
     deleteCategoriesByIds,
+    getCharacters,
+    saveCharacter,
+    saveCharacters,
+    deleteCharacter,
+    getOutfits,
+    saveOutfit,
+    saveOutfits,
+    deleteOutfit,
 } from './db.js';
 import {
     parseImportText,
@@ -115,12 +123,46 @@ import {
     moveTag,
     estimateTokens,
     randomPickTags,
+    splitRuleTerms,
     tagMatchesQuery,
     normalizeTagKey,
     parseBilingualLine,
     cleanTagText,
     createTag,
 } from './promptParser.js';
+import {
+    normalizeRandomRules,
+    prepareRandomRules,
+    getActiveTemplate,
+    buildSmartCategories,
+    applySmartFill,
+    assignNsfwToTemplate,
+    stripNsfwFromTemplate,
+    setTemplateCategory,
+    clearTemplateCategories,
+    summarizeTemplate,
+    createBlankTemplate,
+    createTemplateCopy,
+    upsertTemplate,
+    selectTemplate,
+    renameTemplate,
+    deleteTemplate,
+    fillCommonExcludeWords,
+    inferSemanticFromName,
+    classifyCategory,
+    isNsfwCategory,
+    isBulkCategory,
+    SEMANTIC_LABELS,
+    templateModeOf,
+    templateHasAnyRule,
+    RANDOM_MODES,
+} from './randomRules.js';
+import {
+    buildTagSearchIndex,
+    analyzeCompletion,
+    searchTags,
+    applyCompletion,
+} from './tagAutocomplete.js';
 import {
     validateWorkflowJson,
     scanWorkflow,
@@ -145,10 +187,64 @@ import {
     getLatestChatMessageText,
     getCharacterName,
     getHostFeatureStatus,
+    getSTContext,
+    generateWithConfiguredLLM,
     IntegrationError,
     renameDownload,
 } from './stIntegration.js';
 import { openWorkflowVisualizer } from './workflowVisualizer.js';
+import { buildTagLookup, buildGlossaryItems, summarizeGlossary } from './editorGlossary.js';
+import {
+    OUTFIT_PARTS,
+    OUTFIT_PART_IDS,
+    CHARACTER_GENDERS,
+    CHARACTER_STYLES,
+    CHARACTER_SOURCE_TYPES,
+    outfitPartLabel,
+    normalizeOutfitPart,
+    genderLabel,
+    normalizeGender,
+    styleLabel,
+    normalizeCharacterStyle,
+    normalizeCharacterSourceType,
+    normalizeCharacter,
+    normalizeOutfit,
+    outfitPromptText,
+    composeWardrobePrompt,
+    recommendedOutfitsFor,
+    filterCharacters,
+    filterOutfits,
+    buildOutfitSourceBadge,
+    combineOutfitsToSet,
+    mergeCharacterWithExisting,
+    collectLibraryOutfitBuckets,
+    makeWardrobeId,
+    classifyOutfitPart,
+} from './wardrobe.js';
+import {
+    EXTRACT_STYLES,
+    getExtractStyle,
+    buildExtractSystemPrompt,
+    buildExtractUserPrompt,
+    parseExtractionResponse,
+    buildStyleConversionSystemPrompt,
+    buildStyleConversionUserPrompt,
+    parseStyleConversionResponse,
+} from './extractPrompts.js';
+import {
+    collectWorldInfoNames,
+    loadWorldInfoEntries,
+    buildWorldInfoExtractionRows,
+    loadShujukuTables,
+    importShujukuJsonText,
+    selectTablesSmart,
+    tableMetaLabel,
+    rowPreviewInfo,
+    buildExtractionRows,
+    filterColumnsForExtraction,
+    tableRowCount,
+    getShujukuApi,
+} from './loreDatabaseAdapter.js';
 import {
     escapeHtml,
     toast,
@@ -183,10 +279,45 @@ function uiDefaults() {
         libraryCollapsed: false,
         showTagImages: true,
         autoAddSearch: false,
+        autoMatch: true,
         previewCollapsed: false,
         aiChatCount: 6,
         editMode: false,
+        glossaryCollapsed: false,
+        wardrobeTab: 'characters',
+        outfitSourceTab: 'closet',
+        activeCharacterId: '',
+        characterGenderFilter: 'all',
+        characterStyleFilter: 'all',
+        activeOutfitPart: 'all',
     };
+}
+
+function truncateText(value, max = 40) {
+    const text = String(value ?? '').trim();
+    if (text.length <= max) return text;
+    return `${text.slice(0, Math.max(1, max - 1))}…`;
+}
+
+const APPEARANCE_CLOTHING_RE = /(裙|衣|裤|鞋|袜|帽|外套|内衣|配饰|首饰|项链|耳环|围巾|手套|腰带|制服|校服|汉服|和服|旗袍|礼服|西装|睡衣|泳装|\b(uniform|dress|skirt|shirt|blouse|pants|trousers|jeans|shorts|shoes?|boots?|socks?|stockings?|hat|cap|coat|jacket|hoodie|sweater|cardigan|bra|panties|underwear|lingerie|gloves?|scarf|necklace|earrings?|bracelet|belt|ribbon|maid outfit)\b)/i;
+
+function appearanceHasClothing(text) {
+    return APPEARANCE_CLOTHING_RE.test(String(text || ''));
+}
+
+function sourceTypeLabel(sourceType) {
+    return CHARACTER_SOURCE_TYPES.find((item) => item.id === sourceType)?.label || '手动';
+}
+
+function worldSourceLabel(source) {
+    if (source === 'character') return '角色绑定';
+    if (source === 'chat') return '聊天绑定';
+    if (source === 'global') return '全局启用';
+    return source || '';
+}
+
+function downloadTextFile(fileName, text, mime = 'application/json;charset=utf-8') {
+    downloadBlob(fileName, new Blob([text], { type: mime }));
 }
 
 function isCjk(text) {
@@ -292,6 +423,28 @@ export class PromptStudioApp {
         this.packListSource = 'builtin';
         this.packListMessage = '';
         this.packBusy = false;
+        this.tagIndex = [];
+        this.tagLookup = null;
+        this.characters = [];
+        this.outfits = [];
+        this.mixOutfitIds = new Set();
+        this.libraryOutfitSlot = [];
+        this.characterQuery = '';
+        this.outfitQuery = '';
+        this.libraryOutfitPart = 'all';
+        this.libraryOutfitQuery = '';
+        this.libraryOutfitLimit = 120;
+        this.extractState = null;
+        this.ac = {
+            open: false,
+            el: null,
+            target: null,
+            items: [],
+            index: 0,
+            context: null,
+            timer: null,
+            composing: false,
+        };
 
         this.saveDraftDebounced = debounce((text) => {
             try {
@@ -321,14 +474,19 @@ export class PromptStudioApp {
             try {
                 // Deliberately no default tag library or example workflow. The
                 // user imports their own data; only empty stores are opened.
-                const [categories, tags, presets] = await Promise.all([
+                const [categories, tags, presets, characters, outfits] = await Promise.all([
                     getCategories(),
                     getTags(),
                     getPromptPresets(),
+                    getCharacters(),
+                    getOutfits(),
                 ]);
                 this.categories = categories;
                 this.tags = tags;
                 this.presets = presets;
+                this.characters = characters;
+                this.outfits = outfits;
+                this.rebuildTagIndex();
             } catch (error) {
                 dbError = error;
                 console.error('[CPS] IndexedDB init failed', error);
@@ -387,6 +545,7 @@ export class PromptStudioApp {
             }
         }
         this.appDialogs.clear();
+        this.closeAutocomplete();
         this.root.hidden = true;
         this.isOpen = false;
         document.body.classList.remove('cps-body-lock');
@@ -424,7 +583,13 @@ export class PromptStudioApp {
         this.saveDraftDebounced.cancel();
         this.refreshCapsulesDebounced.cancel();
         this.validateWorkflowDebounced.cancel();
+        this.closeAutocomplete();
+        if (this.onDocumentPointerDown) document.removeEventListener('pointerdown', this.onDocumentPointerDown);
+        if (this.onWindowResize) window.removeEventListener('resize', this.onWindowResize);
         this.queue?.destroy?.();
+        this.busyCount = 0;
+        this.busyLabel = '';
+        this.tagIndex = [];
         document.removeEventListener('keydown', this.onDocumentKeyDown);
         this.revokePreviewUrls();
         this.root?.remove();
@@ -463,9 +628,30 @@ export class PromptStudioApp {
         root.addEventListener('dragstart', (event) => this.onCapsuleDragStart(event));
         root.addEventListener('dragover', (event) => this.onCapsuleDragOver(event));
         root.addEventListener('drop', (event) => this.onCapsuleDrop(event));
+        root.addEventListener('compositionstart', (event) => {
+            if (!this.isAutocompleteTarget(event.target)) return;
+            this.ac.composing = true;
+            this.closeAutocomplete();
+        });
+        root.addEventListener('compositionend', (event) => {
+            if (!this.isAutocompleteTarget(event.target)) return;
+            this.ac.composing = false;
+            this.scheduleAutocomplete(event.target, 30);
+        });
+        this.onDocumentPointerDown = (event) => {
+            if (!this.ac.open) return;
+            const popup = this.ac.el;
+            if (popup && popup.contains(event.target)) return;
+            if (this.ac.target && (event.target === this.ac.target || this.ac.target.contains?.(event.target))) return;
+            this.closeAutocomplete();
+        };
+        document.addEventListener('pointerdown', this.onDocumentPointerDown, true);
+        this.onWindowResize = () => this.closeAutocomplete();
+        window.addEventListener('resize', this.onWindowResize);
         this.applyTheme();
         this.applyShellState();
         this.renderAll();
+        this.updateBusyIndicator();
         this.updateHostIndicators();
     }
 
@@ -489,11 +675,12 @@ export class PromptStudioApp {
         </div>
         <nav class="cps-tabs" aria-label="主要视图">
             <button type="button" class="cps-tab" data-action="switch-tab" data-tab="workbench">标签工作台</button>
+            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="wardrobe">角色与衣柜</button>
             <button type="button" class="cps-tab" data-action="switch-tab" data-tab="settings">出图设置</button>
         </nav>
         <div class="cps-header-actions">
             <span class="cps-queue-chip" id="cps-queue-badge"><i class="fa-solid fa-circle"></i><span>空闲</span></span>
-            <span class="cps-busy-chip" id="cps-busy-chip" hidden><i class="fa-solid fa-circle-notch fa-spin"></i><span></span></span>
+            <span class="cps-busy-chip" id="cps-busy-chip" hidden role="status" aria-live="polite" aria-busy="false" title="当前没有正在执行的异步任务"><i class="fa-solid fa-circle-notch" aria-hidden="true"></i><span></span></span>
             <button type="button" class="cps-header-btn" data-action="open-ai" title="用当前酒馆 LLM 从标签库选词">
                 <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI 组词</span>
             </button>
@@ -555,8 +742,13 @@ export class PromptStudioApp {
                                 <button type="button" class="cps-tool" data-action="clear-all"><i class="fa-solid fa-trash-can"></i>清空所有</button>
                                 <button type="button" class="cps-tool" data-action="toggle-cap-delete" id="cps-cap-delete-btn"><i class="fa-solid fa-eye-slash"></i><span id="cps-cap-delete-label">隐藏删除</span></button>
                                 <button type="button" class="cps-tool" data-action="random-tag"><i class="fa-solid fa-shuffle"></i>随机 Tag</button>
+                                <button type="button" class="cps-mode-pill" data-action="random-mode-toggle" id="cps-random-mode-badge" title="随机写入模式：点击切换 替换编辑区 / 追加到编辑区">替换编辑区</button>
                                 <button type="button" class="cps-tool" data-action="random-rules"><i class="fa-solid fa-sliders"></i>随机规则</button>
                                 <button type="button" class="cps-tool" data-action="translate-tags"><i class="fa-solid fa-language"></i>翻译 Tag</button>
+                                <label class="cps-check cps-check-compact cps-ac-toggle" title="输入提示词时实时联想标签库（可随时关闭）">
+                                    <input type="checkbox" data-bind="ui.autoMatch" data-bind-type="boolean" checked>
+                                    <span>输入自动匹配</span>
+                                </label>
                             </div>
                             <div class="cps-quick-translate">
                                 <input id="cps-quick-zh" class="cps-input" type="text" placeholder="输入中文，回车译成英文标签" autocomplete="off">
@@ -566,6 +758,16 @@ export class PromptStudioApp {
                         <div class="cps-editor-surface">
                             <div class="cps-capsules" id="cps-editor-capsules" aria-label="标签胶囊"></div>
                             <textarea class="cps-editor-text" id="cps-editor-text" spellcheck="false" placeholder="输入英文 Danbooru 标签，用逗号分隔。也可以切到胶囊视图点击标签库。"></textarea>
+                        </div>
+                        <div class="cps-glossary" id="cps-editor-glossary" aria-label="中文匹配对照栏">
+                            <div class="cps-glossary-head">
+                                <span class="cps-glossary-title"><i class="fa-solid fa-language" aria-hidden="true"></i>中文匹配对照</span>
+                                <span class="cps-meta" id="cps-glossary-summary"></span>
+                                <button type="button" class="cps-glossary-toggle" id="cps-glossary-toggle" data-action="glossary-toggle" aria-expanded="true" title="收起/展开中文对照栏">
+                                    <i class="fa-solid fa-chevron-up" aria-hidden="true"></i><span id="cps-glossary-toggle-label">收起</span>
+                                </button>
+                            </div>
+                            <div class="cps-glossary-list" id="cps-glossary-list" aria-live="polite"></div>
                         </div>
                         <div class="cps-editor-foot">
                             <span class="cps-meta" id="cps-editor-count"></span>
@@ -651,6 +853,9 @@ export class PromptStudioApp {
                         <button type="button" class="cps-btn cps-btn-primary cps-generate-btn" data-action="generate"><i class="fa-solid fa-bolt"></i>一键生成</button>
                     </div>
                 </footer>
+            </section>
+            <section class="cps-pane cps-pane-wardrobe" id="cps-pane-wardrobe" hidden>
+                <div class="cps-wardrobe-scroll" id="cps-wardrobe-root"></div>
             </section>
             <section class="cps-pane cps-pane-settings" id="cps-pane-settings" hidden>
                 <div class="cps-settings-scroll" id="cps-settings-root"></div>
@@ -759,7 +964,7 @@ export class PromptStudioApp {
         const ui = this.uiState();
         const shell = this.root.querySelector('#cps-shell');
         if (!shell) return;
-        const tab = ui.activeTab === 'settings' ? 'settings' : 'workbench';
+        const tab = ui.activeTab === 'settings' ? 'settings' : ui.activeTab === 'wardrobe' ? 'wardrobe' : 'workbench';
         shell.dataset.tab = tab;
         shell.classList.toggle('is-sidebar-collapsed', Boolean(ui.sidebarCollapsed));
         shell.classList.toggle('is-library-collapsed', Boolean(ui.libraryCollapsed));
@@ -773,9 +978,27 @@ export class PromptStudioApp {
             tabButton.setAttribute('aria-selected', tabButton.dataset.tab === tab ? 'true' : 'false');
         }
         const workbench = shell.querySelector('#cps-pane-workbench');
+        const wardrobe = shell.querySelector('#cps-pane-wardrobe');
         const settings = shell.querySelector('#cps-pane-settings');
         if (workbench) workbench.hidden = tab !== 'workbench';
+        if (wardrobe) wardrobe.hidden = tab !== 'wardrobe';
         if (settings) settings.hidden = tab !== 'settings';
+        const glossary = shell.querySelector('#cps-editor-glossary');
+        if (glossary) {
+            const collapsed = Boolean(ui.glossaryCollapsed);
+            glossary.classList.toggle('is-collapsed', collapsed);
+            const toggle = glossary.querySelector('#cps-glossary-toggle');
+            if (toggle) {
+                toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+                toggle.title = collapsed ? '展开中文对照栏' : '收起中文对照栏';
+            }
+            const label = glossary.querySelector('#cps-glossary-toggle-label');
+            if (label) label.textContent = collapsed ? '展开' : '收起';
+            const icon = glossary.querySelector('#cps-glossary-toggle i');
+            if (icon) icon.className = collapsed ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-up';
+            const list = glossary.querySelector('#cps-glossary-list');
+            if (list) list.hidden = collapsed;
+        }
         const libraryBody = shell.querySelector('#cps-library-body');
         if (libraryBody) libraryBody.hidden = Boolean(ui.libraryCollapsed);
         const previewBody = shell.querySelector('#cps-preview-body');
@@ -785,11 +1008,13 @@ export class PromptStudioApp {
     }
 
     switchTab(tab, { persist = true } = {}) {
-        const target = tab === 'settings' ? 'settings' : 'workbench';
+        const target = tab === 'settings' ? 'settings' : tab === 'wardrobe' ? 'wardrobe' : 'workbench';
         if (persist) setUiState({ activeTab: target });
         this.applyShellState();
         if (target === 'settings') {
             this.renderSettings({ preserveScroll: false });
+        } else if (target === 'wardrobe') {
+            this.renderWardrobe();
         } else {
             this.renderSidebar();
             this.renderEditor();
@@ -811,6 +1036,8 @@ export class PromptStudioApp {
         this.updateProgressUI();
         if (this.uiState().activeTab === 'settings') {
             this.renderSettings({ preserveScroll: true });
+        } else if (this.uiState().activeTab === 'wardrobe') {
+            this.renderWardrobe();
         }
         this.updateHostIndicators();
     }
@@ -866,11 +1093,30 @@ export class PromptStudioApp {
             this.busyCount = Math.max(0, this.busyCount - 1);
             if (this.busyCount === 0) this.busyLabel = '';
         }
+        this.updateBusyIndicator();
+    }
+
+    /**
+     * Renders the header busy chip. The spinner animation is driven ONLY by
+     * the `is-loading` class (see style.css), and the element is hidden via
+     * both `[hidden]` and `display: none` when no async task is running, so an
+     * idle workbench never shows a spinning indicator.
+     */
+    updateBusyIndicator() {
         const chip = this.root?.querySelector('#cps-busy-chip');
-        if (chip) {
-            chip.hidden = this.busyCount === 0;
-            const labelNode = chip.querySelector('span');
-            if (labelNode) labelNode.textContent = this.busyCount > 1 ? `${this.busyLabel} · ${this.busyCount} 项处理中` : this.busyLabel;
+        if (!chip) return;
+        const busy = this.busyCount > 0;
+        chip.hidden = !busy;
+        chip.classList.toggle('is-loading', busy);
+        chip.setAttribute('aria-busy', busy ? 'true' : 'false');
+        chip.title = busy
+            ? `正在处理：${this.busyLabel || '异步任务'}（完成后自动停止；批量导入、AI 选词、连接刷新、导出/恢复备份等任务进行时会显示在此处）`
+            : '当前没有正在执行的异步任务；批量导入、AI 选词、连接刷新、导出/恢复备份等任务进行时会在此显示进度';
+        const labelNode = chip.querySelector('span');
+        if (labelNode) {
+            labelNode.textContent = busy
+                ? (this.busyCount > 1 ? `${this.busyLabel || '处理中'} · ${this.busyCount} 项处理中` : (this.busyLabel || '处理中…'))
+                : '';
         }
     }
 
@@ -956,9 +1202,28 @@ export class PromptStudioApp {
         const textarea = this.root.querySelector('#cps-editor-text');
         if (textarea && textarea.value !== this.editorText) textarea.value = this.editorText;
         this.applyEditorMode();
+        this.updateEditorToolbarState();
         this.renderCapsules();
         this.updateEditorMeta();
         this.refreshLibrarySelection();
+    }
+
+    updateEditorToolbarState() {
+        if (!this.root) return;
+        const ui = this.uiState();
+        for (const input of this.root.querySelectorAll('[data-bind="ui.autoMatch"]')) {
+            input.checked = Boolean(ui.autoMatch);
+        }
+        const badge = this.root.querySelector('#cps-random-mode-badge');
+        if (badge) {
+            const mode = templateModeOf(getRandomRules());
+            badge.textContent = mode === 'append' ? '追加编辑区' : '替换编辑区';
+            badge.classList.toggle('is-append', mode === 'append');
+            badge.classList.toggle('is-replace', mode !== 'append');
+            badge.title = mode === 'append'
+                ? '当前随机写入模式：追加到编辑区（点击切换为替换编辑区）'
+                : '当前随机写入模式：替换编辑区（点击切换为追加到编辑区）';
+        }
     }
 
     applyEditorMode() {
@@ -997,6 +1262,35 @@ export class PromptStudioApp {
             token.textContent = `≈ ${estimate} tokens`;
             token.title = '估算值：按字符/词长近似，不等同某个具体 CLIP tokenizer 的精确计数。';
         }
+        this.renderGlossary();
+    }
+
+    renderGlossary() {
+        if (!this.root) return;
+        const list = this.root.querySelector('#cps-glossary-list');
+        const summaryEl = this.root.querySelector('#cps-glossary-summary');
+        if (!list) return;
+        const items = buildGlossaryItems(this.editorTags, this.tagIndex, this.tagLookup);
+        const summary = summarizeGlossary(items);
+        if (summaryEl) summaryEl.textContent = summary.text;
+        if (!items.length) {
+            list.innerHTML = '<span class="cps-glossary-empty">编辑区还没有 Tag，写入后会在这里实时显示中文对照。</span>';
+            return;
+        }
+        list.innerHTML = items.map((item) => {
+            const classes = ['cps-glossary-chip'];
+            if (!item.translated) classes.push('is-unknown');
+            if (item.disabled) classes.push('is-disabled');
+            if (item.isLora) classes.push('is-lora');
+            const raw = truncateText(item.text, item.isLora ? 34 : 26);
+            const label = item.translated ? item.display : raw;
+            const weight = item.weightLabel ? `<span class="cps-glossary-weight">${htmlValue(item.weightLabel)}</span>` : '';
+            const stateText = item.disabled ? '已禁用（单击启用）' : '已启用（单击禁用）';
+            const title = `${item.title} · ${stateText}`;
+            return `<button type="button" class="${classes.join(' ')}" data-action="glossary-chip-toggle" data-index="${item.index}" aria-pressed="${item.disabled ? 'false' : 'true'}" title="${htmlValue(title)}">
+                <span class="cps-glossary-text">${htmlValue(label)}</span>${weight}
+            </button>`;
+        }).join('');
     }
 
     renderCapsules() {
@@ -1307,12 +1601,38 @@ export class PromptStudioApp {
         this.renderLibraryControls();
     }
 
+    rebuildTagIndex() {
+        try {
+            this.tagIndex = buildTagSearchIndex(this.tags || [], this.categories || []);
+        } catch (error) {
+            console.warn('[CPS] tag index rebuild failed', error);
+            this.tagIndex = [];
+        }
+        try {
+            this.tagLookup = buildTagLookup(this.tagIndex);
+        } catch (error) {
+            console.warn('[CPS] tag lookup build failed', error);
+            this.tagLookup = null;
+        }
+        this.renderGlossary();
+        return this.tagIndex;
+    }
+
+    categoryTagCounts() {
+        const counts = new Map();
+        for (const tag of this.tags || []) {
+            counts.set(tag.categoryId, (counts.get(tag.categoryId) || 0) + 1);
+        }
+        return counts;
+    }
+
     async reloadLibrary({ quiet = false, resetGrid = true } = {}) {
         try {
             const [categories, tags, presets] = await Promise.all([getCategories(), getTags(), getPromptPresets()]);
             this.categories = categories;
             this.tags = tags;
             this.presets = presets;
+            this.rebuildTagIndex();
             if (resetGrid) this.gridRenderLimit = GRID_PAGE_SIZE;
             if (this.categoryId !== 'all' && !categories.some((category) => category.id === this.categoryId)) {
                 this.categoryId = 'all';
@@ -2037,6 +2357,7 @@ export class PromptStudioApp {
 
     onRootKeyDown(event) {
         const target = event.target;
+        if (this.handleAutocompleteKeyDown(event)) return;
         if (target.id === 'cps-quick-zh' && event.key === 'Enter') {
             event.preventDefault();
             this.translateQuick().catch((error) => this.reportError(error, '翻译失败'));
@@ -2117,6 +2438,7 @@ export class PromptStudioApp {
         const target = event.target;
         if (target.id === 'cps-editor-text') {
             this.onEditorTextInput(target.value);
+            this.scheduleAutocomplete(target);
             return;
         }
         if (target.id === 'cps-preset-search') {
@@ -2130,6 +2452,22 @@ export class PromptStudioApp {
             this.renderLibrary();
             return;
         }
+        if (target.id === 'cps-character-search') {
+            this.characterQuery = target.value;
+            this.renderCharacterList();
+            return;
+        }
+        if (target.id === 'cps-outfit-search') {
+            this.outfitQuery = target.value;
+            this.renderOutfitClosetList();
+            return;
+        }
+        if (target.id === 'cps-library-outfit-search') {
+            this.libraryOutfitQuery = target.value;
+            this.libraryOutfitLimit = 120;
+            this.renderLibraryOutfitList();
+            return;
+        }
         if (target.id === 'cps-workflow-json') {
             this.workflowDirty = true;
             const dirty = this.root.querySelector('#cps-workflow-dirty');
@@ -2140,6 +2478,7 @@ export class PromptStudioApp {
         if (target.matches?.('[data-bind]')) {
             if (target.type === 'checkbox' || target.type === 'file') return;
             this.applyDataBinding(target);
+            if (this.isAutocompleteTarget(target)) this.scheduleAutocomplete(target);
         }
     }
 
@@ -2246,6 +2585,9 @@ export class PromptStudioApp {
             this.updateTranslationFieldsVisibility();
         } else if (path === 'ui.autoAddSearch') {
             this.renderLibraryControls();
+        } else if (path === 'ui.autoMatch') {
+            if (!value) this.closeAutocomplete();
+            this.updateEditorToolbarState();
         } else if (path === 'ui.showTagImages') {
             this.renderLibrary();
         } else if (path === 'ui.theme') {
@@ -2432,8 +2774,130 @@ export class PromptStudioApp {
                 this.syncEditorFromTags();
                 return;
             }
+            case 'glossary-toggle': {
+                this.saveUi({ glossaryCollapsed: !this.uiState().glossaryCollapsed });
+                return;
+            }
+            case 'glossary-chip-toggle': {
+                const index = Number(el.dataset.index);
+                const tag = this.editorTags[index];
+                if (!tag) return;
+                toggleTag(tag);
+                this.syncEditorFromTags();
+                return;
+            }
+            case 'wardrobe-tab': {
+                const tab = el.dataset.tab === 'outfits' ? 'outfits' : 'characters';
+                setUiState({ wardrobeTab: tab });
+                this.renderWardrobe();
+                return;
+            }
+            case 'outfit-source-tab': {
+                const tab = el.dataset.tab === 'library' ? 'library' : 'closet';
+                setUiState({ outfitSourceTab: tab });
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-gender-filter': {
+                setUiState({ characterGenderFilter: el.dataset.value || 'all' });
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-style-filter': {
+                setUiState({ characterStyleFilter: el.dataset.value || 'all' });
+                this.renderWardrobe();
+                return;
+            }
+            case 'outfit-part-filter': {
+                const raw = String(el.dataset.part || 'all');
+                setUiState({ activeOutfitPart: raw === 'all' || OUTFIT_PART_IDS.includes(raw) ? raw : 'all' });
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-select': {
+                const id = el.dataset.id || '';
+                setUiState({ activeCharacterId: this.uiState().activeCharacterId === id ? '' : id });
+                this.mixOutfitIds.clear();
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-new':
+                return this.openCharacterDialog('');
+            case 'character-edit':
+                return this.openCharacterDialog(el.dataset.id || '');
+            case 'character-delete':
+                return this.deleteCharacterFlow(el.dataset.id || '');
+            case 'character-write-appearance':
+                return this.writeCharacterAppearance(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'character-style-convert':
+                return this.openStyleConvertDialog(el.dataset.id || '');
+            case 'character-write-recommended':
+                return this.writeCharacterRecommended(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'outfit-new':
+                return this.openOutfitDialog('');
+            case 'outfit-edit':
+                return this.openOutfitDialog(el.dataset.id || '');
+            case 'outfit-delete':
+                return this.deleteOutfitFlow(el.dataset.id || '');
+            case 'outfit-mix-toggle': {
+                const id = el.dataset.id || '';
+                if (!id) return;
+                if (this.mixOutfitIds.has(id)) this.mixOutfitIds.delete(id);
+                else this.mixOutfitIds.add(id);
+                this.renderWardrobe();
+                return;
+            }
+            case 'outfit-mix-clear':
+                this.mixOutfitIds.clear();
+                this.renderWardrobe();
+                return;
+            case 'outfit-write':
+                return this.writeOutfitFlow(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'outfit-combine-write':
+                return this.writeMixedOutfitsFlow(el.dataset.mode === 'replace' ? 'replace' : 'append', el.dataset.withCharacter === '1');
+            case 'outfit-save-set':
+                return this.saveMixedAsSetFlow();
+            case 'library-outfit-part': {
+                this.libraryOutfitPart = el.dataset.part || 'all';
+                this.libraryOutfitLimit = 120;
+                this.renderWardrobe();
+                return;
+            }
+            case 'library-outfit-add': {
+                const tag = this.tags.find((item) => item.id === el.dataset.id);
+                if (!tag) return;
+                if (!this.libraryOutfitSlot.some((item) => item.id === tag.id)) {
+                    this.libraryOutfitSlot.push({ id: tag.id, en: tag.en || '', zh: tag.zh || '' });
+                }
+                this.renderWardrobe();
+                return;
+            }
+            case 'library-outfit-slot-remove': {
+                this.libraryOutfitSlot = this.libraryOutfitSlot.filter((item) => item.id !== el.dataset.id);
+                this.renderWardrobe();
+                return;
+            }
+            case 'library-outfit-slot-clear':
+                this.libraryOutfitSlot = [];
+                this.renderWardrobe();
+                return;
+            case 'library-outfit-slot-write':
+                return this.writeLibraryOutfitSlotFlow(el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'library-outfit-write': {
+                const tag = this.tags.find((item) => item.id === el.dataset.id);
+                if (!tag) return;
+                return this.writeWardrobePrompt(tag.en || tag.zh || '', el.dataset.mode === 'replace' ? 'replace' : 'append', '标签库服饰');
+            }
+            case 'library-outfit-more':
+                this.libraryOutfitLimit += 120;
+                this.renderWardrobe();
+                return;
+            case 'extract-open':
+                return this.openExtractWizard();
             case 'random-tag':
                 return this.addRandomTags();
+            case 'random-mode-toggle':
+                return this.toggleRandomMode();
             case 'random-rules':
                 return this.openRandomRulesDialog();
             case 'translate-tags':
@@ -3173,60 +3637,507 @@ export class PromptStudioApp {
     /* Random rules / random tags                                          */
     /* ------------------------------------------------------------------ */
 
+    nsfwCategoryIds(categories = this.categories, tagCounts = this.categoryTagCounts()) {
+        const ids = new Set();
+        for (const category of categories || []) {
+            if (!category?.id) continue;
+            if (isNsfwCategory(category, Number(tagCounts.get(category.id)) || 0)) ids.add(category.id);
+        }
+        return ids;
+    }
+
+    toggleRandomMode() {
+        const rules = normalizeRandomRules(deepClone(getRandomRules()));
+        const active = getActiveTemplate(rules);
+        const nextMode = active.mode === 'append' ? 'replace' : 'append';
+        active.mode = nextMode;
+        rules.mode = nextMode;
+        saveRandomRules(rules);
+        this.updateEditorToolbarState();
+        toast(`随机写入模式：${nextMode === 'append' ? '追加到编辑区' : '替换编辑区'}`, 'info');
+    }
+
     addRandomTags() {
         if (!this.tags.length) {
             toast('标签库为空，先导入或添加标签。', 'warning');
             return;
         }
-        const rules = getRandomRules();
-        const result = randomPickTags(this.tags, rules, {
-            avoidTags: this.editorTags.map((tag) => tag.text),
+        const tagCounts = this.categoryTagCounts();
+        let prepared = prepareRandomRules(getRandomRules(), this.categories, tagCounts);
+        let rules = prepared.rules;
+        if (prepared.changed) {
+            try {
+                rules = saveRandomRules(rules);
+            } catch (error) {
+                console.warn('[CPS] random rules auto-save failed', error);
+            }
+        }
+        const active = getActiveTemplate(rules);
+        let categories = (active?.categories || []).filter((entry) => entry && entry.categoryId && (Number(entry.count) > 0 || entry.must));
+        const mandatory = active?.mandatory ?? rules.mandatory ?? '';
+        const exclude = active?.exclude ?? rules.exclude ?? '';
+        const mode = active?.mode === 'append' || rules.mode === 'append' ? 'append' : 'replace';
+        const nsfwIds = this.nsfwCategoryIds(this.categories, tagCounts);
+        let usedFallback = false;
+        if (!categories.length && !splitRuleTerms(mandatory).length) {
+            // Empty-rule safety net: never fail silently — run a smart
+            // "日常人像" pick against the current library and tell the user.
+            usedFallback = true;
+            categories = buildSmartCategories('daily', this.categories, tagCounts, { allowNsfw: rules.allowNsfw });
+        }
+        const pick = (categoryRules, avoidTags) => randomPickTags(this.tags, {
+            categories: categoryRules,
+            mandatory,
+            exclude,
+            allowNsfw: rules.allowNsfw,
+        }, {
+            avoidTags,
+            nsfwCategoryIds: nsfwIds,
         });
+        const avoidTags = mode === 'append' ? this.editorTags.map((tag) => tag.text) : [];
+        let result = pick(categories, avoidTags);
+        if (!result.picked.length && usedFallback) {
+            const fallbackCategories = this.categories
+                .filter((category) => {
+                    const count = Number(tagCounts.get(category.id)) || 0;
+                    const semantic = classifyCategory(category, count);
+                    return count > 0 && semantic !== 'bulk' && semantic !== 'nsfw';
+                })
+                .slice(0, 6)
+                .map((category) => ({ categoryId: category.id, count: 1, must: false }));
+            if (fallbackCategories.length) result = pick(fallbackCategories, avoidTags);
+        }
         if (!result.picked.length) {
-            toast('随机规则没有抽到标签。检查各分类的抽取数量，或先补充分类标签。', 'warning');
+            const hint = usedFallback
+                ? '已尝试按「日常人像」智能匹配，但当前分类里没有可抽取的标签。'
+                : '检查各分类的抽取数量，或确认分类里已有标签。';
+            toast('随机规则没有抽到标签。', 'warning', { hint });
             return;
         }
-        const added = this.addTagsToEditor(result.picked.map((tag) => tag.en));
-        const hint = result.unresolvedMandatory.length
-            ? `未找到必选标签：${result.unresolvedMandatory.join(', ')}`
-            : '';
-        toast(`随机加入 ${added} 个标签。`, 'success', { hint });
+        let added = 0;
+        if (mode === 'replace') {
+            this.editorTags = result.picked.map((tag) => createTag(cleanTagText(tag.en), 1));
+            this.editorText = serializeTags(this.editorTags);
+            const textarea = this.root?.querySelector('#cps-editor-text');
+            if (textarea) textarea.value = this.editorText;
+            this.saveDraftDebounced(this.editorText);
+            this.renderCapsules();
+            this.updateEditorMeta();
+            this.refreshLibrarySelection();
+            added = result.picked.length;
+        } else {
+            added = this.addTagsToEditor(result.picked.map((tag) => tag.en));
+        }
+        const hints = [];
+        if (usedFallback) hints.push('未配置有效抽取数量，已按「日常人像」智能匹配抽取；可在「随机规则」中微调模板。');
+        if (result.unresolvedMandatory.length) hints.push(`未找到必选标签：${result.unresolvedMandatory.join('、')}`);
+        const message = mode === 'replace'
+            ? `已替换编辑区：${added} 个随机标签。`
+            : `随机加入 ${added} 个标签。`;
+        toast(message, 'success', { hint: hints.join(' ') });
     }
 
     openRandomRulesDialog() {
-        const rules = deepClone(getRandomRules());
-        const rows = new Map();
-        for (const rule of rules.categories || []) {
-            if (rule?.categoryId) rows.set(rule.categoryId, { count: rule.count || 0, must: Boolean(rule.must) });
+        const categories = [...this.categories];
+        const tagCounts = this.categoryTagCounts();
+        const prepared = prepareRandomRules(getRandomRules(), categories, tagCounts);
+        let state = deepClone(prepared.rules);
+        if (prepared.changed) {
+            try {
+                state = deepClone(saveRandomRules(state));
+            } catch (error) {
+                console.warn('[CPS] random rules auto-save failed', error);
+            }
         }
+        const nsfwIds = this.nsfwCategoryIds(categories, tagCounts);
+        const semanticOf = (category) => classifyCategory(category, Number(tagCounts.get(category.id)) || 0);
+        const activeTemplate = () => state.templates.find((tpl) => tpl.id === state.activeTemplateId) || state.templates[0];
+        let dirty = false;
+
         const modal = this.openAppDialog({
             title: '随机 Tag 规则',
-            subtitle: '为每个分类设置抽取数量；勾选「必选」时该分类至少抽 1 个。',
+            subtitle: '按当前分类自动语义匹配；内置模板可改，也能新建/另存/重命名/删除自定义模板。',
             wide: true,
             body: `
-                <div class="cps-random-rule-list">
-                    ${this.categories.map((category) => {
-        const rule = rows.get(category.id) || { count: 0, must: false };
-        return `
-                            <div class="cps-random-rule-row" data-category="${htmlValue(category.id)}">
-                                <div><b>${htmlValue(category.name)}</b><span class="cps-meta">${this.tags.filter((tag) => tag.categoryId === category.id).length} 个标签</span></div>
-                                <label class="cps-inline-field"><span>抽取</span><input class="cps-input cps-input-xs" type="number" min="0" max="20" step="1" value="${rule.count}" data-random-count></label>
-                                <label class="cps-check"><input type="checkbox" data-random-must ${checkbox(rule.must)}><span>必选（至少 1 个）</span></label>
-                            </div>`;
-    }).join('')}
-                </div>
-                <div class="cps-settings-grid cps-settings-grid-2">
-                    <label class="cps-field">
-                        <span>必选标签（精确中英文名，逗号/换行分隔）</span>
-                        <textarea class="cps-input cps-textarea-sm" id="cps-random-mandatory">${htmlValue(rules.mandatory)}</textarea>
-                    </label>
-                    <label class="cps-field">
-                        <span>排除词（命中中文或英文时跳过）</span>
-                        <textarea class="cps-input cps-textarea-sm" id="cps-random-exclude">${htmlValue(rules.exclude)}</textarea>
-                    </label>
-                </div>
-                <p class="cps-note">随机结果会跳过编辑区已有的标签。抽取数量设为 0 且不勾选必选，表示这个分类不参与。</p>`,
+                <div class="cps-rr" id="cps-rr-root">
+                    <div id="cps-rr-top"></div>
+                    <div class="cps-random-rule-list" id="cps-rr-grid"></div>
+                    <div class="cps-settings-grid cps-settings-grid-2 cps-rr-fields">
+                        <label class="cps-field">
+                            <span>必选标签（精确中英文名，逗号/换行分隔）</span>
+                            <textarea class="cps-input cps-textarea-sm" id="cps-random-mandatory"></textarea>
+                        </label>
+                        <div class="cps-field">
+                            <div class="cps-rr-field-head">
+                                <span>排除词（命中中文或英文时跳过）</span>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="fill-exclude">填入常用防雷词</button>
+                            </div>
+                            <textarea class="cps-input cps-textarea-sm" id="cps-random-exclude"></textarea>
+                        </div>
+                    </div>
+                    <p class="cps-note" id="cps-rr-note">「替换编辑区」会用抽到的标签覆盖当前编辑区（默认推荐）；「追加到编辑区」会跳过已有标签追加。所有分类数量为 0 且无必选标签时，点击「随机 Tag」会自动按「日常人像」智能匹配兜底。关闭「允许 NSFW」时敏感分类数量归 0；超大词库默认屏蔽。</p>
+                </div>`,
         });
+
+        const topEl = modal.body.querySelector('#cps-rr-top');
+        const gridEl = modal.body.querySelector('#cps-rr-grid');
+        const mandatoryEl = () => modal.body.querySelector('#cps-random-mandatory');
+        const excludeEl = () => modal.body.querySelector('#cps-random-exclude');
+        const summaryEl = () => modal.body.querySelector('#cps-rr-summary');
+
+        const updateSummary = () => {
+            const active = activeTemplate();
+            const el = summaryEl();
+            if (!active || !el) return;
+            const existingIds = new Set(categories.map((category) => category.id));
+            let total = 0;
+            let enabled = 0;
+            for (const entry of active.categories || []) {
+                if (!existingIds.has(entry.categoryId)) continue;
+                if (nsfwIds.has(entry.categoryId) && !state.allowNsfw) continue;
+                const count = Number(entry.count) || 0;
+                const must = Boolean(entry.must);
+                if (count <= 0 && !must) continue;
+                enabled += 1;
+                total += must ? Math.max(1, count) : count;
+            }
+            total += splitRuleTerms(active.mandatory || '').length;
+            el.textContent = `预计每次抽取：${total} 个标签（已启用 ${enabled} 个分类）`;
+        };
+
+        const renderTop = () => {
+            const active = activeTemplate();
+            if (!active) return;
+            topEl.innerHTML = `
+                <div class="cps-rr-template-row">
+                    <label class="cps-rr-template-pick">
+                        <span>模板</span>
+                        <select id="cps-rr-template-select" class="cps-input cps-select">
+                            ${state.templates.map((tpl) => `<option value="${htmlValue(tpl.id)}" ${selectedValue(tpl.id, state.activeTemplateId)}>${htmlValue(tpl.name)}${tpl.builtin ? '（内置）' : '（自定义）'}</option>`).join('')}
+                        </select>
+                    </label>
+                    <div class="cps-rr-template-chips">
+                        ${state.templates.map((tpl) => `<button type="button" class="cps-rr-chip ${tpl.id === state.activeTemplateId ? 'is-active' : ''}" data-rr-template="${htmlValue(tpl.id)}">${htmlValue(tpl.name)}</button>`).join('')}
+                    </div>
+                </div>
+                <div class="cps-rr-template-actions">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="new">+ 新建模板</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="save">保存修改</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="save-as">另存为新模板</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="rename">重命名</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="delete" ${active.builtin ? 'disabled title="内置模板不能删除，可恢复智能默认"' : ''}>删除</button>
+                    ${active.builtin ? '<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="restore">恢复智能默认</button>' : ''}
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="smart-fill">按当前分类智能填充</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-rr-action="zero">全部清零</button>
+                </div>
+                <div class="cps-rr-mode-row">
+                    <div class="cps-segmented cps-rr-mode" role="group" aria-label="随机写入模式">
+                        <button type="button" class="${active.mode === 'append' ? '' : 'is-active'}" data-rr-mode="replace">替换编辑区（推荐）</button>
+                        <button type="button" class="${active.mode === 'append' ? 'is-active' : ''}" data-rr-mode="append">追加到编辑区</button>
+                    </div>
+                    <label class="cps-switch cps-rr-nsfw" title="开启后自动给识别到的 NSFW 分类分配 1~2 个标签；关闭时归 0">
+                        <input type="checkbox" id="cps-rr-allow-nsfw" ${checkbox(state.allowNsfw)}>
+                        <span class="cps-switch-track"></span>
+                        <span class="cps-rr-nsfw-label">允许 NSFW</span>
+                    </label>
+                    <span class="cps-rr-summary" id="cps-rr-summary"></span>
+                </div>`;
+        };
+
+        const renderGrid = () => {
+            const active = activeTemplate();
+            if (!active) return;
+            const ruleMap = new Map((active.categories || []).map((entry) => [entry.categoryId, entry]));
+            const rows = categories.map((category, index) => {
+                const semantic = semanticOf(category);
+                const entry = ruleMap.get(category.id) || { count: 0, must: false };
+                const isNsfw = semantic === 'nsfw';
+                const blocked = isNsfw && !state.allowNsfw;
+                const count = blocked ? 0 : (Number(entry.count) || 0);
+                const must = blocked ? false : Boolean(entry.must);
+                const enabled = count > 0 || must;
+                const bulk = semantic === 'bulk';
+                const group = bulk ? 2 : (enabled ? 0 : 1);
+                return { category, index, semantic, count, must, enabled, bulk, blocked, isNsfw, group };
+            });
+            rows.sort((a, b) => a.group - b.group || a.index - b.index);
+            gridEl.innerHTML = rows.map(({ category, semantic, count, must, enabled, bulk, blocked, isNsfw }) => {
+                const tagCount = Number(tagCounts.get(category.id)) || 0;
+                const semanticLabel = SEMANTIC_LABELS[semantic] || SEMANTIC_LABELS.other;
+                return `
+                    <div class="cps-random-rule-row ${enabled ? 'is-enabled' : ''} ${bulk ? 'is-bulk' : ''} ${isNsfw ? 'is-nsfw' : ''}" data-category="${htmlValue(category.id)}" data-semantic="${htmlValue(semantic)}">
+                        <div class="cps-rr-cat-main">
+                            <b>${htmlValue(category.name)}</b>
+                            <span class="cps-meta">${tagCount} 个标签</span>
+                            <span class="cps-rr-tag cps-rr-tag-${htmlValue(semantic)}">${htmlValue(semanticLabel)}</span>
+                            ${bulk ? '<span class="cps-rr-bulk-note">超大词库默认屏蔽</span>' : ''}
+                            ${blocked ? '<span class="cps-rr-bulk-note">NSFW 未开启，已归 0</span>' : ''}
+                        </div>
+                        <div class="cps-rr-cat-controls">
+                            <label class="cps-inline-field"><span>抽取</span><input class="cps-input cps-input-xs" type="number" min="0" max="20" step="1" value="${count}" data-random-count ${blocked ? 'disabled' : ''}></label>
+                            <label class="cps-check"><input type="checkbox" data-random-must ${checkbox(must)} ${blocked ? 'disabled' : ''}><span>必选（至少 1 个）</span></label>
+                        </div>
+                    </div>`;
+            }).join('');
+            if (!rows.length) {
+                gridEl.innerHTML = '<div class="cps-inline-empty"><i class="fa-solid fa-tags"></i>当前标签库还没有分类，先导入或添加标签后再配置随机规则。</div>';
+            }
+        };
+
+        const renderFields = () => {
+            const active = activeTemplate();
+            if (!active) return;
+            const mandatory = mandatoryEl();
+            const exclude = excludeEl();
+            if (mandatory && mandatory.value !== active.mandatory) mandatory.value = active.mandatory || '';
+            if (exclude && exclude.value !== active.exclude) exclude.value = active.exclude || '';
+        };
+
+        const refresh = () => {
+            renderTop();
+            renderGrid();
+            renderFields();
+            updateSummary();
+        };
+
+        const persistState = ({ toastMessage = '' } = {}) => {
+            const saved = saveRandomRules(deepClone(state));
+            state = deepClone(saved);
+            dirty = false;
+            this.updateEditorToolbarState();
+            if (toastMessage) toast(toastMessage, 'success');
+        };
+
+        const saveCurrent = ({ close = false } = {}) => {
+            const active = activeTemplate();
+            if (dirty && active?.builtin) active.customized = true;
+            const message = close ? '随机 Tag 规则已保存。' : `模板「${active?.name || ''}」已保存。`;
+            persistState({});
+            if (close) {
+                modal.close();
+                toast(message, 'success');
+            } else {
+                refresh();
+                toast(message, 'success');
+            }
+        };
+
+        const switchTemplate = (id) => {
+            if (!state.templates.some((tpl) => tpl.id === id)) return;
+            state.activeTemplateId = id;
+            state.mode = activeTemplate().mode;
+            refresh();
+        };
+
+        const setAllowNsfw = (checked) => {
+            state.allowNsfw = Boolean(checked);
+            for (const tpl of state.templates) {
+                if (!state.allowNsfw) {
+                    tpl.categories = stripNsfwFromTemplate(tpl, categories, tagCounts).categories;
+                } else if (tpl.builtin && !tpl.customized) {
+                    tpl.categories = buildSmartCategories(tpl.semantic, categories, tagCounts, { allowNsfw: true });
+                }
+            }
+            if (state.allowNsfw) {
+                const active = activeTemplate();
+                if (active) {
+                    const hasNsfw = (active.categories || []).some((entry) => nsfwIds.has(entry.categoryId) && Number(entry.count) > 0);
+                    if (!hasNsfw) {
+                        active.categories = assignNsfwToTemplate(active, categories, tagCounts).categories;
+                        if (active.builtin) active.customized = true;
+                    }
+                }
+            }
+            dirty = true;
+            renderGrid();
+            updateSummary();
+        };
+
+        const uniqueTemplateName = (base, excludeId = '') => {
+            const clean = String(base || '').trim() || '未命名模板';
+            const taken = new Set(state.templates.filter((tpl) => tpl.id !== excludeId).map((tpl) => tpl.name));
+            if (!taken.has(clean)) return clean;
+            let index = 2;
+            while (taken.has(`${clean} ${index}`)) index += 1;
+            return `${clean} ${index}`;
+        };
+
+        const handleRuleAction = async (action) => {
+            const active = activeTemplate();
+            if (!active) return;
+            if (action === 'save') {
+                saveCurrent({ close: false });
+                return;
+            }
+            if (action === 'new') {
+                const name = await promptDialog({ title: '新建随机模板', label: '模板名称', value: '新模板' });
+                if (!name || !String(name).trim()) return;
+                const tpl = createBlankTemplate(String(name), state.templates);
+                state.templates.push(tpl);
+                state.activeTemplateId = tpl.id;
+                state.mode = tpl.mode;
+                dirty = true;
+                persistState({ toastMessage: `已新建模板：${tpl.name}` });
+                refresh();
+                return;
+            }
+            if (action === 'save-as') {
+                const name = await promptDialog({ title: '另存为新模板', label: '模板名称', value: `${active.name} 副本` });
+                if (!name || !String(name).trim()) return;
+                const tpl = createTemplateCopy(active, String(name), state.templates);
+                state.templates.push(tpl);
+                state.activeTemplateId = tpl.id;
+                state.mode = tpl.mode;
+                dirty = true;
+                persistState({ toastMessage: `已另存为模板：${tpl.name}` });
+                refresh();
+                return;
+            }
+            if (action === 'rename') {
+                const name = await promptDialog({ title: '重命名模板', label: '新名称', value: active.name });
+                if (!name || !String(name).trim()) return;
+                active.name = uniqueTemplateName(name, active.id);
+                dirty = true;
+                persistState({ toastMessage: `模板已重命名为：${active.name}` });
+                refresh();
+                return;
+            }
+            if (action === 'delete') {
+                if (active.builtin) {
+                    toast('内置模板不能删除，只能「恢复智能默认」。', 'info');
+                    return;
+                }
+                const confirmed = await confirmDialog({
+                    title: '删除随机模板',
+                    message: `确定删除模板「${active.name}」？此操作不会影响标签库。`,
+                    confirmText: '删除',
+                    danger: true,
+                });
+                if (!confirmed) return;
+                state.templates = state.templates.filter((tpl) => tpl.id !== active.id);
+                state.activeTemplateId = 'builtin_daily';
+                state.mode = activeTemplate().mode;
+                dirty = true;
+                persistState({ toastMessage: `已删除模板：${active.name}` });
+                refresh();
+                return;
+            }
+            if (action === 'restore') {
+                if (!active.builtin) return;
+                active.categories = buildSmartCategories(active.semantic, categories, tagCounts, { allowNsfw: state.allowNsfw });
+                active.customized = false;
+                dirty = true;
+                persistState({ toastMessage: `已恢复「${active.name}」的智能默认规则。` });
+                refresh();
+                return;
+            }
+            if (action === 'smart-fill') {
+                const semantic = active.semantic || inferSemanticFromName(active.name);
+                active.categories = buildSmartCategories(semantic, categories, tagCounts, { allowNsfw: state.allowNsfw });
+                dirty = true;
+                renderGrid();
+                updateSummary();
+                toast('已按当前分类智能填充，点击「保存修改」生效。', 'info');
+                return;
+            }
+            if (action === 'zero') {
+                clearTemplateCategories(active);
+                if (active.builtin) active.customized = true;
+                dirty = true;
+                renderGrid();
+                updateSummary();
+                toast('已清零当前模板的分类数量，点击「保存修改」生效。', 'info');
+                return;
+            }
+            if (action === 'fill-exclude') {
+                const next = fillCommonExcludeWords(active.exclude);
+                active.exclude = next;
+                const el = excludeEl();
+                if (el) el.value = next;
+                if (active.builtin) active.customized = true;
+                dirty = true;
+                toast('已填入常用防雷词（自动去重）。', 'info');
+            }
+        };
+
+        modal.body.addEventListener('input', (event) => {
+            const target = event.target;
+            const active = activeTemplate();
+            if (!active) return;
+            if (target.matches?.('[data-random-count]')) {
+                const row = target.closest('.cps-random-rule-row');
+                const categoryId = row?.dataset.category;
+                if (!categoryId) return;
+                setTemplateCategory(active, categoryId, { count: target.value });
+                if (active.builtin) active.customized = true;
+                dirty = true;
+                row.classList.toggle('is-enabled', (Number(target.value) || 0) > 0 || Boolean(row.querySelector('[data-random-must]')?.checked));
+                updateSummary();
+                return;
+            }
+            if (target.id === 'cps-random-mandatory') {
+                active.mandatory = target.value;
+                if (active.builtin) active.customized = true;
+                dirty = true;
+                updateSummary();
+                return;
+            }
+            if (target.id === 'cps-random-exclude') {
+                active.exclude = target.value;
+                if (active.builtin) active.customized = true;
+                dirty = true;
+            }
+        });
+
+        modal.body.addEventListener('change', (event) => {
+            const target = event.target;
+            const active = activeTemplate();
+            if (!active) return;
+            if (target.matches?.('[data-random-must]')) {
+                const row = target.closest('.cps-random-rule-row');
+                const categoryId = row?.dataset.category;
+                if (!categoryId) return;
+                setTemplateCategory(active, categoryId, { must: target.checked });
+                if (active.builtin) active.customized = true;
+                dirty = true;
+                row.classList.toggle('is-enabled', target.checked || (Number(row.querySelector('[data-random-count]')?.value) || 0) > 0);
+                updateSummary();
+                return;
+            }
+            if (target.id === 'cps-rr-template-select') {
+                switchTemplate(target.value);
+                return;
+            }
+            if (target.id === 'cps-rr-allow-nsfw') {
+                setAllowNsfw(target.checked);
+            }
+        });
+
+        modal.body.addEventListener('click', (event) => {
+            const modeBtn = event.target.closest('[data-rr-mode]');
+            if (modeBtn) {
+                const active = activeTemplate();
+                if (!active) return;
+                active.mode = modeBtn.dataset.rrMode === 'append' ? 'append' : 'replace';
+                if (active.builtin) active.customized = true;
+                state.mode = active.mode;
+                dirty = true;
+                modal.body.querySelectorAll('[data-rr-mode]').forEach((button) => {
+                    button.classList.toggle('is-active', button.dataset.rrMode === active.mode);
+                });
+                updateSummary();
+                return;
+            }
+            const chip = event.target.closest('[data-rr-template]');
+            if (chip) {
+                switchTemplate(chip.dataset.rrTemplate);
+                return;
+            }
+            const actionEl = event.target.closest('[data-rr-action]');
+            if (!actionEl || actionEl.disabled) return;
+            void handleRuleAction(actionEl.dataset.rrAction).catch((error) => this.reportError(error, '随机规则操作失败'));
+        });
+
         const actions = document.createElement('div');
         actions.className = 'cps-form-actions';
         const cancel = document.createElement('button');
@@ -3238,26 +4149,291 @@ export class PromptStudioApp {
         save.type = 'button';
         save.className = 'cps-btn cps-btn-primary';
         save.textContent = '保存规则';
-        save.addEventListener('click', () => {
-            const next = { categories: [], mandatory: '', exclude: '' };
-            for (const row of modal.body.querySelectorAll('[data-category]')) {
-                const categoryId = row.dataset.category;
-                if (!categoryId) continue;
-                const count = Number(row.querySelector('[data-random-count]')?.value) || 0;
-                const must = Boolean(row.querySelector('[data-random-must]')?.checked);
-                if (count > 0 || must) {
-                    next.categories.push({ categoryId, count: Math.max(0, Math.min(20, count)), must });
-                }
-            }
-            next.mandatory = modal.body.querySelector('#cps-random-mandatory')?.value || '';
-            next.exclude = modal.body.querySelector('#cps-random-exclude')?.value || '';
-            saveRandomRules(next);
-            modal.close();
-            toast('随机 Tag 规则已保存。', 'success');
-        });
+        save.addEventListener('click', () => saveCurrent({ close: true }));
         actions.append(cancel, save);
         modal.footer.appendChild(actions);
         modal.footer.hidden = false;
+        refresh();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Prompt autocomplete (in-memory tag index)                           */
+    /* ------------------------------------------------------------------ */
+
+    isAutocompleteTarget(el) {
+        if (!el || el.tagName !== 'TEXTAREA') return false;
+        if (el.id === 'cps-editor-text') return true;
+        return el.matches?.('#cps-fixed-pre, #cps-fixed-post, #cps-fixed-negative, .cps-fixed-textarea[data-bind^="fixed."]');
+    }
+
+    scheduleAutocomplete(target, delay = 80) {
+        if (!this.isAutocompleteTarget(target)) return;
+        const ac = this.ac;
+        if (ac.timer) {
+            clearTimeout(ac.timer);
+            ac.timer = null;
+        }
+        if (!this.uiState().autoMatch) {
+            this.closeAutocomplete();
+            return;
+        }
+        ac.timer = setTimeout(() => {
+            ac.timer = null;
+            this.updateAutocomplete(target);
+        }, Math.max(0, Number(delay) || 0));
+    }
+
+    closeAutocomplete() {
+        const ac = this.ac;
+        if (!ac) return;
+        if (ac.timer) {
+            clearTimeout(ac.timer);
+            ac.timer = null;
+        }
+        ac.open = false;
+        ac.items = [];
+        ac.index = 0;
+        ac.target = null;
+        ac.context = null;
+        if (ac.el) {
+            ac.el.hidden = true;
+            const list = ac.el.querySelector('.cps-ac-list');
+            if (list) list.innerHTML = '';
+        }
+    }
+
+    ensureAutocompletePopup() {
+        if (this.ac.el && this.ac.el.isConnected) return this.ac.el;
+        if (!this.root) return null;
+        const el = document.createElement('div');
+        el.className = 'cps-ac-popup';
+        el.id = 'cps-ac-popup';
+        el.hidden = true;
+        el.setAttribute('role', 'listbox');
+        el.setAttribute('aria-label', '标签自动匹配');
+        el.innerHTML = `
+            <button type="button" class="cps-ac-close" data-ac-close title="关闭联想（Esc）" aria-label="关闭联想">×</button>
+            <div class="cps-ac-list" role="presentation"></div>`;
+        el.addEventListener('mousedown', (event) => {
+            if (event.target.closest('.cps-ac-row, .cps-ac-close')) event.preventDefault();
+        });
+        el.addEventListener('click', (event) => {
+            if (event.target.closest('[data-ac-close]')) {
+                this.closeAutocomplete();
+                return;
+            }
+            const row = event.target.closest('.cps-ac-row');
+            if (!row) return;
+            const index = Number(row.dataset.acIndex);
+            if (Number.isInteger(index)) this.commitAutocomplete(index);
+        });
+        el.addEventListener('mouseover', (event) => {
+            const row = event.target.closest('.cps-ac-row');
+            if (!row) return;
+            const index = Number(row.dataset.acIndex);
+            if (Number.isInteger(index) && index !== this.ac.index) this.setAutocompleteIndex(index, { scroll: false });
+        });
+        this.root.appendChild(el);
+        this.ac.el = el;
+        return el;
+    }
+
+    handleAutocompleteKeyDown(event) {
+        const ac = this.ac;
+        if (!ac.open || !ac.target || !ac.items.length) return false;
+        if (event.target !== ac.target) return false;
+        if (event.isComposing || ac.composing) return false;
+        if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            this.moveAutocomplete(1);
+            return true;
+        }
+        if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            this.moveAutocomplete(-1);
+            return true;
+        }
+        if (event.key === 'Enter' || event.key === 'Tab') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.commitAutocomplete(ac.index);
+            return true;
+        }
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.closeAutocomplete();
+            return true;
+        }
+        return false;
+    }
+
+    moveAutocomplete(delta) {
+        const ac = this.ac;
+        if (!ac.open || !ac.items.length) return;
+        const next = (ac.index + delta + ac.items.length) % ac.items.length;
+        this.setAutocompleteIndex(next, { scroll: true });
+    }
+
+    setAutocompleteIndex(index, { scroll = true } = {}) {
+        const ac = this.ac;
+        if (!ac.open || !ac.items.length) return;
+        const clamped = Math.max(0, Math.min(ac.items.length - 1, Number(index) || 0));
+        ac.index = clamped;
+        const list = ac.el?.querySelector('.cps-ac-list');
+        if (!list) return;
+        for (const row of list.querySelectorAll('.cps-ac-row')) {
+            const active = Number(row.dataset.acIndex) === clamped;
+            row.classList.toggle('is-active', active);
+            row.setAttribute('aria-selected', active ? 'true' : 'false');
+            if (active && scroll) row.scrollIntoView({ block: 'nearest' });
+        }
+    }
+
+    updateAutocomplete(target) {
+        if (!this.root || !this.isAutocompleteTarget(target) || !target.isConnected) {
+            this.closeAutocomplete();
+            return;
+        }
+        if (!this.uiState().autoMatch || this.ac.composing || document.activeElement !== target) {
+            this.closeAutocomplete();
+            return;
+        }
+        const text = target.value || '';
+        const caret = typeof target.selectionStart === 'number' ? target.selectionStart : text.length;
+        const info = analyzeCompletion(text, caret);
+        if (!info.active) {
+            this.closeAutocomplete();
+            return;
+        }
+        const items = searchTags(this.tagIndex, info.query, { limit: 40 });
+        if (!items.length) {
+            this.closeAutocomplete();
+            return;
+        }
+        this.ac.open = true;
+        this.ac.target = target;
+        this.ac.items = items;
+        this.ac.index = 0;
+        this.ac.context = info;
+        this.renderAutocomplete();
+    }
+
+    renderAutocomplete() {
+        const ac = this.ac;
+        const el = this.ensureAutocompletePopup();
+        if (!el) return;
+        el.hidden = false;
+        const list = el.querySelector('.cps-ac-list');
+        list.innerHTML = ac.items.map((item, index) => `
+            <div class="cps-ac-row ${index === ac.index ? 'is-active' : ''}" role="option" aria-selected="${index === ac.index ? 'true' : 'false'}" data-ac-index="${index}">
+                <span class="cps-ac-en">${htmlValue(item.en)}</span>
+                <span class="cps-ac-zh">${htmlValue(item.zh || '')}</span>
+            </div>`).join('');
+        this.positionAutocomplete();
+    }
+
+    measureCaretPosition(textarea, caret) {
+        const style = window.getComputedStyle(textarea);
+        const mirror = document.createElement('div');
+        mirror.style.position = 'fixed';
+        mirror.style.left = '0';
+        mirror.style.top = '0';
+        mirror.style.visibility = 'hidden';
+        mirror.style.pointerEvents = 'none';
+        mirror.style.zIndex = '-1';
+        mirror.style.width = `${textarea.clientWidth}px`;
+        mirror.style.boxSizing = 'border-box';
+        mirror.style.border = '0';
+        mirror.style.paddingTop = style.paddingTop;
+        mirror.style.paddingRight = style.paddingRight;
+        mirror.style.paddingBottom = style.paddingBottom;
+        mirror.style.paddingLeft = style.paddingLeft;
+        mirror.style.fontFamily = style.fontFamily;
+        mirror.style.fontSize = style.fontSize;
+        mirror.style.fontWeight = style.fontWeight;
+        mirror.style.fontStyle = style.fontStyle;
+        mirror.style.lineHeight = style.lineHeight;
+        mirror.style.letterSpacing = style.letterSpacing;
+        mirror.style.textTransform = style.textTransform;
+        mirror.style.whiteSpace = 'pre-wrap';
+        mirror.style.overflowWrap = 'break-word';
+        mirror.style.wordBreak = 'break-word';
+        mirror.style.tabSize = style.tabSize;
+        const value = String(textarea.value || '');
+        const pos = Math.max(0, Math.min(value.length, Number(caret) || 0));
+        mirror.textContent = value.slice(0, pos);
+        const marker = document.createElement('span');
+        marker.textContent = '\u200b';
+        mirror.appendChild(marker);
+        document.body.appendChild(mirror);
+        const rect = textarea.getBoundingClientRect();
+        const lineHeight = parseFloat(style.lineHeight) || Math.round((parseFloat(style.fontSize) || 14) * 1.4);
+        const borderLeft = parseFloat(style.borderLeftWidth) || 0;
+        const borderTop = parseFloat(style.borderTopWidth) || 0;
+        const left = rect.left + borderLeft + marker.offsetLeft - textarea.scrollLeft;
+        const lineTop = rect.top + borderTop + marker.offsetTop - textarea.scrollTop;
+        mirror.remove();
+        return { left, lineTop, lineHeight, top: lineTop + lineHeight + 4 };
+    }
+
+    positionAutocomplete() {
+        const ac = this.ac;
+        const el = ac.el;
+        const target = ac.target;
+        if (!el || !target) return;
+        const caret = typeof target.selectionStart === 'number' ? target.selectionStart : (target.value || '').length;
+        const pos = this.measureCaretPosition(target, caret);
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const width = Math.max(220, Math.min(420, vw - 16));
+        el.style.width = `${width}px`;
+        el.style.maxHeight = `${Math.max(140, Math.min(320, vh - 24))}px`;
+        const height = Math.min(el.scrollHeight || 240, Math.max(140, Math.min(320, vh - 24)));
+        let left = pos.left;
+        if (left + width > vw - 8) left = vw - width - 8;
+        if (left < 8) left = 8;
+        let top = pos.top;
+        if (top + height > vh - 8) {
+            const above = pos.lineTop - height - 6;
+            top = above >= 8 ? above : Math.max(8, vh - height - 8);
+        }
+        if (top < 8) top = 8;
+        el.style.left = `${Math.round(left)}px`;
+        el.style.top = `${Math.round(top)}px`;
+    }
+
+    commitAutocomplete(index) {
+        const ac = this.ac;
+        const entry = ac.items[index];
+        const target = ac.target;
+        if (!entry || !target || !target.isConnected) {
+            this.closeAutocomplete();
+            return;
+        }
+        const caret = typeof target.selectionStart === 'number' ? target.selectionStart : (target.value || '').length;
+        const result = applyCompletion(target.value, caret, entry);
+        this.closeAutocomplete();
+        if (!result.changed) return;
+        target.value = result.text;
+        try {
+            target.setSelectionRange(result.caret, result.caret);
+        } catch {
+            // ignore selection errors on detached/hidden inputs
+        }
+        target.focus();
+        if (target.id === 'cps-editor-text') {
+            this.refreshCapsulesDebounced.cancel();
+            this.editorText = result.text;
+            this.editorTags = parsePrompt(result.text);
+            this.updateEditorMeta();
+            this.renderCapsules();
+            this.refreshLibrarySelection();
+            this.saveDraftDebounced.cancel();
+            saveDraftText(result.text);
+        } else if (target.matches?.('[data-bind]')) {
+            this.applyDataBinding(target);
+        }
     }
 
     /* ------------------------------------------------------------------ */
@@ -4495,6 +5671,7 @@ export class PromptStudioApp {
         openWorkflowVisualizer(validation.workflow, {
             title: '工作流可视化',
             onNotify,
+            capabilities: this.capabilities(),
             onApply: (workflow) => {
                 const text = JSON.stringify(workflow, null, 2);
                 if (textarea) {
@@ -5231,7 +6408,6 @@ export class PromptStudioApp {
             this.updateStorageCountsUI();
         } catch (error) {
             this.reportError(error, '读取历史失败');
-            this.setBusy(false, '读取历史记录');
             return;
         } finally {
             this.setBusy(false, '读取历史记录');
@@ -5495,6 +6671,1629 @@ export class PromptStudioApp {
     /* Backup / restore                                                    */
     /* ------------------------------------------------------------------ */
 
+    /* ------------------------------------------------------------------ */
+    /* Character presets & wardrobe                                        */
+    /* ------------------------------------------------------------------ */
+
+    activeCharacter(id = '') {
+        return (this.characters || []).find((character) => character.id === id) || null;
+    }
+
+    async reloadWardrobeData() {
+        const [characters, outfits] = await Promise.all([getCharacters(), getOutfits()]);
+        this.characters = characters;
+        this.outfits = outfits;
+        for (const id of [...this.mixOutfitIds]) {
+            if (!outfits.some((outfit) => outfit.id === id)) this.mixOutfitIds.delete(id);
+        }
+        const activeId = this.uiState().activeCharacterId;
+        if (activeId && !characters.some((character) => character.id === activeId)) {
+            setUiState({ activeCharacterId: '' });
+        }
+        this.libraryOutfitSlot = this.libraryOutfitSlot.filter((item) => this.tags.some((tag) => tag.id === item.id));
+    }
+
+    writeWardrobePrompt(text, mode = 'append', label = '') {
+        const clean = String(text || '').trim();
+        if (!clean) {
+            toast('没有可写入的提示词内容。', 'info');
+            return 0;
+        }
+        const suffix = label ? ` ${label}` : '';
+        if (mode === 'replace') {
+            this.setEditorText(clean);
+            const count = this.editorTags.length;
+            toast(`已替换编辑区为${suffix || '新内容'}（${count} 项）。`, 'success');
+            return count;
+        }
+        const added = this.addTagsToEditor([clean]);
+        if (added) toast(`已追加 ${added} 项${suffix}到编辑区。`, 'success');
+        else toast('这些内容已经在编辑区里了。', 'info');
+        return added;
+    }
+
+    selectedMixOutfits() {
+        const result = [];
+        for (const id of this.mixOutfitIds) {
+            const outfit = this.outfits.find((item) => item.id === id);
+            if (outfit) result.push(outfit);
+        }
+        return result;
+    }
+
+    writeCharacterAppearance(id, mode = 'append') {
+        const character = this.activeCharacter(id);
+        if (!character) {
+            toast('请先选择一个角色。', 'error');
+            return;
+        }
+        if (!String(character.appearance || '').trim()) {
+            toast('这个角色还没有外貌描述，先编辑补充。', 'info');
+            return;
+        }
+        this.writeWardrobePrompt(character.appearance, mode, `「${character.name}」外貌`);
+    }
+
+    writeCharacterRecommended(id, mode = 'append') {
+        const character = this.activeCharacter(id);
+        if (!character) return;
+        const recommended = recommendedOutfitsFor(character, this.outfits);
+        if (!String(character.appearance || '').trim() && !recommended.length) {
+            toast('这个角色还没有外貌或推荐服装。', 'info');
+            return;
+        }
+        const text = composeWardrobePrompt({ character, outfits: recommended, includeAppearance: true });
+        this.writeWardrobePrompt(text, mode, `「${character.name}」+ 推荐服装`);
+    }
+
+    writeOutfitFlow(id, mode = 'append') {
+        const outfit = this.outfits.find((item) => item.id === id);
+        if (!outfit) return;
+        this.writeWardrobePrompt(outfitPromptText(outfit), mode, `服装「${outfit.name}」`);
+    }
+
+    writeMixedOutfitsFlow(mode = 'append', withCharacter = false) {
+        const outfits = this.selectedMixOutfits();
+        if (!outfits.length) {
+            toast('先在衣柜里点选至少一件服装。', 'info');
+            return;
+        }
+        const character = withCharacter ? this.activeCharacter(this.uiState().activeCharacterId) : null;
+        const text = composeWardrobePrompt({ character, outfits, includeAppearance: Boolean(character) });
+        const label = character
+            ? `「${character.name}」+ ${outfits.length} 件混搭服装`
+            : `${outfits.length} 件混搭服装`;
+        this.writeWardrobePrompt(text, mode, label);
+    }
+
+    async saveMixedAsSetFlow() {
+        const outfits = this.selectedMixOutfits();
+        if (!outfits.length) {
+            toast('先在衣柜里点选至少一件服装。', 'info');
+            return;
+        }
+        const defaultName = `混搭套装 ${this.outfits.filter((outfit) => outfit.category === 'set').length + 1}`;
+        const name = await promptDialog({
+            title: '另存为新套装',
+            label: '套装名称',
+            value: defaultName,
+            confirmText: '保存为套装',
+        });
+        if (!name) return;
+        const record = combineOutfitsToSet(outfits, name, { sourceType: 'manual', sourceName: '衣柜混搭' });
+        await saveOutfit(record);
+        this.mixOutfitIds.clear();
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast(`已保存套装「${record.name}」。`, 'success');
+    }
+
+    writeLibraryOutfitSlotFlow(mode = 'append') {
+        const text = this.libraryOutfitSlot.map((item) => item.en || item.zh).filter(Boolean).join(', ');
+        if (!text) {
+            toast('穿搭槽还是空的，先点选标签库服饰。', 'info');
+            return;
+        }
+        this.writeWardrobePrompt(text, mode, '标签库服饰');
+    }
+
+    openCharacterDialog(id = '') {
+        const existing = id ? this.characters.find((character) => character.id === id) : null;
+        const draft = existing || normalizeCharacter({ name: '', gender: 'female', style: 'tag', sourceType: 'manual', sourceName: '手动', appearance: '', summary: '' });
+        const recommended = new Set(draft.recommendedOutfitIds || []);
+        const outfitChecks = this.outfits.length
+            ? this.outfits.map((outfit) => `<label class="cps-check cps-char-rec-item"><input type="checkbox" class="cps-char-rec" data-outfit-id="${htmlValue(outfit.id)}" ${recommended.has(outfit.id) ? 'checked' : ''}><span><b>${htmlValue(outfit.name)}</b> · ${htmlValue(outfitPartLabel(outfit.category))}${buildOutfitSourceBadge(outfit, this.characters) ? ` · ${htmlValue(buildOutfitSourceBadge(outfit, this.characters))}` : ''}</span></label>`).join('')
+            : '<span class="cps-meta">衣柜里还没有服装预设，可以先保存角色，稍后再到「服装预设」里新建或提取。</span>';
+        const modal = this.openAppDialog({
+            title: existing ? `编辑角色 · ${existing.name}` : '新建角色预设',
+            subtitle: '外貌字段只写五官、发型、瞳色、年龄感、身高体型、肤色等身体特征；服装请放到服装预设。',
+            body: `
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <label class="cps-field"><span>角色名</span><input id="cps-char-name" class="cps-input" type="text" value="${htmlValue(draft.name)}" placeholder="例如 顾采薇"></label>
+                    <label class="cps-field"><span>性别</span><select id="cps-char-gender" class="cps-input cps-select">${CHARACTER_GENDERS.map((item) => `<option value="${item.id}" ${selectedValue(draft.gender, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
+                    <label class="cps-field"><span>默认风格</span><select id="cps-char-style" class="cps-input cps-select">${CHARACTER_STYLES.map((item) => `<option value="${item.id}" ${selectedValue(draft.style, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
+                    <label class="cps-field"><span>来源类型</span><select id="cps-char-source-type" class="cps-input cps-select">${CHARACTER_SOURCE_TYPES.map((item) => `<option value="${item.id}" ${selectedValue(draft.sourceType, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
+                    <label class="cps-field"><span>来源名称（可选）</span><input id="cps-char-source-name" class="cps-input" type="text" value="${htmlValue(draft.sourceName)}" placeholder="例如 世界书：雨夜学园 / 手动"></label>
+                    <label class="cps-field cps-field-wide"><span>一句话介绍</span><input id="cps-char-summary" class="cps-input" type="text" value="${htmlValue(draft.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
+                    <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）</span><textarea id="cps-char-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(draft.appearance)}</textarea></label>
+                    <div class="cps-field cps-field-wide"><span>推荐服装（角色自带）</span><div class="cps-char-rec-list">${outfitChecks}</div></div>
+                </div>`,
+        });
+        const actions = document.createElement('div');
+        actions.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'cps-btn cps-btn-primary';
+        save.textContent = existing ? '保存修改' : '保存角色';
+        save.addEventListener('click', async () => {
+            const name = String(modal.body.querySelector('#cps-char-name').value || '').trim();
+            const appearance = String(modal.body.querySelector('#cps-char-appearance').value || '').trim();
+            if (!name) {
+                toast('角色名不能为空。', 'error');
+                return;
+            }
+            if (appearance && appearanceHasClothing(appearance)) {
+                toast('角色外貌里不要写服装描述（裙/衣/裤/鞋/袜/帽/外套/内衣/配饰等），请把服装放进服装预设。', 'error', { title: '人衣分离校验未通过' });
+                modal.body.querySelector('#cps-char-appearance')?.focus();
+                return;
+            }
+            const duplicate = this.characters.find((character) => character.id !== existing?.id && character.name.trim().toLowerCase() === name.toLowerCase());
+            if (duplicate) {
+                toast(`已经存在同名角色「${duplicate.name}」，请改名或直接编辑已有角色。`, 'error');
+                return;
+            }
+            const record = normalizeCharacter({
+                ...(existing || {}),
+                id: existing?.id || makeWardrobeId('char'),
+                name,
+                gender: normalizeGender(modal.body.querySelector('#cps-char-gender').value),
+                style: normalizeCharacterStyle(modal.body.querySelector('#cps-char-style').value),
+                sourceType: normalizeCharacterSourceType(modal.body.querySelector('#cps-char-source-type').value),
+                sourceName: String(modal.body.querySelector('#cps-char-source-name').value || '').trim(),
+                summary: String(modal.body.querySelector('#cps-char-summary').value || '').trim(),
+                appearance,
+                recommendedOutfitIds: Array.from(modal.body.querySelectorAll('.cps-char-rec:checked')).map((input) => input.dataset.outfitId),
+                createdAt: existing?.createdAt,
+                updatedAt: new Date().toISOString(),
+            });
+            await saveCharacter(record);
+            if (!existing) setUiState({ activeCharacterId: record.id });
+            await this.reloadWardrobeData();
+            this.renderWardrobe();
+            modal.close();
+            toast(existing ? '角色已更新。' : `角色「${record.name}」已保存。`, 'success');
+        });
+        actions.append(cancel, save);
+        modal.footer.appendChild(actions);
+        modal.footer.hidden = false;
+    }
+
+    async deleteCharacterFlow(id) {
+        const character = this.activeCharacter(id);
+        if (!character) return;
+        const confirmed = await confirmDialog({
+            title: '删除角色预设',
+            message: `会删除角色「${character.name}」。它关联的服装预设不会被删除，仍保留在衣柜里。`,
+            confirmText: '删除',
+            danger: true,
+        });
+        if (!confirmed) return;
+        await deleteCharacter(character.id);
+        if (this.uiState().activeCharacterId === character.id) setUiState({ activeCharacterId: '' });
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast('角色已删除。', 'success');
+    }
+
+    openStyleConvertDialog(id) {
+        const character = this.activeCharacter(id);
+        if (!character) return;
+        if (!String(character.appearance || '').trim()) {
+            toast('这个角色还没有外貌描述，先编辑补充。', 'info');
+            return;
+        }
+        let targetStyle = normalizeCharacterStyle(character.style, 'moss');
+        const modal = this.openAppDialog({
+            title: `转换风格 · ${character.name}`,
+            subtitle: '调用当前配置的 LLM，在 MOSS / Tag / Anima / NAI 之间改写外貌描述（不增删事实、不混入服装）。',
+            body: `
+                <div class="cps-style-convert">
+                    <div class="cps-field"><span>目标风格</span>
+                        <div class="cps-style-options cps-style-options-4">
+                            ${CHARACTER_STYLES.map((style) => `<label class="cps-style-option ${style.id === targetStyle ? 'is-active' : ''}"><input type="radio" name="cps-style-target" value="${style.id}" ${style.id === targetStyle ? 'checked' : ''}><b>${htmlValue(style.short)}</b><span>${htmlValue(style.description)}</span></label>`).join('')}
+                        </div>
+                    </div>
+                    <label class="cps-field"><span>原文（仅外貌）</span><textarea id="cps-style-source" class="cps-input" rows="3" readonly>${htmlValue(character.appearance)}</textarea></label>
+                    <label class="cps-field"><span>转换结果（可微调后保存）</span><textarea id="cps-style-result" class="cps-input" rows="4" placeholder="点击下方「转换风格」后显示结果"></textarea></label>
+                </div>`,
+        });
+        modal.body.addEventListener('change', (event) => {
+            if (event.target.matches?.('input[name="cps-style-target"]')) {
+                targetStyle = normalizeCharacterStyle(event.target.value, 'moss');
+                modal.body.querySelectorAll('.cps-style-option').forEach((label) => {
+                    label.classList.toggle('is-active', Boolean(label.querySelector('input')?.checked));
+                });
+            }
+        });
+        const actions = document.createElement('div');
+        actions.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const convert = document.createElement('button');
+        convert.type = 'button';
+        convert.className = 'cps-btn cps-btn-ghost';
+        convert.innerHTML = '<i class="fa-solid fa-language"></i>转换风格';
+        convert.addEventListener('click', async () => {
+            convert.disabled = true;
+            this.setBusy(true, '转换风格');
+            try {
+                const raw = await generateWithConfiguredLLM({
+                    systemPrompt: buildStyleConversionSystemPrompt(targetStyle),
+                    userPrompt: buildStyleConversionUserPrompt({ appearance: character.appearance, targetStyle, name: character.name }),
+                    responseLength: 500,
+                    config: getTranslationSettings(),
+                    quietName: 'Comfy Prompt Studio Style',
+                });
+                const result = parseStyleConversionResponse(raw);
+                if (!result) throw new Error('模型返回为空。');
+                modal.body.querySelector('#cps-style-result').value = result;
+                toast('风格转换完成，可微调后保存到角色。', 'success');
+            } catch (error) {
+                this.reportError(error, '转换风格失败');
+            } finally {
+                convert.disabled = false;
+                this.setBusy(false, '转换风格');
+            }
+        });
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'cps-btn cps-btn-primary';
+        save.textContent = '保存到角色';
+        save.addEventListener('click', async () => {
+            const result = String(modal.body.querySelector('#cps-style-result').value || '').trim();
+            if (!result) {
+                toast('请先转换出结果，或手动填写。', 'warning');
+                return;
+            }
+            if (appearanceHasClothing(result)) {
+                toast('转换结果里出现了服装词，请先删掉服装描述再保存。', 'error');
+                return;
+            }
+            const updated = normalizeCharacter({
+                ...character,
+                appearance: result,
+                style: targetStyle,
+                updatedAt: new Date().toISOString(),
+            });
+            await saveCharacter(updated);
+            await this.reloadWardrobeData();
+            this.renderWardrobe();
+            modal.close();
+            toast(`「${character.name}」外貌已转换为 ${styleLabel(targetStyle)}。`, 'success');
+        });
+        actions.append(cancel, convert, save);
+        modal.footer.appendChild(actions);
+        modal.footer.hidden = false;
+    }
+
+    openOutfitDialog(id = '') {
+        const existing = id ? this.outfits.find((outfit) => outfit.id === id) : null;
+        const draft = existing || normalizeOutfit({ name: '', category: 'set', prompt: '', sourceType: 'manual', sourceName: '手动' });
+        const modal = this.openAppDialog({
+            title: existing ? `编辑服装 · ${existing.name}` : '新建服装预设',
+            subtitle: '服装只记录服装本身；套装（set）会醒目显示来源角色徽章。',
+            body: `
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <label class="cps-field"><span>服装名称</span><input id="cps-outfit-name" class="cps-input" type="text" value="${htmlValue(draft.name)}" placeholder="例如 顾采薇·月白汉服"></label>
+                    <label class="cps-field"><span>部位分类</span><select id="cps-outfit-category" class="cps-input cps-select">${OUTFIT_PARTS.map((part) => `<option value="${part.id}" ${selectedValue(draft.category, part.id)}>${htmlValue(part.label)}</option>`).join('')}</select></label>
+                    <label class="cps-field cps-field-wide"><span>服装描述 / 提示词</span><textarea id="cps-outfit-prompt" class="cps-input" rows="4" placeholder="例如：月白色交领汉服，宽袖长裙，腰间系淡青色丝带。">${htmlValue(draft.prompt)}</textarea></label>
+                    ${existing?.sourceCharacterName ? `<div class="cps-field cps-field-wide"><span class="cps-outfit-source">来源：${htmlValue(existing.sourceCharacterName)}</span></div>` : ''}
+                </div>`,
+        });
+        const actions = document.createElement('div');
+        actions.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'cps-btn cps-btn-primary';
+        save.textContent = existing ? '保存修改' : '保存服装';
+        save.addEventListener('click', async () => {
+            const name = String(modal.body.querySelector('#cps-outfit-name').value || '').trim();
+            const prompt = String(modal.body.querySelector('#cps-outfit-prompt').value || '').trim();
+            const category = normalizeOutfitPart(modal.body.querySelector('#cps-outfit-category').value, 'set');
+            if (!name) {
+                toast('服装名称不能为空。', 'error');
+                return;
+            }
+            if (!prompt) {
+                toast('服装描述不能为空。', 'error');
+                return;
+            }
+            const record = normalizeOutfit({
+                ...(existing || {}),
+                id: existing?.id || makeWardrobeId('outfit'),
+                name,
+                category,
+                prompt,
+                sourceType: existing?.sourceType || 'manual',
+                sourceName: existing?.sourceName || '手动',
+                updatedAt: new Date().toISOString(),
+            });
+            await saveOutfit(record);
+            await this.reloadWardrobeData();
+            this.renderWardrobe();
+            modal.close();
+            toast(existing ? '服装已更新。' : `服装「${record.name}」已保存。`, 'success');
+        });
+        actions.append(cancel, save);
+        modal.footer.appendChild(actions);
+        modal.footer.hidden = false;
+    }
+
+    async deleteOutfitFlow(id) {
+        const outfit = this.outfits.find((item) => item.id === id);
+        if (!outfit) return;
+        const confirmed = await confirmDialog({
+            title: '删除服装预设',
+            message: `会从衣柜删除「${outfit.name}」，并把它从角色的推荐服装里移除。`,
+            confirmText: '删除',
+            danger: true,
+        });
+        if (!confirmed) return;
+        await deleteOutfit(outfit.id);
+        this.mixOutfitIds.delete(outfit.id);
+        const affected = this.characters.filter((character) => (character.recommendedOutfitIds || []).includes(outfit.id));
+        for (const character of affected) {
+            const updated = normalizeCharacter({
+                ...character,
+                recommendedOutfitIds: (character.recommendedOutfitIds || []).filter((item) => item !== outfit.id),
+                updatedAt: new Date().toISOString(),
+            });
+            await saveCharacter(updated);
+        }
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast('服装已删除。', 'success');
+    }
+
+    /* -------------------------- wardrobe rendering -------------------------- */
+
+    renderWardrobe() {
+        if (!this.root) return;
+        const rootEl = this.root.querySelector('#cps-wardrobe-root');
+        if (!rootEl) return;
+        const ui = this.uiState();
+        const subTab = ui.wardrobeTab === 'outfits' ? 'outfits' : 'characters';
+        const activeCharacter = this.activeCharacter(ui.activeCharacterId);
+        const scroll = rootEl.scrollTop;
+        rootEl.innerHTML = `
+            <section class="cps-card cps-wardrobe-head">
+                <div class="cps-card-head">
+                    <div class="cps-card-heading">
+                        <b>角色预设 & 服装预设（衣柜）</b>
+                        <span class="cps-meta" id="cps-wardrobe-meta">${this.characters.length} 个角色 · ${this.outfits.length} 件服装</span>
+                    </div>
+                    <div class="cps-card-head-actions">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="extract-open"><i class="fa-solid fa-wand-magic-sparkles"></i>从世界书 / 数据库提取</button>
+                    </div>
+                </div>
+                <div class="cps-wardrobe-tabs" role="tablist" aria-label="角色与衣柜子页签">
+                    <button type="button" class="cps-wardrobe-tab ${subTab === 'characters' ? 'is-active' : ''}" role="tab" aria-selected="${subTab === 'characters'}" data-action="wardrobe-tab" data-tab="characters"><i class="fa-solid fa-user"></i>角色预设</button>
+                    <button type="button" class="cps-wardrobe-tab ${subTab === 'outfits' ? 'is-active' : ''}" role="tab" aria-selected="${subTab === 'outfits'}" data-action="wardrobe-tab" data-tab="outfits"><i class="fa-solid fa-shirt"></i>服装预设</button>
+                </div>
+            </section>
+            <div id="cps-wardrobe-body">${subTab === 'characters' ? this.characterPageHtml(activeCharacter) : this.outfitPageHtml()}</div>`;
+        rootEl.scrollTop = scroll;
+    }
+
+    filterChip(label, value, active, action, { count = null, part = null } = {}) {
+        const countHtml = count === null ? '' : `<span class="cps-filter-count">${count}</span>`;
+        const partAttr = part === null ? '' : ` data-part="${htmlValue(part)}"`;
+        return `<button type="button" class="cps-filter-chip ${active ? 'is-active' : ''}" data-action="${action}" data-value="${htmlValue(value)}"${partAttr} aria-pressed="${active ? 'true' : 'false'}">${htmlValue(label)}${countHtml}</button>`;
+    }
+
+    partChipsHtml(activePart, action, outfits) {
+        const counts = new Map();
+        for (const outfit of outfits || []) counts.set(outfit.category, (counts.get(outfit.category) || 0) + 1);
+        const chips = [this.filterChip('全部', 'all', activePart === 'all', action, { count: (outfits || []).length, part: 'all' })];
+        for (const part of OUTFIT_PARTS) {
+            chips.push(this.filterChip(part.short, part.id, activePart === part.id, action, { count: counts.get(part.id) || 0, part: part.id }));
+        }
+        return chips.join('');
+    }
+
+    characterPageHtml(activeCharacter) {
+        const ui = this.uiState();
+        const genderFilter = ['all', 'female', 'male'].includes(ui.characterGenderFilter) ? ui.characterGenderFilter : 'all';
+        const styleFilter = ['all', ...CHARACTER_STYLES.map((style) => style.id)].includes(ui.characterStyleFilter) ? ui.characterStyleFilter : 'all';
+        const genderChips = [['all', '全部'], ['female', '女性'], ['male', '男性']]
+            .map(([id, label]) => this.filterChip(label, id, genderFilter === id, 'character-gender-filter'))
+            .join('');
+        const styleChips = [['all', '全部风格'], ...CHARACTER_STYLES.map((style) => [style.id, style.short])]
+            .map(([id, label]) => this.filterChip(label, id, styleFilter === id, 'character-style-filter'))
+            .join('');
+        return `
+            <section class="cps-card cps-wardrobe-card">
+                <div class="cps-wardrobe-toolbar">
+                    <div class="cps-wardrobe-filters">
+                        <span class="cps-filter-label">性别</span><div class="cps-filter-chips">${genderChips}</div>
+                        <span class="cps-filter-label">风格</span><div class="cps-filter-chips">${styleChips}</div>
+                    </div>
+                    <div class="cps-wardrobe-toolbar-right">
+                        <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-character-search" class="cps-input" type="search" placeholder="搜索角色名 / 简介 / 外貌" value="${htmlValue(this.characterQuery)}" autocomplete="off"></div>
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-new"><i class="fa-solid fa-plus"></i>新建角色</button>
+                    </div>
+                </div>
+                <div class="cps-character-list" id="cps-character-list">${this.characterListHtml()}</div>
+            </section>
+            ${activeCharacter ? this.characterDetailHtml(activeCharacter) : `<section class="cps-card cps-wardrobe-empty-card"><div class="cps-inline-empty"><i class="fa-solid fa-user-check"></i>${this.characters.length ? '点击上方角色卡片展开：推荐服装、衣柜混搭、仅写入外貌与风格转换。' : '还没有角色预设。点「新建角色」手动创建，或用右上角「从世界书 / 数据库提取」批量提取。'}</div></section>`}`;
+    }
+
+    characterListHtml() {
+        const ui = this.uiState();
+        const list = filterCharacters(this.characters, {
+            gender: ui.characterGenderFilter,
+            style: ui.characterStyleFilter,
+            query: this.characterQuery,
+        });
+        if (!this.characters.length) {
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-user-plus"></i>还没有角色预设。点「新建角色」或「从世界书 / 数据库提取」。</div>';
+        }
+        if (!list.length) {
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有符合筛选条件的角色。</div>';
+        }
+        return list.map((character) => {
+            const recommended = recommendedOutfitsFor(character, this.outfits);
+            const active = character.id === ui.activeCharacterId;
+            const sourceLabel = sourceTypeLabel(character.sourceType);
+            return `
+                <article class="cps-character-card ${active ? 'is-active' : ''}" data-character-id="${htmlValue(character.id)}">
+                    <button type="button" class="cps-character-main" data-action="character-select" data-id="${htmlValue(character.id)}" aria-expanded="${active ? 'true' : 'false'}" title="点击展开 / 收起角色详情">
+                        <span class="cps-character-avatar" aria-hidden="true">${htmlValue((character.name || '?').slice(0, 1))}</span>
+                        <span class="cps-character-info">
+                            <span class="cps-character-title">
+                                <b>${htmlValue(character.name)}</b>
+                                <span class="cps-badge cps-badge-gender">${htmlValue(genderLabel(character.gender))}</span>
+                                <span class="cps-badge cps-badge-style">${htmlValue(styleLabel(character.style))}</span>
+                                ${character.sourceType !== 'manual' ? `<span class="cps-badge">${htmlValue(sourceLabel)}</span>` : ''}
+                            </span>
+                            <span class="cps-meta">${htmlValue(truncateText(character.summary || character.appearance || '（暂无外貌描述）', 64))}</span>
+                            <span class="cps-meta">推荐服装 ${recommended.length} 件 · 来源：${htmlValue(character.sourceName || sourceLabel)}</span>
+                        </span>
+                    </button>
+                    <div class="cps-character-actions">
+                        <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="character-edit" data-id="${htmlValue(character.id)}" title="编辑角色"><i class="fa-solid fa-pen"></i></button>
+                        <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="character-delete" data-id="${htmlValue(character.id)}" title="删除角色"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                </article>`;
+        }).join('');
+    }
+
+    renderCharacterList() {
+        const el = this.root?.querySelector('#cps-character-list');
+        if (el) el.innerHTML = this.characterListHtml();
+    }
+
+    characterDetailHtml(character) {
+        const ui = this.uiState();
+        const recommended = recommendedOutfitsFor(character, this.outfits);
+        const partFilter = ui.activeOutfitPart || 'all';
+        const selected = this.selectedMixOutfits();
+        const recommendedHtml = recommended.length
+            ? `<div class="cps-outfit-mini-list">${recommended.map((outfit) => {
+                const badge = buildOutfitSourceBadge(outfit, this.characters);
+                return `<div class="cps-outfit-mini">
+                    <span class="cps-outfit-mini-name"><b>${htmlValue(outfit.name)}</b><span class="cps-badge cps-badge-part">${htmlValue(outfitPartLabel(outfit.category))}</span>${badge ? `<span class="cps-outfit-source">${htmlValue(badge)}</span>` : ''}</span>
+                    <span class="cps-meta">${htmlValue(truncateText(outfitPromptText(outfit), 90))}</span>
+                    <span class="cps-outfit-mini-actions">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">追加</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">替换</button>
+                    </span>
+                </div>`;
+            }).join('')}</div>`
+            : '<div class="cps-inline-empty cps-inline-empty-sm">这个角色还没有推荐服装，可在下方衣柜勾选服装混搭，或到「服装预设」里新建 / 提取。</div>';
+        return `
+            <section class="cps-card cps-character-detail" id="cps-character-detail" data-character-id="${htmlValue(character.id)}">
+                <div class="cps-card-head">
+                    <div class="cps-card-heading">
+                        <b>${htmlValue(character.name)}</b>
+                        <span class="cps-badge cps-badge-gender">${htmlValue(genderLabel(character.gender))}</span>
+                        <span class="cps-badge cps-badge-style">${htmlValue(styleLabel(character.style))}</span>
+                        <span class="cps-meta">来源：${htmlValue(character.sourceName || sourceTypeLabel(character.sourceType))}</span>
+                    </div>
+                    <div class="cps-card-head-actions cps-character-detail-actions">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-edit" data-id="${htmlValue(character.id)}"><i class="fa-solid fa-pen"></i>编辑</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-style-convert" data-id="${htmlValue(character.id)}"><i class="fa-solid fa-language"></i>转换风格</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-delete" data-id="${htmlValue(character.id)}"><i class="fa-solid fa-trash-can"></i>删除</button>
+                    </div>
+                </div>
+                <div class="cps-character-detail-body">
+                    <div class="cps-detail-block">
+                        <div class="cps-detail-block-head">
+                            <b>外貌与身材</b><span class="cps-meta">仅五官 / 发型 / 瞳色 / 体型 / 肤色，不含服装</span>
+                            <span class="cps-detail-actions">
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-write-appearance" data-id="${htmlValue(character.id)}" data-mode="append">仅写入外貌（追加）</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-write-appearance" data-id="${htmlValue(character.id)}" data-mode="replace">仅写入外貌（替换）</button>
+                            </span>
+                        </div>
+                        <p class="cps-appearance-text">${htmlValue(character.appearance || '（还没有外貌描述）')}</p>
+                        ${character.summary ? `<p class="cps-meta">简介：${htmlValue(character.summary)}</p>` : ''}
+                    </div>
+                    <div class="cps-detail-block cps-detail-recommended">
+                        <div class="cps-detail-block-head">
+                            <b>推荐服装（角色自带）</b><span class="cps-meta">${recommended.length} 件</span>
+                            <span class="cps-detail-actions">
+                                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-write-recommended" data-id="${htmlValue(character.id)}" data-mode="append">角色 + 推荐装（追加）</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-write-recommended" data-id="${htmlValue(character.id)}" data-mode="replace">角色 + 推荐装（替换）</button>
+                            </span>
+                        </div>
+                        ${recommendedHtml}
+                    </div>
+                    <div class="cps-detail-block cps-detail-mix">
+                        <div class="cps-detail-block-head">
+                            <b>所有服装（衣柜混搭）</b><span class="cps-meta">已选 ${selected.length} 件</span>
+                            <span class="cps-detail-actions">
+                                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-combine-write" data-mode="append" data-with-character="1">外貌 + 混搭写入（追加）</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-combine-write" data-mode="replace" data-with-character="1">外貌 + 混搭写入（替换）</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-mix-clear">清空混搭</button>
+                            </span>
+                        </div>
+                        <div class="cps-part-chips">${this.partChipsHtml(partFilter, 'outfit-part-filter', this.outfits)}</div>
+                        <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-outfit-search" class="cps-input" type="search" placeholder="搜索服装名称 / 描述 / 来源角色" value="${htmlValue(this.outfitQuery)}" autocomplete="off"></div>
+                        <div class="cps-outfit-list" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filterOutfits(this.outfits, { category: partFilter, query: this.outfitQuery }) })}</div>
+                    </div>
+                </div>
+            </section>`;
+    }
+
+    outfitPageHtml() {
+        const sourceTab = this.uiState().outfitSourceTab === 'library' ? 'library' : 'closet';
+        return `
+            <section class="cps-card cps-wardrobe-card">
+                <div class="cps-wardrobe-toolbar">
+                    <div class="cps-outfit-source-tabs" role="tablist" aria-label="服装来源页签">
+                        <button type="button" class="cps-source-tab ${sourceTab === 'closet' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'closet'}" data-action="outfit-source-tab" data-tab="closet"><i class="fa-solid fa-shirt"></i>提取与自建衣柜</button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'library' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'library'}" data-action="outfit-source-tab" data-tab="library"><i class="fa-solid fa-book"></i>标签库服饰（只读映射）</button>
+                    </div>
+                    ${sourceTab === 'closet' ? '<button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-new"><i class="fa-solid fa-plus"></i>新建服装</button>' : ''}
+                </div>
+                ${sourceTab === 'closet' ? this.outfitClosetPageHtml() : this.libraryOutfitPageHtml()}
+            </section>`;
+    }
+
+    outfitClosetPageHtml() {
+        const ui = this.uiState();
+        const partFilter = ui.activeOutfitPart || 'all';
+        const filtered = filterOutfits(this.outfits, { category: partFilter, query: this.outfitQuery });
+        const selected = this.selectedMixOutfits();
+        const tray = selected.length
+            ? `<div class="cps-mix-tray" id="cps-mix-tray">
+                    <span class="cps-mix-tray-title"><i class="fa-solid fa-layer-group"></i>混搭槽 ${selected.length} 件：${selected.map((outfit) => `<span class="cps-mix-tag">${htmlValue(outfit.name)}<button type="button" data-action="outfit-mix-toggle" data-id="${htmlValue(outfit.id)}" title="移出混搭槽" aria-label="移出 ${htmlValue(outfit.name)}">×</button></span>`).join('')}</span>
+                    <span class="cps-mix-tray-actions">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-combine-write" data-mode="append">合成写入编辑区</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-combine-write" data-mode="replace">替换写入</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-save-set">另存为新套装</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-mix-clear">清空</button>
+                    </span>
+                </div>`
+            : '<div class="cps-mix-hint cps-meta"><i class="fa-solid fa-circle-info"></i>点服装卡片左侧勾选框可跨部位多选（上装 + 下装 + 鞋袜 + 配饰），再「合成写入编辑区」或「另存为新套装」。</div>';
+        return `
+            <div class="cps-wardrobe-filters cps-outfit-part-filters">
+                <span class="cps-filter-label">部位</span>
+                <div class="cps-filter-chips">${this.partChipsHtml(partFilter, 'outfit-part-filter', this.outfits)}</div>
+            </div>
+            <div class="cps-wardrobe-search-row">
+                <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-outfit-search" class="cps-input" type="search" placeholder="搜索服装名称 / 描述 / 来源角色" value="${htmlValue(this.outfitQuery)}" autocomplete="off"></div>
+                <span class="cps-meta">${filtered.length} / ${this.outfits.length} 件</span>
+            </div>
+            ${tray}
+            <div class="cps-outfit-list" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filtered })}</div>`;
+    }
+
+    outfitClosetListHtml({ outfits = [] } = {}) {
+        if (!this.outfits.length) {
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-shirt"></i>衣柜还是空的。点「新建服装」手动添加，或用右上角「从世界书 / 数据库提取」批量入库。</div>';
+        }
+        if (!outfits.length) {
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有符合筛选条件的服装。</div>';
+        }
+        return outfits.map((outfit) => {
+            const selected = this.mixOutfitIds.has(outfit.id);
+            const badge = buildOutfitSourceBadge(outfit, this.characters);
+            return `
+                <article class="cps-outfit-card ${selected ? 'is-selected' : ''}" data-outfit-id="${htmlValue(outfit.id)}">
+                    <button type="button" class="cps-outfit-select" data-action="outfit-mix-toggle" data-id="${htmlValue(outfit.id)}" aria-pressed="${selected ? 'true' : 'false'}" title="${selected ? '移出混搭槽' : '加入混搭槽'}"><i class="fa-solid ${selected ? 'fa-square-check' : 'fa-square'}"></i></button>
+                    <div class="cps-outfit-card-body">
+                        <div class="cps-outfit-card-head">
+                            <b>${htmlValue(outfit.name)}</b>
+                            <span class="cps-badge cps-badge-part">${htmlValue(outfitPartLabel(outfit.category))}</span>
+                            ${badge ? `<span class="cps-outfit-source">${htmlValue(badge)}</span>` : ''}
+                            ${outfit.sourceName ? `<span class="cps-meta">${htmlValue(outfit.sourceName)}</span>` : ''}
+                        </div>
+                        <p class="cps-outfit-prompt">${htmlValue(truncateText(outfitPromptText(outfit), 160))}</p>
+                        <div class="cps-outfit-card-actions">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">写入（追加）</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">写入（替换）</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-edit" data-id="${htmlValue(outfit.id)}"><i class="fa-solid fa-pen"></i>编辑</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-delete" data-id="${htmlValue(outfit.id)}"><i class="fa-solid fa-xmark"></i>删除</button>
+                        </div>
+                    </div>
+                </article>`;
+        }).join('');
+    }
+
+    renderOutfitClosetList() {
+        const el = this.root?.querySelector('#cps-outfit-closet-list');
+        if (!el) return;
+        const category = this.uiState().activeOutfitPart || 'all';
+        el.innerHTML = this.outfitClosetListHtml({ outfits: filterOutfits(this.outfits, { category, query: this.outfitQuery }) });
+    }
+
+    filterLibraryOutfitItems(data) {
+        const part = this.libraryOutfitPart || 'all';
+        const buckets = data.buckets || {};
+        let list;
+        if (part === 'all') {
+            list = [];
+            for (const id of [...OUTFIT_PART_IDS, 'other']) list.push(...(buckets[id] || []));
+        } else {
+            list = buckets[part] || [];
+        }
+        const needle = String(this.libraryOutfitQuery || '').trim().toLowerCase();
+        if (!needle) return list;
+        return list.filter((item) => `${item.zh || ''} ${item.en || ''} ${item.categoryName || ''}`.toLowerCase().includes(needle));
+    }
+
+    libraryOutfitPageHtml() {
+        const data = collectLibraryOutfitBuckets(this.tags, this.categories);
+        const activePart = this.libraryOutfitPart || 'all';
+        const filtered = this.filterLibraryOutfitItems(data);
+        const partChips = [this.filterChip('全部', 'all', activePart === 'all', 'library-outfit-part', { count: data.total, part: 'all' })];
+        for (const part of OUTFIT_PARTS) {
+            partChips.push(this.filterChip(part.short, part.id, activePart === part.id, 'library-outfit-part', { count: data.counts[part.id] || 0, part: part.id }));
+        }
+        partChips.push(this.filterChip('其他服饰', 'other', activePart === 'other', 'library-outfit-part', { count: data.counts.other || 0, part: 'other' }));
+        const slot = this.libraryOutfitSlot || [];
+        const slotHtml = slot.length
+            ? `<div class="cps-mix-tray" id="cps-library-slot">
+                    <span class="cps-mix-tray-title"><i class="fa-solid fa-bag-shopping"></i>穿搭槽 ${slot.length} 件：${slot.map((item) => `<span class="cps-mix-tag">${htmlValue(item.zh || item.en)}<button type="button" data-action="library-outfit-slot-remove" data-id="${htmlValue(item.id)}" title="移除" aria-label="移除 ${htmlValue(item.zh || item.en)}">×</button></span>`).join('')}</span>
+                    <span class="cps-mix-tray-actions">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="library-outfit-slot-write" data-mode="append">穿搭槽写入（追加）</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="library-outfit-slot-write" data-mode="replace">替换写入</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="library-outfit-slot-clear">清空</button>
+                    </span>
+                </div>`
+            : '';
+        return `
+            <div class="cps-library-outfit-note"><i class="fa-solid fa-lock"></i>只读映射：直接读取本地标签库中含「服饰 / 服装 / 汉服 / 鞋 / 配饰 / 内衣 / 穿搭」等分类的标签，不会把标签复制进衣柜数据库。</div>
+            <div class="cps-wardrobe-filters cps-outfit-part-filters">
+                <span class="cps-filter-label">部位</span>
+                <div class="cps-filter-chips">${partChips.join('')}</div>
+            </div>
+            <div class="cps-wardrobe-search-row">
+                <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-library-outfit-search" class="cps-input" type="search" placeholder="搜索标签库服饰中文或英文" value="${htmlValue(this.libraryOutfitQuery)}" autocomplete="off"></div>
+                <span class="cps-meta" id="cps-library-outfit-count">${filtered.length} 个标签 · 来自 ${data.categories.length} 个分类</span>
+            </div>
+            ${slotHtml}
+            <div class="cps-library-outfit-list" id="cps-library-outfit-list">${this.libraryOutfitListHtml()}</div>`;
+    }
+
+    libraryOutfitListHtml() {
+        const data = collectLibraryOutfitBuckets(this.tags, this.categories);
+        if (!data.total) {
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-book"></i>当前标签库里没有服饰相关分类（服饰 / 服装 / 汉服 / 鞋 / 配饰 / 内衣 / 穿搭 等）。</div>';
+        }
+        const all = this.filterLibraryOutfitItems(data);
+        if (!all.length) {
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有匹配的服饰标签。</div>';
+        }
+        const visible = all.slice(0, this.libraryOutfitLimit);
+        return `
+            <div class="cps-library-outfit-grid">
+                ${visible.map((item) => `
+                    <article class="cps-lib-outfit-item" data-tag-id="${htmlValue(item.id)}">
+                        <div class="cps-lib-outfit-main">
+                            <b>${htmlValue(item.zh || item.en)}</b>
+                            <span class="cps-meta">${htmlValue(item.en)}</span>
+                            <span class="cps-badge cps-badge-part">${htmlValue(outfitPartLabel(item.part === 'other' ? 'other' : item.part))}</span>
+                            ${item.categoryName ? `<span class="cps-meta">${htmlValue(item.categoryName)}</span>` : ''}
+                        </div>
+                        <div class="cps-lib-outfit-actions">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="library-outfit-add" data-id="${htmlValue(item.id)}">加入穿搭槽</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="library-outfit-write" data-id="${htmlValue(item.id)}" data-mode="append">写入</button>
+                        </div>
+                    </article>`).join('')}
+            </div>
+            ${all.length > visible.length ? `<div class="cps-grid-more"><button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="library-outfit-more">显示更多（已显示 ${visible.length} / ${all.length}）</button></div>` : ''}`;
+    }
+
+    renderLibraryOutfitList() {
+        if (!this.root) return;
+        const listEl = this.root.querySelector('#cps-library-outfit-list');
+        if (!listEl) return;
+        listEl.innerHTML = this.libraryOutfitListHtml();
+        const countEl = this.root.querySelector('#cps-library-outfit-count');
+        if (countEl) {
+            const data = collectLibraryOutfitBuckets(this.tags, this.categories);
+            countEl.textContent = `${this.filterLibraryOutfitItems(data).length} 个标签 · 来自 ${data.categories.length} 个分类`;
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Extraction wizard                                                   */
+    /* ------------------------------------------------------------------ */
+
+    openExtractWizard() {
+        const namesInfo = collectWorldInfoNames(getSTContext());
+        const state = {
+            source: 'worldbook',
+            wiNames: namesInfo.names,
+            wiSelectedWorld: namesInfo.names[0]?.name || '',
+            wiEntries: [],
+            wiSelectedUids: new Set(),
+            wiQuery: '',
+            wiLoading: false,
+            wiMessage: namesInfo.names.length ? '' : '当前没有检测到已绑定或全局启用的酒馆世界书。可以切换到「龙血玄黄·数据库」或导入数据库 JSON 文件。',
+            tables: [],
+            shujukuInfo: '',
+            shujukuLoading: false,
+            shujukuError: '',
+            shujukuQuery: '',
+            expandedTableIds: new Set(),
+            selectedTableIds: new Set(),
+            selectedRows: null,
+            fileName: '',
+            genderFilter: 'all',
+            style: 'moss',
+            splitSetParts: false,
+            excludeLongText: true,
+            advancedOpen: false,
+            systemPromptOverride: '',
+            preview: null,
+            running: false,
+            error: '',
+        };
+        const modal = this.openAppDialog({
+            title: '提取人物与服装',
+            subtitle: '只读读取酒馆世界书或龙血玄黄数据库，严格 JSON 提取后预览勾选再入库。',
+            wide: true,
+            extraClass: 'cps-extract-dialog',
+            onClose: () => {
+                if (this.extractState === state) this.extractState = null;
+            },
+            body: `
+                <div class="cps-extract">
+                    <div class="cps-extract-source-tabs" role="tablist" aria-label="数据源">
+                        <button type="button" class="cps-source-tab is-active" data-xaction="source" data-source="worldbook"><i class="fa-solid fa-book-atlas"></i>酒馆世界书</button>
+                        <button type="button" class="cps-source-tab" data-xaction="source" data-source="shujuku"><i class="fa-solid fa-database"></i>龙血玄黄·数据库 (shujuku)</button>
+                        <button type="button" class="cps-source-tab" data-xaction="source" data-source="file"><i class="fa-solid fa-file-import"></i>导入数据库 JSON 文件</button>
+                    </div>
+                    <section class="cps-extract-section" id="cps-x-source"></section>
+                    <section class="cps-extract-section" id="cps-x-config"></section>
+                    <section class="cps-extract-section" id="cps-x-preview"></section>
+                </div>`,
+        });
+        state.modal = modal;
+        this.extractState = state;
+        const body = modal.body;
+        body.addEventListener('click', (event) => {
+            const btn = event.target.closest?.('[data-xaction]');
+            if (!btn || btn.tagName === 'INPUT' || btn.tagName === 'SELECT' || btn.tagName === 'TEXTAREA') return;
+            this.handleExtractClick(btn.dataset.xaction, btn, state).catch((error) => this.reportError(error, '提取向导操作失败'));
+        });
+        body.addEventListener('change', (event) => {
+            const target = event.target;
+            if (target.matches?.('[data-xcheck]')) {
+                this.handleExtractCheck(target.dataset.xcheck, target, state);
+            } else if (target.matches?.('[data-xselect]')) {
+                this.handleExtractSelect(target.dataset.xselect, target, state).catch((error) => this.reportError(error, '读取失败'));
+            } else if (target.matches?.('[data-xfield]') && target.tagName === 'SELECT') {
+                this.handleExtractFieldInput(target.dataset.xfield, target);
+            }
+        });
+        body.addEventListener('input', (event) => {
+            const target = event.target;
+            if (target.id === 'cps-x-wi-search') {
+                state.wiQuery = target.value;
+                this.renderExtractWorldList(state);
+            } else if (target.id === 'cps-x-shujuku-search') {
+                state.shujukuQuery = target.value;
+                this.renderExtractTableList(state);
+            } else if (target.id === 'cps-x-prompt') {
+                state.systemPromptOverride = target.value;
+            } else if (target.dataset?.xfield) {
+                this.handleExtractFieldInput(target.dataset.xfield, target);
+            }
+        });
+        const footer = document.createElement('div');
+        footer.className = 'cps-form-actions cps-extract-actions';
+        footer.innerHTML = `
+            <span class="cps-meta" id="cps-x-footer-hint"></span>
+            <button type="button" class="cps-btn cps-btn-ghost" data-xfooter="close">关闭</button>
+            <button type="button" class="cps-btn cps-btn-primary" data-xfooter="run"><i class="fa-solid fa-wand-magic-sparkles"></i>生成预览</button>
+            <button type="button" class="cps-btn cps-btn-primary" data-xfooter="apply" disabled><i class="fa-solid fa-floppy-disk"></i>确认入库</button>`;
+        footer.addEventListener('click', (event) => {
+            const btn = event.target.closest?.('[data-xfooter]');
+            if (!btn) return;
+            const kind = btn.dataset.xfooter;
+            if (kind === 'close') modal.close();
+            else if (kind === 'run') this.runExtractPreview(state).catch((error) => this.reportError(error, '提取失败'));
+            else if (kind === 'apply') this.applyExtractionResult(state).catch((error) => this.reportError(error, '入库失败'));
+        });
+        modal.footer.appendChild(footer);
+        modal.footer.hidden = false;
+        this.renderExtractModal(state);
+        if (state.wiSelectedWorld) {
+            this.extractLoadWorld(state.wiSelectedWorld).catch(() => {});
+        }
+    }
+
+    renderExtractModal(state) {
+        const modal = state.modal;
+        if (!modal || !modal.overlay.isConnected) return;
+        modal.body.querySelectorAll('.cps-extract-source-tabs .cps-source-tab').forEach((btn) => {
+            const active = btn.dataset.source === state.source;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        const sourceEl = modal.body.querySelector('#cps-x-source');
+        if (sourceEl) sourceEl.innerHTML = this.extractSourceHtml(state);
+        const configEl = modal.body.querySelector('#cps-x-config');
+        if (configEl) configEl.innerHTML = this.extractConfigHtml(state);
+        const previewEl = modal.body.querySelector('#cps-x-preview');
+        if (previewEl) previewEl.innerHTML = this.extractPreviewHtml(state);
+        this.updateExtractFooter(state);
+    }
+
+    renderExtractPreview(state) {
+        const modal = state.modal;
+        if (!modal || !modal.overlay.isConnected) return;
+        const previewEl = modal.body.querySelector('#cps-x-preview');
+        if (previewEl) previewEl.innerHTML = this.extractPreviewHtml(state);
+        this.updateExtractFooter(state);
+    }
+
+    updateExtractFooter(state) {
+        const modal = state.modal;
+        if (!modal) return;
+        const hint = modal.footer.querySelector('#cps-x-footer-hint');
+        if (hint) {
+            if (state.running) hint.textContent = '正在调用 LLM 提取…';
+            else if (state.preview) hint.textContent = `预览已生成：${state.preview.characters.length} 个角色 / ${state.preview.outfits.length} 件独立服装`;
+            else {
+                const info = this.computeExtractRows(state);
+                hint.textContent = info.rows.length ? `将发送 ${info.rows.length} 条资料 · 约 ${info.totalChars} 字符` : '请选择要提取的资料';
+            }
+        }
+        const applyBtn = modal.footer.querySelector('[data-xfooter="apply"]');
+        if (applyBtn) applyBtn.disabled = !state.preview || state.running;
+        const runBtn = modal.footer.querySelector('[data-xfooter="run"]');
+        if (runBtn) {
+            runBtn.disabled = state.running;
+            runBtn.innerHTML = state.running ? '<i class="fa-solid fa-circle-notch cps-spin"></i>提取中…' : '<i class="fa-solid fa-wand-magic-sparkles"></i>生成预览';
+        }
+    }
+
+    filteredWorldEntries(state) {
+        const needle = String(state.wiQuery || '').trim().toLowerCase();
+        if (!needle) return state.wiEntries;
+        return state.wiEntries.filter((entry) => `${entry.title || ''} ${(entry.keys || []).join(' ')} ${entry.content || ''}`.toLowerCase().includes(needle));
+    }
+
+    extractWorldListHtml(state) {
+        if (state.wiLoading) return '<div class="cps-inline-empty"><i class="fa-solid fa-circle-notch cps-spin"></i>正在读取世界书条目…</div>';
+        if (!state.wiEntries.length) return `<div class="cps-inline-empty"><i class="fa-solid fa-book"></i>${htmlValue(state.wiMessage || '这本世界书没有可读取的条目。')}</div>`;
+        const list = this.filteredWorldEntries(state);
+        if (!list.length) return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有匹配的条目。</div>';
+        return list.map((entry) => {
+            const uid = String(entry.uid);
+            const checked = state.wiSelectedUids.has(uid);
+            return `<label class="cps-extract-check-row ${checked ? 'is-selected' : ''}">
+                <input type="checkbox" data-xcheck="wi-entry" data-uid="${htmlValue(uid)}" ${checked ? 'checked' : ''}>
+                <span class="cps-extract-check-main">
+                    <b>${htmlValue(entry.title)}</b>
+                    ${entry.keys?.length ? `<span class="cps-meta">关键词：${htmlValue(entry.keys.join(', '))}</span>` : ''}
+                    <span class="cps-extract-preview">${htmlValue(truncateText(String(entry.content || '').replace(/\s+/g, ' '), 96))}</span>
+                </span>
+                ${entry.enabled === false ? '<span class="cps-badge">已禁用</span>' : ''}
+            </label>`;
+        }).join('');
+    }
+
+    renderExtractWorldList(state) {
+        const modal = state.modal;
+        if (!modal) return;
+        const listEl = modal.body.querySelector('#cps-x-wi-list');
+        if (listEl) listEl.innerHTML = this.extractWorldListHtml(state);
+        const countEl = modal.body.querySelector('#cps-x-wi-count');
+        if (countEl) countEl.textContent = state.wiLoading ? '读取中…' : `已选 ${state.wiSelectedUids.size} / ${state.wiEntries.length} 条`;
+    }
+
+    extractSourceHtml(state) {
+        if (state.source === 'worldbook') {
+            if (!state.wiNames.length) {
+                return `<div class="cps-extract-note cps-inline-warning"><i class="fa-solid fa-triangle-exclamation"></i><span>${htmlValue(state.wiMessage || '当前没有可用的世界书。')}</span></div>`;
+            }
+            const options = state.wiNames.map((item) => `<option value="${htmlValue(item.name)}" ${selectedValue(state.wiSelectedWorld, item.name)}>${htmlValue(item.name)}${item.sources?.length ? `（${item.sources.map(worldSourceLabel).join(' / ')}）` : ''}</option>`).join('');
+            return `
+                <div class="cps-extract-row">
+                    <label class="cps-field cps-field-inline"><span>世界书</span><select id="cps-x-wi-world" class="cps-input cps-select" data-xselect="wi-world">${options}</select></label>
+                    <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-x-wi-search" class="cps-input" type="search" placeholder="搜索条目标题 / 关键词 / 正文" value="${htmlValue(state.wiQuery)}" autocomplete="off"></div>
+                    <span class="cps-meta" id="cps-x-wi-count">${state.wiLoading ? '读取中…' : `已选 ${state.wiSelectedUids.size} / ${state.wiEntries.length} 条`}</span>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="wi-select-all">全选</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="wi-select-none">清空</button>
+                </div>
+                ${state.wiMessage ? `<div class="cps-inline-warning">${htmlValue(state.wiMessage)}</div>` : ''}
+                <div class="cps-extract-list" id="cps-x-wi-list">${this.extractWorldListHtml(state)}</div>`;
+        }
+        if (state.source === 'shujuku' || state.source === 'file') {
+            const header = state.source === 'shujuku'
+                ? `<div class="cps-extract-row">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-xaction="shujuku-load"><i class="fa-solid fa-database"></i>${state.tables.length ? '重新读取数据库表格' : '读取数据库表格'}</button>
+                        <span class="cps-meta">优先调用 window.AutoCardUpdaterAPI（兼容 AutoCardUpdaterV2API）只读导出；不可用时扫描聊天记录 TavernDB_ACU_* 快照。</span>
+                    </div>
+                    ${state.shujukuError ? `<div class="cps-inline-warning">${htmlValue(state.shujukuError)}</div>` : ''}`
+                : `<div class="cps-extract-row">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-xaction="file-pick"><i class="fa-solid fa-file-import"></i>选择数据库 JSON 文件</button>
+                        <span class="cps-meta">${htmlValue(state.fileName ? `已读取：${state.fileName} · ${state.tables.length} 张表` : '支持 shujuku 导出的 sheet_* / tables / content / rows 结构，解析器与在线读取完全一致。')}</span>
+                    </div>
+                    ${state.error ? `<div class="cps-inline-warning">${htmlValue(state.error)}</div>` : ''}`;
+            if (state.shujukuLoading) {
+                return `${header}<div class="cps-inline-empty"><i class="fa-solid fa-circle-notch cps-spin"></i>正在读取数据库表格…</div>`;
+            }
+            if (!state.tables.length) {
+                return `${header}<div class="cps-inline-empty"><i class="fa-solid fa-table"></i>${state.source === 'file' ? '选择数据库 JSON 文件后，这里会列出识别到的表格。' : '还没有读取到表格。点「读取数据库表格」开始。'}</div>`;
+            }
+            return `${header}
+                <div class="cps-extract-row">
+                    ${state.shujukuInfo ? `<span class="cps-extract-source-info"><i class="fa-solid fa-circle-info"></i>${htmlValue(state.shujukuInfo)}</span>` : ''}
+                    <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-x-shujuku-search" class="cps-input" type="search" placeholder="搜索表名 / 列名" value="${htmlValue(state.shujukuQuery)}" autocomplete="off"></div>
+                    <span class="cps-meta" id="cps-x-table-count">已选 ${state.selectedTableIds.size} 张表</span>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="shujuku-reselect">智能预选</button>
+                </div>
+                <div class="cps-extract-table-list" id="cps-x-shujuku-tables">${this.extractTableListHtml(state)}</div>`;
+        }
+        return '';
+    }
+
+    filteredTables(state) {
+        const needle = String(state.shujukuQuery || '').trim().toLowerCase();
+        if (!needle) return state.tables;
+        return state.tables.filter((table) => `${table.name || ''} ${(table.headers || []).join(' ')}`.toLowerCase().includes(needle));
+    }
+
+    extractTableListHtml(state) {
+        const list = this.filteredTables(state);
+        if (!list.length) return `<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>${state.tables.length ? '没有匹配的表格。' : '没有可用的表格数据。'}</div>`;
+        return list.map((table) => {
+            const checked = state.selectedTableIds.has(table.id);
+            const expanded = state.expandedTableIds.has(table.id);
+            const rowCount = tableRowCount(table);
+            let rowsHtml = '';
+            if (expanded) {
+                const rows = [];
+                for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+                    const info = rowPreviewInfo(table, rowIndex);
+                    const key = `${table.id}::${rowIndex}`;
+                    const rowChecked = state.selectedRows === null ? checked : state.selectedRows.has(key);
+                    const genderText = info.genderRaw ? `${genderLabel(info.gender || 'other')}${info.genderRaw !== info.gender && info.gender ? `（${info.genderRaw}）` : ''}` : '';
+                    rows.push(`<label class="cps-extract-row-item ${rowChecked ? 'is-selected' : ''}">
+                        <input type="checkbox" data-xcheck="row" data-table="${htmlValue(table.id)}" data-row="${rowIndex}" ${rowChecked ? 'checked' : ''}>
+                        <span class="cps-extract-row-main">
+                            <b>${htmlValue(info.name)}</b>
+                            ${genderText ? `<span class="cps-badge cps-badge-gender">${htmlValue(genderText)}</span>` : ''}
+                            <span class="cps-meta">${htmlValue(info.preview || '（无外貌 / 服装预览）')}</span>
+                        </span>
+                    </label>`);
+                }
+                const keptColumns = filterColumnsForExtraction(table, { excludeLongText: state.excludeLongText });
+                const droppedColumns = (table.headers || []).filter((header) => !keptColumns.includes(header));
+                rowsHtml = `<div class="cps-extract-rows">${rows.join('') || '<span class="cps-meta">这张表没有数据行。</span>'}
+                    ${droppedColumns.length && state.excludeLongText ? `<div class="cps-meta cps-extract-dropped">已排除超长纯剧情列：${htmlValue(droppedColumns.join('、'))}</div>` : ''}
+                </div>`;
+            }
+            return `<div class="cps-extract-table ${checked ? 'is-selected' : ''} ${expanded ? 'is-expanded' : ''}">
+                <div class="cps-extract-table-head">
+                    <input type="checkbox" data-xcheck="table" data-table="${htmlValue(table.id)}" ${checked ? 'checked' : ''} aria-label="选择表 ${htmlValue(table.name)}">
+                    <span class="cps-extract-table-main"><b>${htmlValue(table.name)}</b><span class="cps-meta">${htmlValue(tableMetaLabel(table))}</span></span>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="table-expand" data-table="${htmlValue(table.id)}">${expanded ? '收起人物行' : '展开人物行'}</button>
+                </div>
+                ${rowsHtml}
+            </div>`;
+        }).join('');
+    }
+
+    renderExtractTableList(state) {
+        const modal = state.modal;
+        if (!modal) return;
+        const listEl = modal.body.querySelector('#cps-x-shujuku-tables');
+        if (listEl) listEl.innerHTML = this.extractTableListHtml(state);
+        const countEl = modal.body.querySelector('#cps-x-table-count');
+        if (countEl) countEl.textContent = `已选 ${state.selectedTableIds.size} 张表`;
+    }
+
+    extractConfigHtml(state) {
+        const builtPrompt = buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts });
+        const promptValue = state.systemPromptOverride || builtPrompt;
+        const info = this.computeExtractRows(state);
+        const genderButtons = [['all', '全部'], ['female', '仅女性'], ['male', '仅男性']]
+            .map(([id, label]) => `<button type="button" class="cps-filter-chip ${state.genderFilter === id ? 'is-active' : ''}" data-xaction="gender-filter" data-value="${id}" aria-pressed="${state.genderFilter === id ? 'true' : 'false'}">${label}</button>`)
+            .join('');
+        const styleCards = EXTRACT_STYLES.map((style) => `<label class="cps-style-option ${state.style === style.id ? 'is-active' : ''}">
+            <input type="radio" name="cps-x-style" data-xcheck="style" value="${style.id}" ${state.style === style.id ? 'checked' : ''}>
+            <b>${htmlValue(style.short)}</b><span>${htmlValue(style.description)}</span>
+        </label>`).join('');
+        return `
+            <div class="cps-extract-config">
+                <div class="cps-extract-config-row">
+                    <span class="cps-extract-config-label">性别过滤</span>
+                    <div class="cps-filter-chips">${genderButtons}</div>
+                    <span class="cps-meta">${info.rows.length ? `将发送 ${info.rows.length} 条资料 · 约 ${info.totalChars} 字符` : '当前没有可发送的资料'}${info.skipped?.gender ? ` · 已按性别跳过 ${info.skipped.gender} 行` : ''}</span>
+                </div>
+                <div class="cps-extract-config-row cps-extract-style-row">
+                    <span class="cps-extract-config-label">目标风格</span>
+                    <div class="cps-style-options cps-style-options-4">${styleCards}</div>
+                </div>
+                <div class="cps-extract-config-row cps-extract-switches">
+                    <label class="cps-check"><input type="checkbox" data-xcheck="split-parts" ${state.splitSetParts ? 'checked' : ''}><span>同时将套装拆分为散件（上装 / 下装 / 鞋袜 / 配饰）</span></label>
+                    <label class="cps-check"><input type="checkbox" data-xcheck="exclude-long" ${state.excludeLongText ? 'checked' : ''}><span>排除超长纯剧情字段（过往经历 / 日记 / 纪要 等）</span></label>
+                </div>
+                <div class="cps-extract-advanced">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="toggle-advanced">${state.advancedOpen ? '收起提示词' : '高级 / 查看提示词'}</button>
+                    ${state.advancedOpen ? `<div class="cps-extract-prompt-wrap">
+                        <div class="cps-extract-prompt-head"><span class="cps-meta">临时微调提取系统提示词（仅本次生效，不写入设置）</span><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="reset-prompt">恢复内置提示词</button></div>
+                        <textarea id="cps-x-prompt" class="cps-input cps-code-editor" rows="8" spellcheck="false">${htmlValue(promptValue)}</textarea>
+                    </div>` : ''}
+                </div>
+            </div>`;
+    }
+
+    computeExtractRows(state) {
+        if (state.source === 'worldbook') {
+            const entries = state.wiEntries.filter((entry) => state.wiSelectedUids.has(String(entry.uid)));
+            const rows = buildWorldInfoExtractionRows(entries, { worldName: state.wiSelectedWorld });
+            const totalChars = rows.reduce((sum, row) => sum + Object.values(row.fields || {}).join('').length, 0);
+            return { rows, totalChars, skipped: { gender: 0, empty: 0 }, columns: [] };
+        }
+        return buildExtractionRows({
+            tables: state.tables,
+            selectedTableIds: state.selectedTableIds,
+            selectedRows: state.selectedRows,
+            genderFilter: state.genderFilter,
+            excludeLongText: state.excludeLongText,
+        });
+    }
+
+    extractOutfitPreviewHtml(outfit, fieldPrefix, partPrefix, ctx = {}) {
+        const checkAttr = ctx.checkKind === 'char-outfit'
+            ? `data-xcheck="char-outfit" data-ci="${ctx.ci}" data-oi="${ctx.oi}"`
+            : `data-xcheck="standalone-outfit" data-oi="${ctx.oi}"`;
+        const parts = Array.isArray(outfit.parts) ? outfit.parts : [];
+        const partsHtml = parts.length
+            ? `<div class="cps-extract-parts">
+                    <span class="cps-meta">拆分出的散件（勾选的会各存为一件独立服装）：</span>
+                    ${parts.map((part, pi) => `<div class="cps-extract-part-row">
+                        <input type="checkbox" data-xcheck="char-part" data-ci="${ctx.ci ?? ''}" data-oi="${ctx.oi ?? ''}" data-pi="${pi}" ${part.checked !== false ? 'checked' : ''} aria-label="入库散件 ${htmlValue(part.name)}">
+                        <input class="cps-input cps-input-sm" data-xfield="${partPrefix}:${pi}:name" value="${htmlValue(part.name)}" aria-label="散件名称">
+                        <select class="cps-input cps-select cps-select-sm" data-xfield="${partPrefix}:${pi}:category" aria-label="散件部位">${OUTFIT_PARTS.filter((item) => item.id !== 'set').map((item) => `<option value="${item.id}" ${selectedValue(part.category, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
+                        <input class="cps-input cps-input-sm cps-extract-prompt-input" data-xfield="${partPrefix}:${pi}:prompt" value="${htmlValue(part.prompt)}" aria-label="散件描述">
+                    </div>`).join('')}
+                </div>`
+            : '';
+        return `<div class="cps-extract-outfit-card ${outfit.checked === false ? 'is-unchecked' : ''}">
+            <div class="cps-extract-outfit-head">
+                <label class="cps-check"><input type="checkbox" ${checkAttr} ${outfit.checked === false ? '' : 'checked'}><span>入库</span></label>
+                <input class="cps-input cps-input-sm" data-xfield="${fieldPrefix}:name" value="${htmlValue(outfit.name)}" aria-label="服装名">
+                <select class="cps-input cps-select cps-select-sm" data-xfield="${fieldPrefix}:category" aria-label="部位">${OUTFIT_PARTS.map((item) => `<option value="${item.id}" ${selectedValue(outfit.category, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
+                ${outfit.sourceCharacterName ? `<span class="cps-outfit-source">来源：${htmlValue(outfit.sourceCharacterName)}</span>` : ''}
+            </div>
+            <textarea class="cps-input" rows="2" data-xfield="${fieldPrefix}:prompt" aria-label="服装描述">${htmlValue(outfit.prompt)}</textarea>
+            ${partsHtml}
+        </div>`;
+    }
+
+    extractPreviewHtml(state) {
+        if (state.running) return '<div class="cps-inline-empty"><i class="fa-solid fa-circle-notch cps-spin"></i>正在调用 LLM 提取，请稍候…</div>';
+        if (state.error) {
+            return `<div class="cps-extract-preview-error cps-inline-warning"><i class="fa-solid fa-triangle-exclamation"></i><span>${htmlValue(state.error)}</span></div>`;
+        }
+        if (!state.preview) {
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-eye"></i>选择资料并设置提取选项后，点右下角「生成预览」。提取结果会先显示在这里，可勾选与微调后再入库。</div>';
+        }
+        const { characters, outfits } = state.preview;
+        if (!characters.length && !outfits.length) {
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-inbox"></i>模型没有从所选资料里提取到人物外貌或服装。可以尝试勾选更多条目，或调整提示词后重试。</div>';
+        }
+        const existingNames = new Set(this.characters.map((character) => character.name.trim().toLowerCase()));
+        const charHtml = characters.map((character, ci) => {
+            const exists = existingNames.has(String(character.name || '').trim().toLowerCase());
+            const outfitsHtml = (character.outfits || []).length
+                ? character.outfits.map((outfit, oi) => this.extractOutfitPreviewHtml(outfit, `co:${ci}:${oi}`, `cp:${ci}:${oi}`, { checkKind: 'char-outfit', ci, oi })).join('')
+                : '<span class="cps-meta">没有提取到服装。</span>';
+            return `<article class="cps-extract-preview-card ${character.checked === false ? 'is-unchecked' : ''}" data-preview-char="${ci}">
+                <div class="cps-extract-preview-head">
+                    <label class="cps-check"><input type="checkbox" data-xcheck="char" data-index="${ci}" ${character.checked === false ? '' : 'checked'}><span>入库此角色</span></label>
+                    <input class="cps-input cps-input-sm" data-xfield="char:${ci}:name" value="${htmlValue(character.name)}" aria-label="角色名">
+                    <select class="cps-input cps-select cps-select-sm" data-xfield="char:${ci}:gender" aria-label="性别">${CHARACTER_GENDERS.map((item) => `<option value="${item.id}" ${selectedValue(character.gender, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
+                    ${exists ? '<span class="cps-badge cps-badge-warn">同名角色已存在</span>' : ''}
+                </div>
+                ${exists ? `<div class="cps-extract-merge-row">
+                    <span class="cps-meta">同名处理：</span>
+                    <label class="cps-check"><input type="radio" name="cps-merge-${ci}" data-xcheck="merge" data-index="${ci}" value="append" ${character.mergeMode === 'overwrite' ? '' : 'checked'}><span>保留原外貌、仅追加新套装到推荐服装</span></label>
+                    <label class="cps-check"><input type="radio" name="cps-merge-${ci}" data-xcheck="merge" data-index="${ci}" value="overwrite" ${character.mergeMode === 'overwrite' ? 'checked' : ''}><span>覆盖更新外貌</span></label>
+                </div>` : ''}
+                <div class="cps-extract-preview-grid">
+                    <label class="cps-field"><span>一句话介绍</span><input class="cps-input" data-xfield="char:${ci}:summary" value="${htmlValue(character.summary)}"></label>
+                    <label class="cps-field cps-field-wide"><span>外貌与身材（严禁混入服装）</span><textarea class="cps-input" rows="2" data-xfield="char:${ci}:appearance">${htmlValue(character.appearance)}</textarea></label>
+                </div>
+                <div class="cps-extract-suboutfits">
+                    <b>自带服装（${(character.outfits || []).length}）</b>
+                    ${outfitsHtml}
+                </div>
+            </article>`;
+        }).join('');
+        const standaloneHtml = outfits.length
+            ? `<div class="cps-extract-standalone"><b>独立服装（${outfits.length}）</b>${outfits.map((outfit, oi) => this.extractOutfitPreviewHtml(outfit, `so:${oi}`, '', { checkKind: 'standalone-outfit', oi })).join('')}</div>`
+            : '';
+        return `<div class="cps-extract-preview">${charHtml}${standaloneHtml}</div>`;
+    }
+
+    handleExtractFieldInput(path, target) {
+        const state = this.extractState;
+        const preview = state?.preview;
+        if (!preview) return;
+        const value = target.value;
+        const parts = String(path || '').split(':');
+        const kind = parts[0];
+        if (kind === 'char') {
+            const character = preview.characters[Number(parts[1])];
+            if (character) character[parts[2]] = value;
+        } else if (kind === 'co') {
+            const outfit = preview.characters[Number(parts[1])]?.outfits?.[Number(parts[2])];
+            if (outfit) outfit[parts[3]] = value;
+        } else if (kind === 'cp') {
+            const part = preview.characters[Number(parts[1])]?.outfits?.[Number(parts[2])]?.parts?.[Number(parts[3])];
+            if (part) part[parts[4]] = value;
+        } else if (kind === 'so') {
+            const outfit = preview.outfits[Number(parts[1])];
+            if (outfit) outfit[parts[2]] = value;
+        }
+    }
+
+    handleExtractCheck(kind, target, state) {
+        if (kind === 'wi-entry') {
+            const uid = String(target.dataset.uid);
+            if (target.checked) state.wiSelectedUids.add(uid);
+            else state.wiSelectedUids.delete(uid);
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (kind === 'table') {
+            const id = target.dataset.table;
+            if (target.checked) state.selectedTableIds.add(id);
+            else state.selectedTableIds.delete(id);
+            const table = state.tables.find((item) => item.id === id);
+            if (state.selectedRows !== null && table) {
+                for (let index = 0; index < tableRowCount(table); index += 1) {
+                    const key = `${id}::${index}`;
+                    if (target.checked) state.selectedRows.add(key);
+                    else state.selectedRows.delete(key);
+                }
+            }
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (kind === 'row') {
+            const tableId = target.dataset.table;
+            const rowIndex = Number(target.dataset.row);
+            if (state.selectedRows === null) {
+                state.selectedRows = new Set();
+                for (const table of state.tables) {
+                    if (!state.selectedTableIds.has(table.id)) continue;
+                    for (let index = 0; index < tableRowCount(table); index += 1) {
+                        state.selectedRows.add(`${table.id}::${index}`);
+                    }
+                }
+            }
+            if (target.checked) {
+                state.selectedTableIds.add(tableId);
+                state.selectedRows.add(`${tableId}::${rowIndex}`);
+            } else {
+                state.selectedRows.delete(`${tableId}::${rowIndex}`);
+            }
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (kind === 'style') {
+            state.style = getExtractStyle(target.value).id;
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (kind === 'split-parts') {
+            state.splitSetParts = Boolean(target.checked);
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (kind === 'exclude-long') {
+            state.excludeLongText = Boolean(target.checked);
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        const preview = state.preview;
+        if (!preview) return;
+        if (kind === 'char') {
+            const character = preview.characters[Number(target.dataset.index)];
+            if (character) character.checked = Boolean(target.checked);
+            this.renderExtractPreview(state);
+        } else if (kind === 'merge') {
+            const character = preview.characters[Number(target.dataset.index)];
+            if (character) character.mergeMode = target.value === 'overwrite' ? 'overwrite' : 'append';
+        } else if (kind === 'char-outfit') {
+            const outfit = preview.characters[Number(target.dataset.ci)]?.outfits?.[Number(target.dataset.oi)];
+            if (outfit) outfit.checked = Boolean(target.checked);
+            this.renderExtractPreview(state);
+        } else if (kind === 'char-part') {
+            const part = preview.characters[Number(target.dataset.ci)]?.outfits?.[Number(target.dataset.oi)]?.parts?.[Number(target.dataset.pi)];
+            if (part) part.checked = Boolean(target.checked);
+            this.renderExtractPreview(state);
+        } else if (kind === 'standalone-outfit') {
+            const outfit = preview.outfits[Number(target.dataset.oi)];
+            if (outfit) outfit.checked = Boolean(target.checked);
+            this.renderExtractPreview(state);
+        }
+    }
+
+    async handleExtractSelect(kind, target, state) {
+        if (kind === 'wi-world') {
+            const name = target.value;
+            if (!name || name === state.wiSelectedWorld) return;
+            await this.extractLoadWorld(name);
+        }
+    }
+
+    async extractLoadWorld(name) {
+        const state = this.extractState;
+        if (!state) return;
+        state.wiSelectedWorld = name;
+        state.wiLoading = true;
+        state.wiEntries = [];
+        state.wiSelectedUids = new Set();
+        state.wiMessage = '';
+        state.preview = null;
+        this.renderExtractModal(state);
+        try {
+            const result = await loadWorldInfoEntries(name, { ctx: getSTContext() });
+            if (this.extractState !== state || state.wiSelectedWorld !== name) return;
+            state.wiEntries = result.entries || [];
+            state.wiSelectedUids = new Set(state.wiEntries.filter((entry) => entry.enabled !== false).map((entry) => String(entry.uid)));
+            state.wiMessage = state.wiEntries.length ? '' : '这本世界书没有可读取的条目。';
+        } catch (error) {
+            if (this.extractState !== state) return;
+            state.wiEntries = [];
+            state.wiMessage = `读取世界书失败：${error?.message || error}`;
+        } finally {
+            if (this.extractState === state) {
+                state.wiLoading = false;
+                this.renderExtractModal(state);
+            }
+        }
+    }
+
+    async extractLoadShujuku(state) {
+        state.shujukuLoading = true;
+        state.shujukuError = '';
+        state.preview = null;
+        this.renderExtractModal(state);
+        try {
+            const result = await loadShujukuTables({ ctx: getSTContext(), win: window });
+            if (this.extractState !== state) return;
+            state.tables = result.tables || [];
+            state.shujukuInfo = result.message || '';
+            if (state.tables.length) {
+                const smart = selectTablesSmart(state.tables);
+                state.selectedTableIds = new Set(smart.selected);
+                state.selectedRows = null;
+                state.expandedTableIds = new Set(smart.selected.length ? [smart.selected[0]] : []);
+            } else {
+                state.selectedTableIds = new Set();
+                state.selectedRows = null;
+                state.expandedTableIds = new Set();
+            }
+        } catch (error) {
+            if (this.extractState === state) {
+                state.tables = [];
+                state.shujukuError = error?.message || String(error);
+            }
+        } finally {
+            if (this.extractState === state) {
+                state.shujukuLoading = false;
+                this.renderExtractModal(state);
+            }
+        }
+    }
+
+    async extractPickFile(state) {
+        const file = await pickFile({ accept: '.json,application/json' });
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const result = importShujukuJsonText(text);
+            if (this.extractState !== state) return;
+            state.tables = result.tables || [];
+            state.fileName = file.name || '数据库 JSON';
+            state.shujukuInfo = `已从文件 ${file.name || ''} 读取 ${state.tables.length} 张表。`;
+            state.error = '';
+            state.preview = null;
+            const smart = selectTablesSmart(state.tables);
+            state.selectedTableIds = new Set(smart.selected);
+            state.selectedRows = null;
+            state.expandedTableIds = new Set(smart.selected.length ? [smart.selected[0]] : []);
+            this.renderExtractModal(state);
+            toast(`已读取 ${state.tables.length} 张表。`, 'success');
+        } catch (error) {
+            state.error = error?.message || String(error);
+            state.tables = [];
+            this.renderExtractModal(state);
+            this.reportError(error, '导入数据库 JSON 失败');
+        }
+    }
+
+    async handleExtractClick(action, btn, state) {
+        if (action === 'source') {
+            const source = ['worldbook', 'shujuku', 'file'].includes(btn.dataset.source) ? btn.dataset.source : 'worldbook';
+            if (state.source === source) return;
+            state.source = source;
+            state.preview = null;
+            state.error = '';
+            this.renderExtractModal(state);
+            if (source === 'worldbook' && state.wiSelectedWorld && !state.wiEntries.length && !state.wiLoading) {
+                await this.extractLoadWorld(state.wiSelectedWorld);
+            } else if (source === 'shujuku' && !state.tables.length && !state.shujukuLoading) {
+                await this.extractLoadShujuku(state);
+            }
+            return;
+        }
+        if (action === 'wi-select-all') {
+            const list = this.filteredWorldEntries(state);
+            for (const entry of list) state.wiSelectedUids.add(String(entry.uid));
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'wi-select-none') {
+            state.wiSelectedUids.clear();
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'table-expand') {
+            const id = btn.dataset.table || '';
+            if (!id) return;
+            if (state.expandedTableIds.has(id)) state.expandedTableIds.delete(id);
+            else state.expandedTableIds.add(id);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'shujuku-load' || action === 'shujuku-reload') {
+            await this.extractLoadShujuku(state);
+            return;
+        }
+        if (action === 'shujuku-reselect') {
+            const smart = selectTablesSmart(state.tables);
+            state.selectedTableIds = new Set(smart.selected);
+            state.selectedRows = null;
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'file-pick') {
+            await this.extractPickFile(state);
+            return;
+        }
+        if (action === 'gender-filter') {
+            const value = ['all', 'female', 'male'].includes(btn.dataset.value) ? btn.dataset.value : 'all';
+            state.genderFilter = value;
+            state.preview = null;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'toggle-advanced') {
+            state.advancedOpen = !state.advancedOpen;
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'reset-prompt') {
+            state.systemPromptOverride = '';
+            this.renderExtractModal(state);
+            return;
+        }
+    }
+
+    async runExtractPreview(state) {
+        if (state.running) return;
+        const { rows } = this.computeExtractRows(state);
+        if (!rows.length) {
+            toast('请先选择至少一条要提取的资料（世界书条目或数据库表格行）。', 'warning');
+            return;
+        }
+        const systemPrompt = String(state.systemPromptOverride || '').trim() || buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts });
+        const userPrompt = buildExtractUserPrompt({ rows });
+        state.running = true;
+        state.error = '';
+        state.preview = null;
+        this.renderExtractModal(state);
+        this.setBusy(true, '提取人物与服装');
+        try {
+            const raw = await generateWithConfiguredLLM({
+                systemPrompt,
+                userPrompt,
+                responseLength: 1800,
+                config: getTranslationSettings(),
+                quietName: 'Comfy Prompt Studio Extract',
+            });
+            const normalized = parseExtractionResponse(raw);
+            if (this.extractState !== state) return;
+            state.preview = {
+                characters: normalized.characters.map((character) => ({
+                    ...character,
+                    checked: true,
+                    mergeMode: 'append',
+                    outfits: (character.outfits || []).map((outfit) => ({
+                        ...outfit,
+                        checked: true,
+                        parts: (outfit.parts || []).map((part) => ({ ...part, checked: true })),
+                    })),
+                })),
+                outfits: normalized.outfits.map((outfit) => ({ ...outfit, checked: true })),
+            };
+            const total = state.preview.characters.length + state.preview.outfits.length;
+            toast(total ? `提取完成：${state.preview.characters.length} 个角色 / ${state.preview.outfits.length} 件独立服装，请预览确认。` : '模型没有提取到人物或服装，可调整资料或提示词后重试。', total ? 'success' : 'info');
+        } catch (error) {
+            if (this.extractState === state) {
+                state.preview = null;
+                state.error = error?.message || String(error);
+            }
+            this.reportError(error, '提取失败');
+        } finally {
+            state.running = false;
+            this.setBusy(false, '提取人物与服装');
+            if (this.extractState === state) this.renderExtractModal(state);
+        }
+    }
+
+    async applyExtractionResult(state) {
+        const preview = state.preview;
+        if (!preview) {
+            toast('请先生成预览。', 'info');
+            return;
+        }
+        const checkedChars = (preview.characters || []).filter((character) => character.checked !== false);
+        const checkedStandalone = (preview.outfits || []).filter((outfit) => outfit.checked !== false);
+        if (!checkedChars.length && !checkedStandalone.length) {
+            toast('没有勾选任何要入库的角色或服装。', 'info');
+            return;
+        }
+        const sourceType = state.source === 'worldbook' ? 'worldbook' : (state.source === 'shujuku' || state.source === 'file') ? 'shujuku' : 'manual';
+        const sourceName = state.source === 'worldbook'
+            ? (state.wiSelectedWorld || '酒馆世界书')
+            : (state.fileName || '龙血玄黄·数据库');
+        const now = new Date().toISOString();
+        const workingCharacters = this.characters.map((character) => normalizeCharacter(character));
+        const workingOutfits = this.outfits.map((outfit) => normalizeOutfit(outfit));
+        const findCharByName = (name) => workingCharacters.find((character) => character.name.trim().toLowerCase() === String(name || '').trim().toLowerCase());
+        let newCharCount = 0;
+        let updatedCharCount = 0;
+        let newOutfitCount = 0;
+
+        const addOutfit = (rawOutfit, meta) => {
+            const record = normalizeOutfit({
+                ...rawOutfit,
+                id: makeWardrobeId('outfit'),
+                sourceType,
+                sourceName,
+                sourceCharacterId: meta.characterId || '',
+                sourceCharacterName: meta.characterName || rawOutfit.sourceCharacterName || '',
+                createdAt: now,
+                updatedAt: now,
+            });
+            workingOutfits.push(record);
+            newOutfitCount += 1;
+            return record;
+        };
+
+        for (const rawChar of checkedChars) {
+            const name = String(rawChar.name || '').trim() || '未命名角色';
+            const appearance = String(rawChar.appearance || '').trim();
+            if (appearance && appearanceHasClothing(appearance)) {
+                toast(`角色「${name}」的外貌里混入了服装描述，请先在预览里删掉服装词再入库。`, 'error', { title: '人衣分离校验未通过' });
+                return;
+            }
+            const existing = findCharByName(name);
+            const characterId = existing?.id || makeWardrobeId('char');
+            const incoming = normalizeCharacter({
+                name,
+                gender: normalizeGender(rawChar.gender),
+                style: state.style,
+                appearance,
+                summary: String(rawChar.summary || '').trim(),
+                sourceType,
+                sourceName,
+                recommendedOutfitIds: [],
+                createdAt: now,
+                updatedAt: now,
+            });
+            const outfitIds = [];
+            for (const rawOutfit of rawChar.outfits || []) {
+                if (rawOutfit.checked === false) continue;
+                const record = addOutfit(rawOutfit, { characterId, characterName: name });
+                outfitIds.push(record.id);
+                for (const rawPart of rawOutfit.parts || []) {
+                    if (rawPart.checked === false) continue;
+                    const partCategory = OUTFIT_PART_IDS.includes(rawPart.category) && rawPart.category !== 'set'
+                        ? rawPart.category
+                        : classifyOutfitPart(`${rawPart.name || ''} ${rawPart.prompt || ''}`);
+                    const partRecord = addOutfit({ ...rawPart, category: partCategory === 'other' ? 'top' : partCategory }, { characterId, characterName: name });
+                    outfitIds.push(partRecord.id);
+                }
+            }
+            if (existing) {
+                const mode = rawChar.mergeMode === 'overwrite' ? 'overwrite' : 'append';
+                const merged = mergeCharacterWithExisting(
+                    existing,
+                    { ...incoming, sourceType: existing.sourceType || sourceType, sourceName: existing.sourceName || sourceName },
+                    mode,
+                    outfitIds,
+                );
+                const index = workingCharacters.findIndex((character) => character.id === existing.id);
+                if (index >= 0) workingCharacters[index] = merged;
+                updatedCharCount += 1;
+            } else {
+                workingCharacters.push(normalizeCharacter({
+                    ...incoming,
+                    id: characterId,
+                    recommendedOutfitIds: outfitIds,
+                    createdAt: now,
+                    updatedAt: now,
+                }));
+                newCharCount += 1;
+            }
+        }
+
+        for (const rawOutfit of checkedStandalone) {
+            addOutfit(rawOutfit, { characterId: '', characterName: rawOutfit.sourceCharacterName || '' });
+        }
+
+        this.setBusy(true, '角色与衣柜入库');
+        try {
+            await saveCharacters(workingCharacters);
+            await saveOutfits(workingOutfits);
+            await this.reloadWardrobeData();
+            state.modal?.close();
+            this.renderWardrobe();
+            toast(`已入库：新增 ${newCharCount} 个角色、更新 ${updatedCharCount} 个角色、新增 ${newOutfitCount} 件服装。`, 'success');
+        } finally {
+            this.setBusy(false, '角色与衣柜入库');
+        }
+    }
+
     openExportDialog() {
         let includeHistory = this.exportIncludeHistory;
         let includeImages = this.exportIncludeImages;
@@ -5593,10 +8392,21 @@ export class PromptStudioApp {
             this.settings = getSettings();
             const includeHistory = data.meta?.includeHistory !== false;
             await restoreDatabaseBackup({ data: data.database }, { includeHistory });
-            const [categories, tags, presets] = await Promise.all([getCategories(), getTags(), getPromptPresets()]);
+            const [categories, tags, presets, characters, outfits] = await Promise.all([
+                getCategories(),
+                getTags(),
+                getPromptPresets(),
+                getCharacters(),
+                getOutfits(),
+            ]);
             this.categories = categories;
             this.tags = tags;
             this.presets = presets;
+            this.characters = characters;
+            this.outfits = outfits;
+            this.mixOutfitIds.clear();
+            this.libraryOutfitSlot = [];
+            this.rebuildTagIndex();
             this.librarySelection.clear();
             this.workflowDirty = false;
             this.editorText = getDraftText() || this.presets[0]?.text || '';

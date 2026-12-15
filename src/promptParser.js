@@ -356,8 +356,8 @@ function shuffle(list, rng) {
  * Random picker driven by the "随机 Tag 规则" dialog.
  *
  * @param {object[]} libraryTags
- * @param {{categories?: object[], mandatory?: string, exclude?: string}} rules
- * @param {{rng?: () => number, avoidTags?: string[]}} options
+ * @param {{categories?: object[], mandatory?: string, exclude?: string, allowNsfw?: boolean}} rules
+ * @param {{rng?: () => number, avoidTags?: string[], nsfwCategoryIds?: Iterable<string>}} options
  * @returns {{picked: object[], unresolvedMandatory: string[], count: number}}
  */
 export function randomPickTags(libraryTags, rules = {}, options = {}) {
@@ -367,6 +367,8 @@ export function randomPickTags(libraryTags, rules = {}, options = {}) {
     const mandatoryTerms = splitRuleTerms(rules.mandatory);
     const categoryRules = Array.isArray(rules.categories) ? rules.categories : [];
     const avoid = new Set((options.avoidTags || []).map(normalizeTagKey));
+    const nsfwCategoryIds = new Set(options.nsfwCategoryIds || []);
+    const allowNsfw = Boolean(rules.allowNsfw);
     const selected = [];
     const selectedKeys = new Set();
     const unresolvedMandatory = [];
@@ -392,6 +394,7 @@ export function randomPickTags(libraryTags, rules = {}, options = {}) {
 
     for (const rule of categoryRules) {
         if (!rule || !rule.categoryId) continue;
+        if (!allowNsfw && nsfwCategoryIds.has(rule.categoryId)) continue;
         const count = Number.isFinite(Number(rule.count)) ? Math.max(0, Math.min(50, Math.trunc(Number(rule.count)))) : 0;
         const effectiveCount = rule.must ? Math.max(1, count) : count;
         if (effectiveCount <= 0) continue;

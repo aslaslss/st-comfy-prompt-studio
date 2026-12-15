@@ -14,6 +14,7 @@ import {
     DEFAULT_TRANSLATION,
 } from './defaultData.js';
 import { normalizeWorkflowInput, validateWorkflowJson } from './workflowEngine.js';
+import { normalizeRandomRules } from './randomRules.js';
 
 export const MODULE_NAME = 'st-comfy-prompt-studio';
 export const SETTINGS_SCHEMA_VERSION = 1;
@@ -242,7 +243,7 @@ function buildDefaultSettings() {
         workflows: {},
         fixedPresets: { fx_default: fixedPreset },
         sizePresets,
-        randomRules: mergeDefaults(DEFAULT_RANDOM_RULES || { categories: [], mandatory: '', exclude: '' }, null),
+        randomRules: normalizeRandomRules(DEFAULT_RANDOM_RULES || { categories: [], mandatory: '', exclude: '' }),
         translation: mergeDefaults(DEFAULT_TRANSLATION || { provider: 'llm' }, null),
         packs: {
             mirror: 'raw',
@@ -270,9 +271,17 @@ function buildDefaultSettings() {
             libraryCollapsed: false,
             showTagImages: true,
             autoAddSearch: false,
+            autoMatch: true,
             previewCollapsed: false,
             aiChatCount: 6,
             editMode: false,
+            glossaryCollapsed: false,
+            wardrobeTab: 'characters',
+            outfitSourceTab: 'closet',
+            activeCharacterId: '',
+            characterGenderFilter: 'all',
+            characterStyleFilter: 'all',
+            activeOutfitPart: 'all',
         },
         draft: {
             text: '',
@@ -380,6 +389,11 @@ export function initSettings({ force = false } = {}) {
     if (Array.isArray(current?.sizePresets) && current.sizePresets.length) {
         merged.sizePresets = current.sizePresets;
     }
+    // Random rules are normalized separately so legacy flat configs
+    // ({ categories, mandatory, exclude }) migrate into template form.
+    merged.randomRules = normalizeRandomRules(
+        isPlainObject(current?.randomRules) ? current.randomRules : merged.randomRules,
+    );
     const settings = ensureActiveReferences(merged);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ctx.extensionSettings[MODULE_NAME] = settings;
@@ -819,7 +833,7 @@ export function getRandomRules() {
 
 export function saveRandomRules(rules) {
     const settings = getSettings();
-    settings.randomRules = mergeDefaults(DEFAULT_RANDOM_RULES || { categories: [] }, rules || {});
+    settings.randomRules = normalizeRandomRules(rules || {});
     saveSettingsSoon();
     notifySettingsChange('random-rules');
     return settings.randomRules;
@@ -949,6 +963,7 @@ export function getDraftText() {
 
 export function replaceSettings(nextSettings) {
     const settings = mergeDefaults(buildDefaultSettings(), nextSettings);
+    settings.randomRules = normalizeRandomRules(nextSettings?.randomRules || settings.randomRules);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ensureActiveReferences(settings);
     const ctx = getStoreContext();

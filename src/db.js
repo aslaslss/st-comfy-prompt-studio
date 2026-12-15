@@ -7,6 +7,8 @@
  *  - promptPresets   editor prompt presets (keyPath: id)
  *  - history         generation history (keyPath: id, index: createdAt)
  *  - meta            small bookkeeping records (keyPath: key)
+ *  - characters      character presets (keyPath: id)
+ *  - outfits         outfit presets / wardrobe (keyPath: id, index: category)
  *
  * The extension settings (profiles, workflows, fixed prompts, trigger rules,
  * connection cache) live in SillyTavern.extensionSettings, not here.
@@ -14,15 +16,20 @@
 
 export const DB_NAME = 'st-comfy-prompt-studio';
 // v2: adds the `packId` index on `tags` and `categories` so wordbook packs can
-// be counted and uninstalled without scanning every record. The upgrade is
-// additive (existing stores/records are untouched).
-export const DB_VERSION = 2;
+// be counted and uninstalled without scanning every record.
+// v3: adds the `characters` and `outfits` stores for the character & wardrobe
+// module. Both upgrades are purely additive (existing stores/records are
+// untouched), and `onupgradeneeded` creates missing stores/indexes idempotently
+// so a v1 or v2 database upgrades smoothly in one step.
+export const DB_VERSION = 3;
 export const STORE_NAMES = Object.freeze({
     categories: 'categories',
     tags: 'tags',
     promptPresets: 'promptPresets',
     history: 'history',
     meta: 'meta',
+    characters: 'characters',
+    outfits: 'outfits',
 });
 
 const HISTORY_SOFT_LIMIT = 200;
@@ -73,6 +80,15 @@ function openDatabase() {
             }
             if (!db.objectStoreNames.contains(STORE_NAMES.meta)) {
                 db.createObjectStore(STORE_NAMES.meta, { keyPath: 'key' });
+            }
+            if (!db.objectStoreNames.contains(STORE_NAMES.characters)) {
+                const store = db.createObjectStore(STORE_NAMES.characters, { keyPath: 'id' });
+                store.createIndex('name', 'name', { unique: false });
+            }
+            if (!db.objectStoreNames.contains(STORE_NAMES.outfits)) {
+                const store = db.createObjectStore(STORE_NAMES.outfits, { keyPath: 'id' });
+                store.createIndex('category', 'category', { unique: false });
+                store.createIndex('sourceCharacterId', 'sourceCharacterId', { unique: false });
             }
         };
         request.onblocked = () => {
@@ -422,6 +438,49 @@ export async function clearHistory() {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Character presets & wardrobe                                                */
+/* -------------------------------------------------------------------------- */
+
+export async function getCharacters() {
+    const characters = await getAll(STORE_NAMES.characters);
+    return characters.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'));
+}
+
+export async function saveCharacter(character) {
+    return putRecord(STORE_NAMES.characters, character);
+}
+
+export async function saveCharacters(characters) {
+    return bulkPut(STORE_NAMES.characters, characters);
+}
+
+export async function deleteCharacter(characterId) {
+    return deleteRecord(STORE_NAMES.characters, characterId);
+}
+
+export async function getOutfits() {
+    const outfits = await getAll(STORE_NAMES.outfits);
+    return outfits.sort((a, b) => {
+        const aSet = a.category === 'set' ? 0 : 1;
+        const bSet = b.category === 'set' ? 0 : 1;
+        if (aSet !== bSet) return aSet - bSet;
+        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+    });
+}
+
+export async function saveOutfit(outfit) {
+    return putRecord(STORE_NAMES.outfits, outfit);
+}
+
+export async function saveOutfits(outfits) {
+    return bulkPut(STORE_NAMES.outfits, outfits);
+}
+
+export async function deleteOutfit(outfitId) {
+    return deleteRecord(STORE_NAMES.outfits, outfitId);
+}
+
+/* -------------------------------------------------------------------------- */
 /* Seeding                                                                    */
 /* -------------------------------------------------------------------------- */
 
@@ -512,6 +571,8 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
     const categories = await getAll(STORE_NAMES.categories);
     const tags = await getAll(STORE_NAMES.tags);
     const promptPresets = await getAll(STORE_NAMES.promptPresets);
+    const characters = await getAll(STORE_NAMES.characters);
+    const outfits = await getAll(STORE_NAMES.outfits);
     const historyRaw = includeHistory ? await getAll(STORE_NAMES.history) : [];
     const history = [];
     for (const record of historyRaw) {
@@ -532,7 +593,7 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
         schemaVersion: 1,
         type: 'st-comfy-prompt-studio-backup',
         exportedAt: new Date().toISOString(),
-        data: { categories, tags, promptPresets, history },
+        data: { categories, tags, promptPresets, characters, outfits, history },
     };
 }
 
@@ -542,7 +603,7 @@ function normalizeArray(value, fallback = []) {
 
 /**
  * Restores data from a backup. Callers should ask for confirmation first.
- * @returns {Promise<{categories: number, tags: number, promptPresets: number, history: number}>}
+ * @returns {Promise<{categories: number, tags: number, promptPresets: number, characters: number, outfits: number, history: number}>}
  */
 export async function restoreDatabaseBackup(backup, { includeHistory = true } = {}) {
     const data = backup && typeof backup === 'object' ? (backup.data || backup) : null;
@@ -552,6 +613,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     const categories = normalizeArray(data.categories);
     const tags = normalizeArray(data.tags);
     const promptPresets = normalizeArray(data.promptPresets);
+    const characters = normalizeArray(data.characters);
+    const outfits = normalizeArray(data.outfits);
     const historyRaw = includeHistory ? normalizeArray(data.history) : [];
 
     for (const category of categories) {
@@ -567,6 +630,16 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     for (const preset of promptPresets) {
         if (!preset || typeof preset.id !== 'string') {
             throw new Error('备份中的提示词预设缺少合法 id。');
+        }
+    }
+    for (const character of characters) {
+        if (!character || typeof character.id !== 'string') {
+            throw new Error('备份中的角色预设缺少合法 id。');
+        }
+    }
+    for (const outfit of outfits) {
+        if (!outfit || typeof outfit.id !== 'string') {
+            throw new Error('备份中的服装预设缺少合法 id。');
         }
     }
 
@@ -590,6 +663,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     await clearStore(STORE_NAMES.categories);
     await clearStore(STORE_NAMES.tags);
     await clearStore(STORE_NAMES.promptPresets);
+    await clearStore(STORE_NAMES.characters);
+    await clearStore(STORE_NAMES.outfits);
     // When a backup intentionally excludes history, keep the local history so
     // a settings-only export/import does not silently destroy it.
     if (includeHistory) {
@@ -598,6 +673,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     if (categories.length) await bulkPut(STORE_NAMES.categories, categories);
     if (tags.length) await bulkPut(STORE_NAMES.tags, tags);
     if (promptPresets.length) await bulkPut(STORE_NAMES.promptPresets, promptPresets);
+    if (characters.length) await bulkPut(STORE_NAMES.characters, characters);
+    if (outfits.length) await bulkPut(STORE_NAMES.outfits, outfits);
     if (includeHistory && history.length) await bulkPut(STORE_NAMES.history, history);
     await setMeta('seeded', true);
     await setMeta('importedAt', new Date().toISOString());
@@ -605,6 +682,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
         categories: categories.length,
         tags: tags.length,
         promptPresets: promptPresets.length,
+        characters: characters.length,
+        outfits: outfits.length,
         history: history.length,
     };
 }
