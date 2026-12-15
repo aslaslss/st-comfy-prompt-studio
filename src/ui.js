@@ -188,7 +188,12 @@ import {
     getCharacterName,
     getHostFeatureStatus,
     getSTContext,
-    generateWithConfiguredLLM,
+    requestAiCompletion,
+    testAiConnection,
+    describeAiRoute,
+    resolveApiEndpoints,
+    formatApiEndpointsPreview,
+    fetchModelList,
     IntegrationError,
     renameDownload,
 } from './stIntegration.js';
@@ -435,6 +440,11 @@ export class PromptStudioApp {
         this.libraryOutfitQuery = '';
         this.libraryOutfitLimit = 120;
         this.extractState = null;
+        this.aiModelMenuOpen = false;
+        this.aiModelQuery = '';
+        this.aiModelsLoading = false;
+        this.aiTestingConnection = false;
+        this.aiTestingTranslation = false;
         this.ac = {
             open: false,
             el: null,
@@ -1833,6 +1843,7 @@ export class PromptStudioApp {
         const workflowList = Object.values(getWorkflows());
         const fixedList = Object.values(getFixedPresets());
         const sizes = getSizePresets();
+        const tr = this.settings.translation;
         root.innerHTML = `
             ${this.datalistsHtml(caps)}
             <div class="cps-settings-head">
@@ -2061,50 +2072,98 @@ export class PromptStudioApp {
                 </div>
                 <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}
 
-            ${this.settingsSection('ai', 'AI 组词与翻译', '调用酒馆当前 LLM，或配置一个 OpenAI 兼容接口。使用外部接口时，聊天片段会离开本机。', `
+            ${this.settingsSection('ai', '全局 AI / 副 API 设置', '插件内所有 AI 功能（AI 组词、翻译、世界书/数据库提取、风格转换）统一优先使用此处配置；聊天片段会发送给所选服务。', `
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
-                        <label for="cps-translation-provider">翻译/组词服务</label>
+                        <label for="cps-translation-provider">AI 服务模式</label>
                         <select id="cps-translation-provider" class="cps-input cps-select" data-bind="translation.provider" data-bind-type="string">
-                            <option value="llm" ${selectedValue(this.settings.translation.provider, 'llm')}>酒馆当前 LLM（generateQuietPrompt）</option>
-                            <option value="api" ${selectedValue(this.settings.translation.provider, 'api')}>OpenAI 兼容接口</option>
+                            <option value="api" ${selectedValue(tr.provider, 'api')}>副 API（OpenAI 兼容接口）</option>
+                            <option value="llm" ${selectedValue(tr.provider, 'llm')}>酒馆当前 LLM</option>
                         </select>
-                        <span class="cps-help">酒馆 LLM 已在连接设置里配置，不需要再填 Key。</span>
+                        <span class="cps-help">选「副 API」时，插件内所有 AI 功能都只调用下面配置的服务，绝不绕回酒馆主 LLM；选「酒馆当前 LLM」时全部走 generateQuietPrompt。</span>
                     </div>
                     <div class="cps-field">
                         <label for="cps-ai-chat-count">AI 读取最近聊天条数</label>
                         <input id="cps-ai-chat-count" class="cps-input" type="number" min="1" max="30" step="1" data-bind="ui.aiChatCount" data-bind-type="number" value="${htmlValue(this.uiState().aiChatCount || 6)}">
+                        <span class="cps-help">用于「AI 辅助组词」读取聊天剧情。</span>
                     </div>
                 </div>
-                <div id="cps-translation-api-fields" class="cps-settings-grid cps-settings-grid-2">
-                    <div class="cps-field">
-                        <label for="cps-translation-url">翻译 API 地址</label>
-                        <input id="cps-translation-url" class="cps-input" type="url" data-bind="translation.apiUrl" data-bind-type="string" value="${htmlValue(this.settings.translation.apiUrl)}" placeholder="http://127.0.0.1:8080/v1">
-                    </div>
-                    <div class="cps-field">
-                        <label for="cps-translation-model">模型名</label>
-                        <input id="cps-translation-model" class="cps-input" type="text" data-bind="translation.model" data-bind-type="string" value="${htmlValue(this.settings.translation.model)}" placeholder="gpt-4o-mini / qwen2.5:7b">
-                    </div>
-                    <div class="cps-field">
-                        <label for="cps-translation-key">API Key（可选）</label>
-                        <div class="cps-input-row">
-                            <input id="cps-translation-key" class="cps-input" type="password" data-bind="translation.apiKey" data-bind-type="string" value="${htmlValue(this.settings.translation.apiKey)}" autocomplete="off">
-                            <button type="button" class="cps-icon-btn" data-action="toggle-api-key" title="显示/隐藏 Key"><i class="fa-solid fa-eye"></i></button>
+                <div id="cps-translation-api-fields" class="cps-ai-api-fields">
+                    <div class="cps-ai-url-row">
+                        <div class="cps-field cps-field-grow">
+                            <label for="cps-translation-url">副 API 地址（Base URL）</label>
+                            <input id="cps-translation-url" class="cps-input" type="url" data-bind="translation.apiUrl" data-bind-type="string" value="${htmlValue(tr.apiUrl)}" placeholder="https://example.com 或 https://example.com/v1" spellcheck="false" autocomplete="off">
+                            <div class="cps-api-preview" id="cps-api-url-preview" aria-live="polite"></div>
                         </div>
-                        <span class="cps-help">Key 会以明文写入酒馆的 settings.json；不建议在共享实例中使用。</span>
+                        <div class="cps-field cps-ai-path-mode-field">
+                            <label for="cps-translation-path-mode">路径模式</label>
+                            <select id="cps-translation-path-mode" class="cps-input cps-select" data-bind="translation.pathMode" data-bind-type="string">
+                                <option value="auto" ${selectedValue(tr.pathMode, 'auto')}>自动探测（默认）</option>
+                                <option value="none" ${selectedValue(tr.pathMode, 'none')}>不补 /v1（直接拼接）</option>
+                                <option value="v1" ${selectedValue(tr.pathMode, 'v1')}>自动补 /v1</option>
+                            </select>
+                            <span class="cps-help" id="cps-ai-path-hint">${tr.apiPathStyle ? `已记住路径：${tr.apiPathStyle === 'v1' ? '补 /v1' : '不补 /v1'}` : '自动探测在 404 时回退并记住成功路径'}</span>
+                        </div>
+                    </div>
+                    <div class="cps-settings-grid cps-settings-grid-2">
+                        <div class="cps-field">
+                            <label for="cps-translation-model">模型名</label>
+                            <div class="cps-ai-combo" id="cps-ai-model-combo">
+                                <div class="cps-ai-combo-row">
+                                    <input id="cps-translation-model" class="cps-input" type="text" data-bind="translation.model" data-bind-type="string" value="${htmlValue(tr.model)}" placeholder="gemini-2.5-flash / gpt-4o-mini / qwen2.5:7b" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="cps-ai-model-menu" aria-autocomplete="list">
+                                    <button type="button" class="cps-icon-btn cps-ai-combo-toggle" id="cps-ai-model-toggle" data-action="ai-model-toggle" title="展开/收起模型列表" aria-label="展开/收起模型列表" aria-expanded="false"><i class="fa-solid fa-chevron-down"></i></button>
+                                </div>
+                                <div class="cps-combo-menu" id="cps-ai-model-menu" role="listbox" hidden></div>
+                            </div>
+                            <div class="cps-ai-model-row">
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" id="cps-ai-models-fetch" data-action="ai-models-fetch"><i class="fa-solid fa-cloud-arrow-down"></i>拉取模型</button>
+                                <span class="cps-help" id="cps-ai-models-meta">${htmlValue(this.aiModelsMetaText())}</span>
+                            </div>
+                        </div>
+                        <div class="cps-field">
+                            <label for="cps-translation-key">API Key（可选）</label>
+                            <div class="cps-input-row">
+                                <input id="cps-translation-key" class="cps-input" type="password" data-bind="translation.apiKey" data-bind-type="string" value="${htmlValue(tr.apiKey)}" autocomplete="off">
+                                <button type="button" class="cps-icon-btn" data-action="toggle-api-key" title="显示/隐藏 Key"><i class="fa-solid fa-eye"></i></button>
+                            </div>
+                            <span class="cps-help">Key 会以明文写入酒馆的 settings.json 与全量备份；不建议在共享实例中使用。</span>
+                        </div>
+                    </div>
+                    <div class="cps-ai-advanced-row">
+                        <div class="cps-field">
+                            <label for="cps-translation-max-tokens">最大输出 Token (max_tokens)</label>
+                            <input id="cps-translation-max-tokens" class="cps-input" type="number" min="64" max="8192" step="64" data-bind="translation.maxTokens" data-bind-type="number" value="${htmlValue(tr.maxTokens)}">
+                        </div>
+                        <div class="cps-field">
+                            <label for="cps-translation-temperature">温度 (Temperature)</label>
+                            <input id="cps-translation-temperature" class="cps-input" type="number" min="0" max="2" step="0.1" data-bind="translation.temperature" data-bind-type="number" value="${htmlValue(tr.temperature)}">
+                        </div>
+                        <div class="cps-field">
+                            <label for="cps-translation-timeout">请求超时（秒）</label>
+                            <input id="cps-translation-timeout" class="cps-input" type="number" min="5" max="600" step="5" data-bind="translation.timeoutSec" data-bind-type="number" value="${htmlValue(tr.timeoutSec)}">
+                        </div>
+                    </div>
+                    <div class="cps-ai-fallback-row">
+                        <label class="cps-check"><input type="checkbox" id="cps-translation-fallback" data-bind="translation.fallbackToLLM" data-bind-type="boolean" ${checkbox(tr.fallbackToLLM)}><span>副 API 失败时自动回退到酒馆当前 LLM</span></label>
+                        <span class="cps-help">默认关闭：副 API 报错时不会静默消耗酒馆主模型额度。开启后失败会自动回退并弹出 Toast 提示。</span>
                     </div>
                     <div class="cps-field cps-field-note">
-                        <label>免责声明</label>
-                        <p class="cps-note">AI 组词会把聊天片段发送给所选服务。使用酒馆 LLM 时受酒馆连接与隐私策略约束；使用外部接口时由你自己负责该服务的隐私与费用。</p>
+                        <label>隐私与费用</label>
+                        <p class="cps-note">AI 组词会把聊天片段发送给所选服务；世界书 / 数据库提取会把所选条目发送给所选服务。使用外部接口时由你自己负责该服务的隐私与费用。</p>
                     </div>
                 </div>
                 <div class="cps-field">
                     <label for="cps-translation-system">翻译系统提示词</label>
-                    <textarea id="cps-translation-system" class="cps-input cps-textarea-sm" data-bind="translation.systemPrompt" data-bind-type="string">${htmlValue(this.settings.translation.systemPrompt)}</textarea>
+                    <textarea id="cps-translation-system" class="cps-input cps-textarea-sm" data-bind="translation.systemPrompt" data-bind-type="string">${htmlValue(tr.systemPrompt)}</textarea>
                 </div>
-                <div class="cps-form-actions cps-form-actions-left">
+                <div class="cps-form-actions cps-form-actions-left cps-ai-actions-row">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="ai-test-connection"><i class="fa-solid fa-plug-circle-check"></i>测试连接</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="translation-test"><i class="fa-solid fa-flask"></i>测试翻译</button>
-                    <span class="cps-meta">测试会把“一个女孩在雨中”翻译成英文标签。</span>
+                    <span class="cps-ai-test-result" id="cps-ai-test-result" aria-live="polite"></span>
+                </div>
+                <div class="cps-ai-route-row">
+                    ${this.aiRouteBadgeHtml()}
+                    <span class="cps-meta">测试翻译会把“一个女孩在雨中”翻译成英文标签；测试连接会向当前模型发送一次极简握手请求并显示耗时。</span>
                 </div>`)}
 
             ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
@@ -2273,6 +2332,208 @@ export class PromptStudioApp {
         if (!fields) return;
         const provider = getSettings().translation?.provider || 'llm';
         fields.hidden = provider !== 'api';
+        this.updateAiUrlPreview();
+        this.updateAiModelsButton();
+        this.updateAiTestButtons();
+        this.updateAiRouteBadges();
+    }
+
+    /* ----------------------- Global AI / secondary API ---------------------- */
+
+    aiHooks() {
+        return {
+            onFallback: ({ error, taskName, model }) => {
+                toast(`副 API 调用失败，已回退到酒馆当前 LLM（${taskName || 'AI'} · ${model}）：${error?.message || error}`, 'warning');
+            },
+            onPathResolved: (style) => {
+                if (!['none', 'v1'].includes(style)) return;
+                if (getTranslationSettings().apiPathStyle === style) return;
+                saveTranslationSettings({ apiPathStyle: style });
+                this.updateAiUrlPreview();
+            },
+        };
+    }
+
+    aiRouteBadgeHtml(extraClass = '') {
+        const route = describeAiRoute(getTranslationSettings());
+        return `<div class="cps-ai-route-badge ${extraClass}" data-ai-route-badge title="${htmlValue(route.provider === 'api' ? '所有 AI 请求都会发送到配置的副 API' : '所有 AI 请求都会走酒馆当前 LLM（generateQuietPrompt）')}"><i class="fa-solid fa-route" aria-hidden="true"></i><span>${htmlValue(route.text)}</span></div>`;
+    }
+
+    updateAiRouteBadges() {
+        const text = describeAiRoute(getTranslationSettings()).text;
+        document.querySelectorAll('[data-ai-route-badge] span').forEach((el) => {
+            if (el.textContent !== text) el.textContent = text;
+        });
+    }
+
+    aiModelsMetaText() {
+        const tr = getTranslationSettings();
+        const count = Array.isArray(tr.models) ? tr.models.length : 0;
+        if (!count) return '尚未缓存模型列表';
+        return `已缓存 ${count} 个模型${tr.modelsFetchedAt ? ` · ${formatRelativeTime(tr.modelsFetchedAt)}` : ''}`;
+    }
+
+    updateAiUrlPreview() {
+        const preview = this.root?.querySelector('#cps-api-url-preview');
+        const hint = this.root?.querySelector('#cps-ai-path-hint');
+        const meta = this.root?.querySelector('#cps-ai-models-meta');
+        const cfg = getTranslationSettings();
+        const resolved = resolveApiEndpoints({ apiUrl: cfg.apiUrl, pathMode: cfg.pathMode, preferredStyle: cfg.apiPathStyle });
+        if (preview) {
+            preview.textContent = formatApiEndpointsPreview(resolved);
+            preview.classList.toggle('is-error', !resolved.ok);
+            preview.title = resolved.ok
+                ? resolved.candidates.map((item) => `${item.modelsUrl} | ${item.chatUrl}`).join('\n')
+                : (resolved.error || '');
+        }
+        if (hint) {
+            hint.textContent = cfg.apiPathStyle
+                ? `已记住路径：${cfg.apiPathStyle === 'v1' ? '补 /v1' : '不补 /v1'}`
+                : (cfg.pathMode === 'auto' ? '自动探测在 404 时回退并记住成功路径' : '手动指定路径拼接规则');
+        }
+        if (meta) meta.textContent = this.aiModelsMetaText();
+        this.updateAiModelMenu();
+        this.updateAiRouteBadges();
+    }
+
+    aiModelOptions() {
+        const models = Array.isArray(getTranslationSettings().models) ? getTranslationSettings().models : [];
+        const query = String(this.aiModelQuery || '').trim().toLowerCase();
+        if (!query) return models;
+        return models.filter((item) => String(item).toLowerCase().includes(query));
+    }
+
+    updateAiModelMenu() {
+        const menu = this.root?.querySelector('#cps-ai-model-menu');
+        const input = this.root?.querySelector('#cps-translation-model');
+        if (!menu || !input) return;
+        const cfg = getTranslationSettings();
+        const all = Array.isArray(cfg.models) ? cfg.models : [];
+        const items = this.aiModelOptions();
+        if (!all.length) {
+            menu.innerHTML = '<div class="cps-combo-empty">还没有模型缓存。点击下方「拉取模型」从副 API 获取。</div>';
+        } else if (!items.length) {
+            menu.innerHTML = `<div class="cps-combo-empty">没有匹配「${htmlValue(this.aiModelQuery)}」的模型。</div>`;
+        } else {
+            const current = String(cfg.model || '').trim().toLowerCase();
+            menu.innerHTML = items.map((model) => {
+                const active = String(model).toLowerCase() === current;
+                return `<button type="button" class="cps-combo-item ${active ? 'is-active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-action="ai-model-pick" data-model="${htmlValue(model)}" title="${htmlValue(model)}">${htmlValue(model)}</button>`;
+            }).join('');
+        }
+        menu.hidden = !this.aiModelMenuOpen;
+        input.setAttribute('aria-expanded', this.aiModelMenuOpen ? 'true' : 'false');
+        const toggle = this.root.querySelector('#cps-ai-model-toggle');
+        if (toggle) toggle.setAttribute('aria-expanded', this.aiModelMenuOpen ? 'true' : 'false');
+    }
+
+    pickAiModel(model) {
+        const clean = String(model || '').trim();
+        if (!clean) return;
+        saveTranslationSettings({ model: clean });
+        this.aiModelMenuOpen = false;
+        this.aiModelQuery = '';
+        const input = this.root?.querySelector('#cps-translation-model');
+        if (input) input.value = clean;
+        this.updateAiModelMenu();
+        this.updateAiRouteBadges();
+    }
+
+    updateAiModelsButton() {
+        const btn = this.root?.querySelector('#cps-ai-models-fetch');
+        if (!btn) return;
+        btn.disabled = this.aiModelsLoading;
+        btn.classList.toggle('is-loading', this.aiModelsLoading);
+        btn.innerHTML = this.aiModelsLoading
+            ? '<i class="fa-solid fa-circle-notch cps-spin"></i>拉取中…'
+            : '<i class="fa-solid fa-cloud-arrow-down"></i>拉取模型';
+    }
+
+    updateAiTestButtons() {
+        const conn = this.root?.querySelector('[data-action="ai-test-connection"]');
+        if (conn) {
+            conn.disabled = this.aiTestingConnection;
+            conn.classList.toggle('is-loading', this.aiTestingConnection);
+            conn.innerHTML = this.aiTestingConnection
+                ? '<i class="fa-solid fa-circle-notch cps-spin"></i>测试中…'
+                : '<i class="fa-solid fa-plug-circle-check"></i>测试连接';
+        }
+        const trans = this.root?.querySelector('[data-action="translation-test"]');
+        if (trans) {
+            trans.disabled = this.aiTestingTranslation;
+            trans.classList.toggle('is-loading', this.aiTestingTranslation);
+            trans.innerHTML = this.aiTestingTranslation
+                ? '<i class="fa-solid fa-circle-notch cps-spin"></i>测试中…'
+                : '<i class="fa-solid fa-flask"></i>测试翻译';
+        }
+    }
+
+    async fetchAiModelsFlow() {
+        if (this.aiModelsLoading) return;
+        const cfg = getTranslationSettings();
+        if (cfg.provider !== 'api') {
+            toast('请先把「AI 服务模式」切换为「副 API（OpenAI 兼容接口）」。', 'info');
+            return;
+        }
+        const inputUrl = String(this.root?.querySelector('#cps-translation-url')?.value ?? '').trim();
+        if (inputUrl && inputUrl !== cfg.apiUrl) saveTranslationSettings({ apiUrl: inputUrl });
+        const latest = getTranslationSettings();
+        this.aiModelsLoading = true;
+        this.updateAiModelsButton();
+        try {
+            const result = await fetchModelList({
+                apiUrl: latest.apiUrl,
+                apiKey: latest.apiKey,
+                pathMode: latest.pathMode,
+                preferredStyle: latest.apiPathStyle,
+                timeoutMs: Math.max(5000, (Number(latest.timeoutSec) || 60) * 1000),
+            });
+            const patch = { models: result.models, modelsFetchedAt: Date.now() };
+            if (result.autoResolved && ['none', 'v1'].includes(result.style)) patch.apiPathStyle = result.style;
+            saveTranslationSettings(patch);
+            this.aiModelMenuOpen = true;
+            this.aiModelQuery = '';
+            this.updateAiUrlPreview();
+            const pathNote = result.autoResolved
+                ? `（自动探测命中 ${result.style === 'v1' ? '/v1' : '无 /v1'} 路径并已记住）`
+                : '';
+            toast(`已拉取 ${result.models.length} 个模型${pathNote}，可从「模型名」下拉选择。`, 'success', {
+                hint: result.models.slice(0, 8).join(', '),
+            });
+        } catch (error) {
+            this.reportError(error, '拉取模型失败');
+        } finally {
+            this.aiModelsLoading = false;
+            this.updateAiModelsButton();
+        }
+    }
+
+    async testAiConnectionFlow() {
+        if (this.aiTestingConnection) return;
+        this.aiTestingConnection = true;
+        this.updateAiTestButtons();
+        const resultEl = this.root?.querySelector('#cps-ai-test-result');
+        if (resultEl) {
+            resultEl.textContent = '正在测试连接…';
+            resultEl.className = 'cps-ai-test-result';
+        }
+        try {
+            const result = await testAiConnection({ config: getTranslationSettings(), hooks: this.aiHooks() });
+            if (resultEl) {
+                resultEl.textContent = result.label;
+                resultEl.className = 'cps-ai-test-result is-ok';
+            }
+            toast(result.label, 'success');
+        } catch (error) {
+            if (resultEl) {
+                resultEl.textContent = `连接失败：${error?.message || error}`;
+                resultEl.className = 'cps-ai-test-result is-error';
+            }
+            this.reportError(error, '测试连接失败');
+        } finally {
+            this.aiTestingConnection = false;
+            this.updateAiTestButtons();
+        }
     }
 
     updateAspectNote() {
@@ -2358,6 +2619,28 @@ export class PromptStudioApp {
     onRootKeyDown(event) {
         const target = event.target;
         if (this.handleAutocompleteKeyDown(event)) return;
+        if (target.id === 'cps-translation-model') {
+            if (event.key === 'Escape') {
+                this.aiModelMenuOpen = false;
+                this.updateAiModelMenu();
+                return;
+            }
+            if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                this.aiModelMenuOpen = true;
+                this.aiModelQuery = '';
+                this.updateAiModelMenu();
+                return;
+            }
+            if (event.key === 'Enter' && this.aiModelMenuOpen) {
+                const items = this.aiModelOptions();
+                if (items.length) {
+                    event.preventDefault();
+                    this.pickAiModel(items[0]);
+                }
+                return;
+            }
+        }
         if (target.id === 'cps-quick-zh' && event.key === 'Enter') {
             event.preventDefault();
             this.translateQuick().catch((error) => this.reportError(error, '翻译失败'));
@@ -2395,6 +2678,16 @@ export class PromptStudioApp {
     }
 
     onRootClick(event) {
+        if (this.aiModelMenuOpen && !event.target.closest?.('.cps-ai-combo')) {
+            this.aiModelMenuOpen = false;
+            this.updateAiModelMenu();
+        }
+        if (event.target.id === 'cps-translation-model') {
+            this.aiModelMenuOpen = true;
+            this.aiModelQuery = '';
+            this.updateAiModelMenu();
+            return;
+        }
         if (event.target.closest?.('[data-batch-tag], .cps-batch-check')) return;
         const actionEl = event.target.closest?.('[data-action]');
         if (!actionEl) return;
@@ -2430,6 +2723,9 @@ export class PromptStudioApp {
             'fixed-write-triggers': '触发器保存失败',
             'history-send': '发送到聊天失败',
             'result-send-chat': '发送到聊天失败',
+            'translation-test': '测试翻译失败',
+            'ai-test-connection': '测试连接失败',
+            'ai-models-fetch': '拉取模型失败',
         };
         return titles[action] || '操作失败';
     }
@@ -2473,6 +2769,13 @@ export class PromptStudioApp {
             const dirty = this.root.querySelector('#cps-workflow-dirty');
             if (dirty) dirty.textContent = '有未保存修改';
             this.validateWorkflowDebounced();
+            return;
+        }
+        if (target.id === 'cps-translation-model') {
+            this.aiModelQuery = target.value;
+            this.aiModelMenuOpen = true;
+            this.applyDataBinding(target);
+            this.updateAiModelMenu();
             return;
         }
         if (target.matches?.('[data-bind]')) {
@@ -2582,7 +2885,20 @@ export class PromptStudioApp {
         } else if (path === 'fixed.triggers.enabled') {
             this.updateFixedTriggerBadge();
         } else if (path === 'translation.provider') {
+            this.aiModelMenuOpen = false;
             this.updateTranslationFieldsVisibility();
+        } else if (path === 'translation.apiUrl') {
+            this.aiModelMenuOpen = false;
+            this.updateAiUrlPreview();
+        } else if (path === 'translation.pathMode') {
+            if (getSettings().translation?.apiPathStyle) saveTranslationSettings({ apiPathStyle: '' });
+            this.aiModelMenuOpen = false;
+            this.updateAiUrlPreview();
+        } else if (path === 'translation.model') {
+            this.updateAiRouteBadges();
+            this.updateAiModelMenu();
+        } else if (path === 'translation.apiKey') {
+            // no extra UI state
         } else if (path === 'ui.autoAddSearch') {
             this.renderLibraryControls();
         } else if (path === 'ui.autoMatch') {
@@ -3061,6 +3377,18 @@ export class PromptStudioApp {
                 return this.openWorkflowVisualizerFlow();
             case 'translation-test':
                 return this.testTranslation();
+            case 'ai-test-connection':
+                return this.testAiConnectionFlow();
+            case 'ai-models-fetch':
+                return this.fetchAiModelsFlow();
+            case 'ai-model-toggle': {
+                this.aiModelMenuOpen = !this.aiModelMenuOpen;
+                this.aiModelQuery = '';
+                this.updateAiModelMenu();
+                return;
+            }
+            case 'ai-model-pick':
+                return this.pickAiModel(el.dataset.model || '');
             case 'toggle-api-key': {
                 const input = this.root?.querySelector('#cps-translation-key');
                 if (!input) return;
@@ -4448,7 +4776,7 @@ export class PromptStudioApp {
         }
         const config = getTranslationSettings();
         const translationsResult = await this.withBusy('翻译编辑区标签', () => {
-            return translateTagList(cjkTags.map((tag) => tag.text), config);
+            return translateTagList(cjkTags.map((tag) => tag.text), config, this.aiHooks());
         });
         let cjkIndex = 0;
         let translatedCount = 0;
@@ -4493,7 +4821,7 @@ export class PromptStudioApp {
             return;
         }
         const config = getTranslationSettings();
-        const result = await this.withBusy('翻译中文标签', () => translateTextToTags(text, config));
+        const result = await this.withBusy('翻译中文标签', () => translateTextToTags(text, config, this.aiHooks()));
         const added = this.addTagsToEditor(result.tags);
         if (input) input.value = '';
         if (added) {
@@ -4517,7 +4845,7 @@ export class PromptStudioApp {
             return;
         }
         const config = getTranslationSettings();
-        const result = await this.withBusy('翻译固定提示词', () => translateTextToTags(value, config));
+        const result = await this.withBusy('翻译固定提示词', () => translateTextToTags(value, config, this.aiHooks()));
         fixed[kind] = result.tags.join(', ');
         saveSettingsSoon();
         saveFixedPreset(fixed.id, { [kind]: fixed[kind] });
@@ -4527,9 +4855,17 @@ export class PromptStudioApp {
     }
 
     async testTranslation() {
-        const config = getTranslationSettings();
-        const result = await this.withBusy('测试翻译接口', () => translateTextToTags('一个女孩在雨中', config));
-        toast(`翻译测试成功：${result.tags.join(', ')}`, 'success');
+        if (this.aiTestingTranslation) return;
+        this.aiTestingTranslation = true;
+        this.updateAiTestButtons();
+        try {
+            const config = getTranslationSettings();
+            const result = await this.withBusy('测试翻译接口', () => translateTextToTags('一个女孩在雨中', config, this.aiHooks()));
+            toast(`翻译测试成功：${result.tags.join(', ')}`, 'success');
+        } finally {
+            this.aiTestingTranslation = false;
+            this.updateAiTestButtons();
+        }
     }
 
     /* ------------------------------------------------------------------ */
@@ -5805,6 +6141,10 @@ export class PromptStudioApp {
         const features = this.currentHostFeatures();
         const count = Number(this.uiState().aiChatCount) || 6;
         const excerptData = getRecentChatExcerpt(count);
+        const route = describeAiRoute(getTranslationSettings());
+        const routeDetail = route.provider === 'api'
+            ? '所有请求只发送到副 API'
+            : (features.hasQuietPrompt ? '使用酒馆当前 LLM（generateQuietPrompt）' : '未检测到 generateQuietPrompt');
         let selected = [];
         const modal = this.openAppDialog({
             title: 'AI 辅助组词',
@@ -5812,9 +6152,13 @@ export class PromptStudioApp {
             wide: true,
             body: `
                 <div class="cps-ai-dialog">
+                    <div class="cps-ai-route-row">
+                        ${this.aiRouteBadgeHtml()}
+                        <span class="cps-meta">${htmlValue(routeDetail)}</span>
+                    </div>
                     <div class="cps-ai-toolbar">
                         <div class="cps-inline-field"><span>读取最近</span><input id="cps-ai-count" class="cps-input cps-input-xs" type="number" min="1" max="30" step="1" value="${htmlValue(count)}"><span>条</span></div>
-                        <span class="cps-meta">当前角色：${htmlValue(features.characterName)} · ${features.hasQuietPrompt ? '酒馆 LLM 可用' : '未检测到 generateQuietPrompt'}</span>
+                        <span class="cps-meta">当前角色：${htmlValue(features.characterName)} · ${route.provider === 'api' ? `副 API：${htmlValue(route.model)}` : (features.hasQuietPrompt ? '酒馆 LLM 可用' : '未检测到 generateQuietPrompt')}</span>
                     </div>
                     ${features.hasChat ? `<div class="cps-ai-excerpt" id="cps-ai-excerpt">${htmlValue(excerptData.excerpt || '（没有可读取的消息）')}</div>` : `<div class="cps-ai-excerpt">当前聊天还没有消息。先和角色聊几句再回来。</div>`}
                     <div class="cps-ai-results" id="cps-ai-results">
@@ -5845,8 +6189,9 @@ export class PromptStudioApp {
         run.className = 'cps-btn cps-btn-primary';
         run.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i>从标签库选词';
         run.addEventListener('click', async () => {
-            if (!features.hasQuietPrompt) {
-                toast('当前酒馆没有可用的 generateQuietPrompt。请先连接 LLM。', 'error');
+            const activeRoute = describeAiRoute(getTranslationSettings());
+            if (activeRoute.provider === 'llm' && !features.hasQuietPrompt) {
+                toast('当前酒馆没有可用的 generateQuietPrompt。请先连接 LLM，或在设置里切换为副 API。', 'error');
                 return;
             }
             const chatCount = Number(modal.body.querySelector('#cps-ai-count')?.value) || count;
@@ -5859,6 +6204,7 @@ export class PromptStudioApp {
                     libraryTags: this.tags,
                     currentTags,
                     config: getTranslationSettings(),
+                    hooks: this.aiHooks(),
                 });
                 selected = result.tags;
                 add.disabled = false;
@@ -6903,6 +7249,10 @@ export class PromptStudioApp {
             subtitle: '调用当前配置的 LLM，在 MOSS / Tag / Anima / NAI 之间改写外貌描述（不增删事实、不混入服装）。',
             body: `
                 <div class="cps-style-convert">
+                    <div class="cps-ai-route-row">
+                        ${this.aiRouteBadgeHtml()}
+                        <span class="cps-meta">风格转换会按当前 AI 服务路由发送请求</span>
+                    </div>
                     <div class="cps-field"><span>目标风格</span>
                         <div class="cps-style-options cps-style-options-4">
                             ${CHARACTER_STYLES.map((style) => `<label class="cps-style-option ${style.id === targetStyle ? 'is-active' : ''}"><input type="radio" name="cps-style-target" value="${style.id}" ${style.id === targetStyle ? 'checked' : ''}><b>${htmlValue(style.short)}</b><span>${htmlValue(style.description)}</span></label>`).join('')}
@@ -6935,12 +7285,16 @@ export class PromptStudioApp {
             convert.disabled = true;
             this.setBusy(true, '转换风格');
             try {
-                const raw = await generateWithConfiguredLLM({
+                const raw = await requestAiCompletion({
                     systemPrompt: buildStyleConversionSystemPrompt(targetStyle),
                     userPrompt: buildStyleConversionUserPrompt({ appearance: character.appearance, targetStyle, name: character.name }),
-                    responseLength: 500,
+                    temperature: 0.3,
+                    maxTokens: 800,
+                    taskName: '风格转换',
                     config: getTranslationSettings(),
+                    responseLength: 500,
                     quietName: 'Comfy Prompt Studio Style',
+                    hooks: this.aiHooks(),
                 });
                 const result = parseStyleConversionResponse(raw);
                 if (!result) throw new Error('模型返回为空。');
@@ -7475,6 +7829,10 @@ export class PromptStudioApp {
             },
             body: `
                 <div class="cps-extract">
+                    <div class="cps-ai-route-row cps-extract-route-row" id="cps-x-route-row">
+                        ${this.aiRouteBadgeHtml()}
+                        <span class="cps-meta">提取请求按当前 AI 服务路由发送（副 API 或酒馆当前 LLM）</span>
+                    </div>
                     <div class="cps-extract-source-tabs" role="tablist" aria-label="数据源">
                         <button type="button" class="cps-source-tab is-active" data-xaction="source" data-source="worldbook"><i class="fa-solid fa-book-atlas"></i>酒馆世界书</button>
                         <button type="button" class="cps-source-tab" data-xaction="source" data-source="shujuku"><i class="fa-solid fa-database"></i>龙血玄黄·数据库 (shujuku)</button>
@@ -7555,6 +7913,7 @@ export class PromptStudioApp {
         const previewEl = modal.body.querySelector('#cps-x-preview');
         if (previewEl) previewEl.innerHTML = this.extractPreviewHtml(state);
         this.updateExtractFooter(state);
+        this.updateAiRouteBadges();
     }
 
     renderExtractPreview(state) {
@@ -7563,6 +7922,7 @@ export class PromptStudioApp {
         const previewEl = modal.body.querySelector('#cps-x-preview');
         if (previewEl) previewEl.innerHTML = this.extractPreviewHtml(state);
         this.updateExtractFooter(state);
+        this.updateAiRouteBadges();
     }
 
     updateExtractFooter(state) {
@@ -8141,13 +8501,18 @@ export class PromptStudioApp {
         state.preview = null;
         this.renderExtractModal(state);
         this.setBusy(true, '提取人物与服装');
+        const cfg = getTranslationSettings();
         try {
-            const raw = await generateWithConfiguredLLM({
+            const raw = await requestAiCompletion({
                 systemPrompt,
                 userPrompt,
+                temperature: 0.2,
+                maxTokens: Math.max(2048, Number(cfg.maxTokens) || 2048),
+                taskName: '人物与衣柜提取',
+                config: cfg,
                 responseLength: 1800,
-                config: getTranslationSettings(),
                 quietName: 'Comfy Prompt Studio Extract',
+                hooks: this.aiHooks(),
             });
             const normalized = parseExtractionResponse(raw);
             if (this.extractState !== state) return;

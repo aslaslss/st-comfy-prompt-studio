@@ -86,4 +86,13 @@ export const DEFAULT_TRANSLATION = {
     apiKey: '',
     model: '',
     systemPrompt: 'Return only comma-separated Danbooru tags in English. No explanations, no quotes, no markdown.',
+    // 副 API（全局 AI 服务）参数：全部带默认值，旧版设置由 mergeDefaults 补齐。
+    pathMode: 'auto', // 'auto' | 'none' | 'v1'
+    apiPathStyle: '', // 自动探测成功后记住的路径规则：'' | 'none' | 'v1'
+    fallbackToLLM: false,
+    maxTokens: 2048,
+    temperature: 0.3,
+    timeoutSec: 60,
+    models: [],
+    modelsFetchedAt: 0,
 };

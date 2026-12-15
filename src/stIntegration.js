@@ -9,7 +9,8 @@
  * (`getContext().generateQuietPrompt`, `/api/images/upload`, `extra.media`).
  * They remain version-sensitive; the README lists the live gates.
  */
-import { cleanLlmTagOutput, normalizeTagKey, splitTopLevel } from './promptParser.js';
+import { cleanLlmTagOutput, normalizeTagKey } from './promptParser.js';
+import { getTranslationSettings } from './profileManager.js';
 
 export class IntegrationError extends Error {
     constructor(message, { code = 'integration', hint = '', cause = null } = {}) {
@@ -158,28 +159,304 @@ function buildSystemInstruction(config) {
     return configured || 'Return only comma-separated Danbooru tags in English. No explanations, no quotes, no markdown.';
 }
 
-function buildChatCompletionsUrl(apiUrl) {
-    let raw = String(apiUrl || '').trim().replace(/\/+$/, '');
+/* -------------------------------------------------------------------------- */
+/* Global AI routing / secondary API URL resolution                           */
+/* -------------------------------------------------------------------------- */
+
+export const AI_PATH_MODES = ['auto', 'none', 'v1'];
+const VERSION_SEGMENT_RE = /\/v\d+(?:\.\d+)?(?:beta|alpha)?\d*(?:\/|$)/i;
+const PATH_NOT_FOUND_RE = /not\s*found|no\s+route|cannot\s+(?:get|post)|invalid\s+path|unknown\s+path|endpoint.*(?:not|invalid)|接口不存在|路径不存在/i;
+
+function trimTrailingSlashes(value) {
+    return String(value ?? '').trim().replace(/\/+$/, '');
+}
+
+function buildEndpointCandidate(style, baseWithPath, basePath) {
+    if (style === 'v1') {
+        const alreadyVersioned = VERSION_SEGMENT_RE.test(basePath);
+        const prefix = alreadyVersioned ? baseWithPath : `${baseWithPath}/v1`;
+        return { style: 'v1', modelsUrl: `${prefix}/models`, chatUrl: `${prefix}/chat/completions` };
+    }
+    return { style: 'none', modelsUrl: `${baseWithPath}/models`, chatUrl: `${baseWithPath}/chat/completions` };
+}
+
+/**
+ * Resolves the `/models` and `/chat/completions` endpoints from a user-entered
+ * Base URL (or a full chat/models endpoint).
+ *
+ * Rules:
+ *  - A full path ending in `/chat/completions` or `/models` is kept, and its
+ *    sibling endpoint is derived (never double-appended).
+ *  - An explicit version segment (`/v1`, `/v1beta`, `/v2`, ...) is appended to.
+ *  - Otherwise `pathMode` decides: `none` → `{base}/models`, `v1` →
+ *    `{base}/v1/models`, `auto` → tries the remembered `preferredStyle` first
+ *    (default `/v1`), then the other one as a 404 fallback.
+ */
+export function resolveApiEndpoints({ apiUrl, pathMode = 'auto', preferredStyle = '' } = {}) {
+    const raw = trimTrailingSlashes(apiUrl);
     if (!raw) {
-        throw new IntegrationError('翻译 API 地址为空。', {
-            code: 'translation-config',
-            hint: '在设置页填写 OpenAI 兼容地址，例如 http://127.0.0.1:8080/v1。',
-        });
+        return { ok: false, error: '副 API 地址为空。', hint: '在设置页填写 Base URL，例如 https://example.com 或 https://example.com/v1。' };
     }
-    if (/\/chat\/completions$/i.test(raw)) return raw;
-    if (/\/v1$/i.test(raw)) return `${raw}/chat/completions`;
-    if (/\/v1\//i.test(raw)) return `${raw.replace(/\/+$/, '')}/chat/completions`;
+    let parsed;
     try {
-        const parsed = new URL(raw);
-        if (!parsed.pathname || parsed.pathname === '/') {
-            return `${parsed.origin}/v1/chat/completions`;
-        }
-        return `${raw}/chat/completions`;
+        parsed = new URL(raw);
     } catch {
-        throw new IntegrationError(`翻译 API 地址格式不正确：${raw}`, {
-            code: 'translation-config',
+        return { ok: false, error: `副 API 地址格式不正确：${raw}`, hint: '地址需要以 http:// 或 https:// 开头。' };
+    }
+    if (!/^https?:$/i.test(parsed.protocol)) {
+        return { ok: false, error: `副 API 地址只支持 http/https：${raw}` };
+    }
+    const mode = AI_PATH_MODES.includes(pathMode) ? pathMode : 'auto';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const baseWithPath = `${parsed.origin}${cleanPath}`;
+    const preferred = ['none', 'v1'].includes(preferredStyle) ? preferredStyle : '';
+    const finish = (candidates, extra = {}) => {
+        const unique = [];
+        const seen = new Set();
+        for (const candidate of candidates) {
+            if (seen.has(candidate.modelsUrl)) continue;
+            seen.add(candidate.modelsUrl);
+            unique.push(candidate);
+        }
+        return {
+            ok: true,
+            input: raw,
+            baseUrl: baseWithPath,
+            basePath: cleanPath,
+            mode,
+            preferredStyle: preferred,
+            candidates: unique,
+            style: unique[0].style,
+            modelsUrl: unique[0].modelsUrl,
+            chatUrl: unique[0].chatUrl,
+            ...extra,
+        };
+    };
+    if (/\/chat\/completions$/i.test(cleanPath)) {
+        const parent = cleanPath.replace(/\/chat\/completions$/i, '');
+        const parentUrl = `${parsed.origin}${parent}`;
+        return finish([{ style: 'explicit', modelsUrl: `${parentUrl}/models`, chatUrl: `${parsed.origin}${cleanPath}` }], { fullPath: 'chat', explicitVersion: VERSION_SEGMENT_RE.test(cleanPath) });
+    }
+    if (/\/models$/i.test(cleanPath)) {
+        const parent = cleanPath.replace(/\/models$/i, '');
+        const parentUrl = `${parsed.origin}${parent}`;
+        return finish([{ style: 'explicit', modelsUrl: `${parsed.origin}${cleanPath}`, chatUrl: `${parentUrl}/chat/completions` }], { fullPath: 'models', explicitVersion: VERSION_SEGMENT_RE.test(cleanPath) });
+    }
+    if (VERSION_SEGMENT_RE.test(cleanPath)) {
+        return finish([{ style: 'explicit', modelsUrl: `${baseWithPath}/models`, chatUrl: `${baseWithPath}/chat/completions` }], { fullPath: '', explicitVersion: true });
+    }
+    if (mode === 'none') return finish([buildEndpointCandidate('none', baseWithPath, cleanPath)], { fullPath: '', explicitVersion: false });
+    if (mode === 'v1') return finish([buildEndpointCandidate('v1', baseWithPath, cleanPath)], { fullPath: '', explicitVersion: false });
+    const order = preferred === 'none' ? ['none', 'v1'] : ['v1', 'none'];
+    return finish(order.map((style) => buildEndpointCandidate(style, baseWithPath, cleanPath)), { fullPath: '', explicitVersion: false });
+}
+
+export function formatApiEndpointsPreview(resolved) {
+    if (!resolved?.ok) return resolved?.error || '副 API 地址格式不正确。';
+    const suffix = resolved.candidates.length > 1 ? '（自动探测：404 时自动回退另一种路径）' : '';
+    return `模型接口：${resolved.modelsUrl} ｜ 对话接口：${resolved.chatUrl}${suffix}`;
+}
+
+/**
+ * Human-readable summary of the currently active AI route, used by the badges
+ * at the top of every AI dialog and by the settings panel.
+ */
+export function describeAiRoute(config = null) {
+    const cfg = config || getTranslationSettings();
+    if (cfg?.provider === 'api') {
+        const model = String(cfg.model || '').trim() || '未填写模型';
+        return { provider: 'api', model, short: `副 API · ${model}`, text: `当前 AI：副 API · ${model}` };
+    }
+    return { provider: 'llm', model: '', short: '酒馆当前 LLM', text: '当前 AI：酒馆当前 LLM' };
+}
+
+/**
+ * Normalizes the many `/models` payload shapes used by OpenAI-compatible
+ * relays: `{ data: [{ id }] }`, `{ models: [...] }`, plain string arrays, etc.
+ * Returns a de-duplicated, naturally sorted list of model ids.
+ */
+export function normalizeModelListPayload(payload) {
+    const raw = [];
+    const push = (item) => {
+        if (item === null || item === undefined) return;
+        if (typeof item === 'string') {
+            raw.push(item);
+            return;
+        }
+        if (typeof item === 'object') {
+            const value = item.id ?? item.name ?? item.model ?? item.value ?? item.slug ?? item.display_name;
+            if (typeof value === 'string') raw.push(value);
+        }
+    };
+    if (Array.isArray(payload)) payload.forEach(push);
+    else if (payload && typeof payload === 'object') {
+        if (Array.isArray(payload.data)) payload.data.forEach(push);
+        if (Array.isArray(payload.models)) payload.models.forEach(push);
+        if (Array.isArray(payload.result)) payload.result.forEach(push);
+        if (Array.isArray(payload.list)) payload.list.forEach(push);
+    }
+    const map = new Map();
+    for (const value of raw) {
+        const clean = String(value).trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (!map.has(key)) map.set(key, clean);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
+}
+
+export function classifySecondaryApiHttpError(status, text, url = '') {
+    const snippet = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    if (status === 401 || status === 403) {
+        return new IntegrationError(`副 API 鉴权失败（HTTP ${status}）：Key 无效或无权限。`, {
+            code: 'auth',
+            status,
+            url,
+            details: snippet,
+            hint: '请检查 API Key 是否正确填写，以及该 Key 是否有权限访问所选模型。',
         });
     }
+    if (status === 404 || (status >= 400 && PATH_NOT_FOUND_RE.test(snippet))) {
+        return new IntegrationError(`404 路径不匹配：${url || '接口地址'}（建议切换路径模式）`, {
+            code: 'path-not-found',
+            status,
+            url,
+            details: snippet,
+            hint: '在「全局 AI / 副 API 设置」里切换「路径模式」：自动探测 / 不补 /v1 / 自动补 /v1。',
+        });
+    }
+    return new IntegrationError(`副 API 返回 HTTP ${status}：${snippet || '无响应内容'}`, {
+        code: 'api-http',
+        status,
+        url,
+        details: snippet,
+    });
+}
+
+function classifySecondaryApiNetworkError(error, url, action) {
+    if (error instanceof IntegrationError) return error;
+    if (error?.name === 'AbortError') {
+        return new IntegrationError(`${action}超时：${url}`, { code: 'timeout', url, cause: error });
+    }
+    return new IntegrationError(`连接副 API 失败（跨域 CORS / 网络不通）：${error?.message || error}`, {
+        code: 'network',
+        url,
+        cause: error,
+        hint: `请确认 ${url} 可访问；浏览器跨域时需要在副 API 服务端允许 CORS（Access-Control-Allow-Origin）。`,
+    });
+}
+
+/**
+ * GET `/models` with Bearer auth, following the same path candidates as chat
+ * completions. In auto mode a 404 on `/v1/models` automatically retries
+ * `{base}/models` (and vice versa) and reports which style succeeded so the
+ * caller can persist it.
+ */
+export async function fetchModelList({
+    apiUrl,
+    apiKey = '',
+    pathMode = 'auto',
+    preferredStyle = '',
+    timeoutMs = 20000,
+    fetchImpl = null,
+} = {}) {
+    const resolved = resolveApiEndpoints({ apiUrl, pathMode, preferredStyle });
+    if (!resolved.ok) {
+        throw new IntegrationError(resolved.error, { code: 'translation-config', hint: resolved.hint || '' });
+    }
+    const fetchFn = fetchImpl || globalThis.fetch;
+    if (typeof fetchFn !== 'function') {
+        throw new IntegrationError('当前环境不支持 fetch，无法拉取模型列表。', { code: 'network' });
+    }
+    const seconds = Math.max(1, Math.round(Number(timeoutMs) / 1000) || 20);
+    const attempts = [];
+    let lastError = null;
+    for (let index = 0; index < resolved.candidates.length; index += 1) {
+        const candidate = resolved.candidates[index];
+        const hasNext = index < resolved.candidates.length - 1;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const response = await fetchFn(candidate.modelsUrl, {
+                method: 'GET',
+                headers: {
+                    Accept: 'application/json',
+                    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+                },
+                signal: controller.signal,
+                credentials: 'omit',
+            });
+            const text = await response.text();
+            attempts.push({ url: candidate.modelsUrl, status: response.status });
+            if (!response.ok) {
+                const error = classifySecondaryApiHttpError(response.status, text, candidate.modelsUrl);
+                if (error.code === 'path-not-found' && hasNext) {
+                    lastError = error;
+                    continue;
+                }
+                throw error;
+            }
+            let payload;
+            try {
+                payload = JSON.parse(text);
+            } catch {
+                throw new IntegrationError(`模型列表接口返回的不是 JSON：${candidate.modelsUrl}`, {
+                    code: 'bad-json',
+                    url: candidate.modelsUrl,
+                    details: text.slice(0, 200),
+                });
+            }
+            const models = normalizeModelListPayload(payload);
+            if (!models.length) {
+                throw new IntegrationError(`模型列表接口返回为空：${candidate.modelsUrl}`, {
+                    code: 'empty-models',
+                    url: candidate.modelsUrl,
+                    hint: '该中转站可能不提供 /models；可以手动填写模型名。',
+                });
+            }
+            return {
+                ok: true,
+                models,
+                style: candidate.style,
+                modelsUrl: candidate.modelsUrl,
+                chatUrl: candidate.chatUrl,
+                attempts,
+                autoResolved: resolved.mode === 'auto' && resolved.candidates.length > 1,
+            };
+        } catch (error) {
+            if (error instanceof IntegrationError) {
+                if (error.code === 'path-not-found' && hasNext) {
+                    lastError = error;
+                    continue;
+                }
+                throw error;
+            }
+            const wrapped = classifySecondaryApiNetworkError(error, candidate.modelsUrl, '拉取模型列表');
+            if (wrapped.code === 'timeout') {
+                throw new IntegrationError(`拉取模型列表超时（${seconds} 秒）：${candidate.modelsUrl}`, {
+                    code: 'timeout',
+                    url: candidate.modelsUrl,
+                    cause: error,
+                });
+            }
+            throw wrapped;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    throw lastError || new IntegrationError('拉取模型列表失败：没有可用接口路径。', { code: 'not-found' });
+}
+
+function clampTemperature(value, fallback) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.min(2, Math.max(0, num));
+}
+
+function resolveMaxTokens(value, fallback = 2048) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return fallback;
+    return Math.min(8192, Math.max(16, Math.round(num)));
 }
 
 function extractChatCompletionText(payload) {
@@ -193,77 +470,205 @@ function extractChatCompletionText(payload) {
 }
 
 /**
- * Calls the optional OpenAI-compatible endpoint configured in Settings.
- * @returns {Promise<string>} raw model text
+ * Low-level OpenAI-compatible chat completion request. Always called through
+ * `requestAiCompletion()` so routing / fallback stays in one place.
  */
-export async function generateWithTranslationApi(prompt, config, options = {}) {
-    const url = buildChatCompletionsUrl(config?.apiUrl);
-    const model = String(config?.model || '').trim();
+async function callSecondaryApi({
+    systemPrompt = '',
+    userPrompt = '',
+    temperature = null,
+    maxTokens = null,
+    timeoutMs = null,
+    config = null,
+    hooks = null,
+    taskName = 'AI',
+} = {}) {
+    const cfg = config || getTranslationSettings();
+    const resolved = resolveApiEndpoints({
+        apiUrl: cfg.apiUrl,
+        pathMode: cfg.pathMode,
+        preferredStyle: cfg.apiPathStyle,
+    });
+    if (!resolved.ok) {
+        throw new IntegrationError(resolved.error, { code: 'translation-config', hint: resolved.hint || '' });
+    }
+    const model = String(cfg.model || '').trim();
     if (!model) {
-        throw new IntegrationError('翻译 API 的模型名称为空。', {
+        throw new IntegrationError('副 API 的模型名称为空。', {
             code: 'translation-config',
-            hint: '请在设置页填写模型名（例如 qwen2.5:7b 或 gpt-4o-mini）。',
+            hint: '请在「全局 AI / 副 API 设置」里填写模型名，或点击「拉取模型」选择。',
         });
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45000);
-    try {
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                ...(config?.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
-            },
-            body: JSON.stringify({
-                model,
-                messages: [
-                    { role: 'system', content: String(options?.systemPrompt || '').trim() || buildSystemInstruction(config) },
-                    { role: 'user', content: String(prompt ?? '') },
-                ],
-                temperature: 0.2,
-                max_tokens: Math.min(4000, Math.max(200, Number(options?.maxTokens) || 500)),
-            }),
-            signal: controller.signal,
-            credentials: 'omit',
-        });
-        const text = await response.text();
-        if (!response.ok) {
-            throw new IntegrationError(`翻译 API 返回 HTTP ${response.status}：${text.slice(0, 300)}`, {
-                code: 'translation-api',
-                hint: '请检查地址、模型名和 Key；如果浏览器跨域拦截，给翻译服务开启 CORS。',
-            });
-        }
-        let payload;
+    const seconds = Math.max(5, Math.min(600, Number(cfg.timeoutSec) || 60));
+    const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : seconds * 1000;
+    const body = {
+        model,
+        messages: [
+            ...(String(systemPrompt || '').trim() ? [{ role: 'system', content: String(systemPrompt).trim() }] : []),
+            { role: 'user', content: String(userPrompt ?? '') },
+        ],
+        temperature: clampTemperature(temperature ?? cfg.temperature, 0.3),
+        max_tokens: resolveMaxTokens(maxTokens ?? cfg.maxTokens, 2048),
+    };
+    let lastError = null;
+    for (let index = 0; index < resolved.candidates.length; index += 1) {
+        const candidate = resolved.candidates[index];
+        const hasNext = index < resolved.candidates.length - 1;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), effectiveTimeout);
         try {
-            payload = JSON.parse(text);
-        } catch {
-            throw new IntegrationError('翻译 API 返回的不是 JSON。', { code: 'translation-api', details: text.slice(0, 300) });
+            const response = await fetch(candidate.chatUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+                },
+                body: JSON.stringify(body),
+                signal: controller.signal,
+                credentials: 'omit',
+            });
+            const text = await response.text();
+            if (!response.ok) {
+                const error = classifySecondaryApiHttpError(response.status, text, candidate.chatUrl);
+                if (error.code === 'path-not-found' && hasNext) {
+                    lastError = error;
+                    continue;
+                }
+                throw error;
+            }
+            let payload;
+            try {
+                payload = JSON.parse(text);
+            } catch {
+                throw new IntegrationError('副 API 返回的不是 JSON。', {
+                    code: 'api-http',
+                    url: candidate.chatUrl,
+                    details: text.slice(0, 300),
+                });
+            }
+            const content = extractChatCompletionText(payload);
+            if (!String(content || '').trim()) {
+                throw new IntegrationError('副 API 返回内容为空。', {
+                    code: 'empty-response',
+                    url: candidate.chatUrl,
+                    details: text.slice(0, 300),
+                });
+            }
+            if (hooks?.onPathResolved && resolved.mode === 'auto' && resolved.candidates.length > 1 && candidate.style !== cfg.apiPathStyle) {
+                try {
+                    hooks.onPathResolved(candidate.style);
+                } catch {
+                    // persistence failure must not break the AI response
+                }
+            }
+            return content;
+        } catch (error) {
+            if (error instanceof IntegrationError) {
+                if (error.code === 'path-not-found' && hasNext) {
+                    lastError = error;
+                    continue;
+                }
+                throw error;
+            }
+            const wrapped = classifySecondaryApiNetworkError(error, candidate.chatUrl, '副 API 请求');
+            if (wrapped.code === 'timeout') {
+                throw new IntegrationError(`副 API 请求超时（${Math.round(effectiveTimeout / 1000)} 秒）。`, {
+                    code: 'timeout',
+                    url: candidate.chatUrl,
+                    cause: error,
+                    hint: '可在「全局 AI / 副 API 设置」中调大「请求超时（秒）」。',
+                });
+            }
+            throw wrapped;
+        } finally {
+            clearTimeout(timer);
         }
-        const content = extractChatCompletionText(payload);
-        if (!content) {
-            throw new IntegrationError('翻译 API 返回内容为空。', { code: 'translation-api' });
-        }
-        return content;
-    } catch (error) {
-        if (error instanceof IntegrationError) throw error;
-        if (error?.name === 'AbortError') {
-            throw new IntegrationError('翻译 API 请求超时（45 秒）。', { code: 'translation-timeout' });
-        }
-        throw new IntegrationError(`连接翻译 API 失败：${error?.message || error}`, {
-            code: 'translation-network',
-            hint: `请确认 ${url} 可访问；跨域时需要在翻译服务端允许 CORS。`,
-            cause: error,
-        });
-    } finally {
-        clearTimeout(timer);
     }
+    throw lastError || new IntegrationError('副 API 请求失败：没有可用接口路径。', { code: 'not-found' });
+}
+
+function resolveResponseLength(responseLength, maxTokens) {
+    const explicit = Number(responseLength);
+    if (Number.isFinite(explicit) && explicit > 0) return Math.round(explicit);
+    const fromMax = Number(maxTokens);
+    if (Number.isFinite(fromMax) && fromMax > 0) return Math.min(2048, Math.max(128, Math.round(fromMax)));
+    return 800;
 }
 
 /**
- * Dispatches a structured (system + user) prompt to whichever LLM provider the
- * user configured for the extension: SillyTavern's quiet prompt or the
- * optional OpenAI-compatible endpoint. Used by the character/wardrobe
- * extraction engine and style conversion.
+ * Unified AI dispatch entry used by every AI feature in the extension.
+ *
+ * Routing:
+ *  - `translation.provider === 'api'` → secondary OpenAI-compatible API only.
+ *    Never silently falls back unless `translation.fallbackToLLM === true`; in
+ *    that case the failure triggers `hooks.onFallback` (UI shows a Toast) and
+ *    the prompt is retried through SillyTavern's `generateQuietPrompt`.
+ *  - `translation.provider === 'llm'` → SillyTavern `generateQuietPrompt`.
+ *
+ * @returns {Promise<string>} raw model text
+ */
+export async function requestAiCompletion({
+    systemPrompt = '',
+    userPrompt = '',
+    temperature = null,
+    maxTokens = null,
+    timeoutMs = null,
+    taskName = 'AI',
+    config = null,
+    responseLength = null,
+    quietName = 'Comfy Prompt Studio',
+    allowFallback = true,
+    hooks = null,
+} = {}) {
+    const cfg = config || getTranslationSettings();
+    const provider = cfg?.provider === 'api' ? 'api' : 'llm';
+    const system = String(systemPrompt ?? '').trim();
+    const user = String(userPrompt ?? '').trim();
+    const prompt = [system, user].filter(Boolean).join('\n\n');
+    if (provider === 'api') {
+        try {
+            return await callSecondaryApi({ systemPrompt: system, userPrompt: user, temperature, maxTokens, timeoutMs, config: cfg, hooks, taskName });
+        } catch (error) {
+            if (allowFallback && cfg?.fallbackToLLM === true) {
+                try {
+                    hooks?.onFallback?.({ error, taskName, provider, model: String(cfg.model || '').trim() || '未填写模型' });
+                } catch {
+                    // ignore hook errors
+                }
+                return generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+            }
+            throw error;
+        }
+    }
+    return generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+}
+
+/**
+ * Legacy API-only helper (kept for compatibility). Delegates to the unified
+ * dispatcher with the secondary API forced on and fallback disabled.
+ * @returns {Promise<string>} raw model text
+ */
+export async function generateWithTranslationApi(prompt, config, options = {}) {
+    const cfg = { ...(config || getTranslationSettings()), provider: 'api', fallbackToLLM: false };
+    return requestAiCompletion({
+        systemPrompt: options?.systemPrompt ?? cfg.systemPrompt ?? '',
+        userPrompt: String(prompt ?? ''),
+        temperature: options?.temperature ?? 0.2,
+        maxTokens: options?.maxTokens ?? 500,
+        timeoutMs: options?.timeoutMs ?? 45000,
+        taskName: options?.taskName || '副 API',
+        config: cfg,
+        responseLength: 400,
+        quietName: options?.quietName || 'Comfy Prompt Studio Translate',
+        allowFallback: false,
+        hooks: options?.hooks || null,
+    });
+}
+
+/**
+ * Structured (system + user) completion through the unified dispatcher.
+ * Used by extraction / style conversion.
  * @returns {Promise<string>} raw model text
  */
 export async function generateWithConfiguredLLM({
@@ -272,44 +677,94 @@ export async function generateWithConfiguredLLM({
     responseLength = 1200,
     config = null,
     quietName = 'Comfy Prompt Studio Extract',
+    temperature = null,
+    maxTokens = null,
+    timeoutMs = null,
+    hooks = null,
+    taskName = '',
+    allowFallback = true,
 } = {}) {
-    const cfg = config || {};
-    const system = String(systemPrompt || '').trim();
-    const user = String(userPrompt || '').trim();
-    if (cfg?.provider === 'api') {
-        return generateWithTranslationApi(user, { ...cfg, systemPrompt: system || cfg.systemPrompt }, {
-            systemPrompt: system || cfg.systemPrompt,
-            maxTokens: Math.max(800, Number(responseLength) || 1200),
-        });
-    }
-    const prompt = system ? `${system}\n\n${user}` : user;
-    return generateWithSTLLM(prompt, { responseLength, quietName });
+    const cfg = config || getTranslationSettings();
+    const effectiveMaxTokens = maxTokens ?? Math.max(800, Number(responseLength) || 1200);
+    return requestAiCompletion({
+        systemPrompt,
+        userPrompt,
+        temperature,
+        maxTokens: effectiveMaxTokens,
+        timeoutMs,
+        taskName: taskName || '提取/改写',
+        config: cfg,
+        responseLength,
+        quietName,
+        allowFallback,
+        hooks,
+    });
 }
 
-async function translateThroughProvider(prompt, config) {
-    if (config?.provider === 'api') {
-        return generateWithTranslationApi(prompt, config);
-    }
-    return generateWithSTLLM(prompt, { responseLength: 400, quietName: 'Comfy Prompt Studio Translate' });
+/**
+ * Sends a tiny handshake request to the currently routed provider and reports
+ * the measured round-trip time. Never falls back: the point is to test the
+ * configured service itself.
+ * @returns {Promise<{ok: true, provider: string, model: string, elapsedMs: number, text: string, label: string}>}
+ */
+export async function testAiConnection({ config = null, hooks = null } = {}) {
+    const cfg = config || getTranslationSettings();
+    const route = describeAiRoute(cfg);
+    const started = Date.now();
+    const text = await requestAiCompletion({
+        systemPrompt: 'You are a connectivity test. Reply with OK only.',
+        userPrompt: 'ping',
+        temperature: 0,
+        maxTokens: 32,
+        timeoutMs: Math.min(60000, Math.max(5000, (Number(cfg?.timeoutSec) || 60) * 1000)),
+        taskName: '连接测试',
+        config: cfg,
+        responseLength: 32,
+        quietName: 'Comfy Prompt Studio Ping',
+        allowFallback: false,
+        hooks,
+    });
+    const elapsedMs = Math.max(1, Date.now() - started);
+    const seconds = (elapsedMs / 1000).toFixed(1);
+    const model = route.provider === 'api' ? String(cfg.model || '').trim() : '酒馆当前 LLM';
+    return {
+        ok: true,
+        provider: route.provider,
+        model,
+        elapsedMs,
+        text,
+        label: `连接成功 · ${model} · ${seconds}s`,
+    };
 }
 
 /**
  * Translates free text into one or more English/Danbooru tags.
  * @returns {Promise<{tags: string[], raw: string}>}
  */
-export async function translateTextToTags(text, config) {
+export async function translateTextToTags(text, config, hooks = null) {
     const input = String(text ?? '').trim();
     if (!input) {
         throw new IntegrationError('要翻译的内容为空。', { code: 'translation-input' });
     }
-    const prompt = [
-        buildSystemInstruction(config),
+    const cfg = config || getTranslationSettings();
+    const systemPrompt = buildSystemInstruction(cfg);
+    const userPrompt = [
         'Translate the following phrase into concise English Danbooru image tags.',
         'Prefer tags commonly used on Danbooru. Output comma-separated tags only.',
         '',
         `Text: ${input}`,
     ].join('\n');
-    const raw = await translateThroughProvider(prompt, config);
+    const raw = await requestAiCompletion({
+        systemPrompt,
+        userPrompt,
+        temperature: 0.2,
+        maxTokens: 500,
+        taskName: '翻译标签',
+        config: cfg,
+        responseLength: 400,
+        quietName: 'Comfy Prompt Studio Translate',
+        hooks,
+    });
     const tags = cleanLlmTagOutput(raw);
     if (!tags.length) {
         throw new IntegrationError(`翻译服务返回的结果里没有可用英文标签：${raw.slice(0, 200)}`, {
@@ -334,23 +789,34 @@ function parseNumberedTranslations(raw, expectedCount) {
 }
 
 /**
- * Batched translation for the editor's Chinese capsules. One LLM/API request is
- * used for all items; results keep the original order.
+ * Batched translation for the editor's Chinese capsules. One request is used
+ * for all items; results keep the original order.
  * @param {string[]} items
  * @returns {Promise<{translations: string[], warnings: string[]}>}
  */
-export async function translateTagList(items, config) {
+export async function translateTagList(items, config, hooks = null) {
     const list = (items || []).map((item) => String(item ?? '').trim());
     if (!list.length) return { translations: [], warnings: [] };
-    const prompt = [
-        buildSystemInstruction(config),
+    const cfg = config || getTranslationSettings();
+    const systemPrompt = buildSystemInstruction(cfg);
+    const userPrompt = [
         'Translate each numbered Chinese expression into one concise English Danbooru image tag.',
         'Keep the same numbering. Output exactly one line per input in the form "1. english tag".',
         'Do not add explanations.',
         '',
         ...list.map((item, index) => `${index + 1}. ${item}`),
     ].join('\n');
-    const raw = await translateThroughProvider(prompt, config);
+    const raw = await requestAiCompletion({
+        systemPrompt,
+        userPrompt,
+        temperature: 0.2,
+        maxTokens: 600,
+        taskName: '翻译标签列表',
+        config: cfg,
+        responseLength: 400,
+        quietName: 'Comfy Prompt Studio Translate',
+        hooks,
+    });
     let translations = parseNumberedTranslations(raw, list.length);
     if (translations.filter(Boolean).length === 0) {
         // Fall back to line/comma zip for models that ignore numbering.
@@ -376,7 +842,7 @@ export async function translateTagList(items, config) {
 /**
  * AI assisted tag selection from the user's existing tag library.
  */
-export async function aiComposeTags({ chatCount = 6, libraryTags = [], currentTags = [], config = null } = {}) {
+export async function aiComposeTags({ chatCount = 6, libraryTags = [], currentTags = [], config = null, hooks = null } = {}) {
     const { excerpt, characterName, messages } = getRecentChatExcerpt(chatCount);
     if (!excerpt) {
         throw new IntegrationError('当前聊天没有可用消息，无法读取剧情。', { code: 'no-chat' });
@@ -387,12 +853,14 @@ export async function aiComposeTags({ chatCount = 6, libraryTags = [], currentTa
     }
     const limited = allowed.slice(0, 500);
     const allowedList = limited.map((tag) => `${tag.en}${tag.zh ? ` = ${tag.zh}` : ''}`).join('\n');
-    const prompt = [
+    const systemPrompt = [
         'You are selecting Danbooru image prompt tags for a roleplay scene.',
-        `Current character/group: ${characterName}`,
         'Read the chat excerpt and choose 10 to 20 tags that describe the visible scene, character appearance, pose, composition, lighting and atmosphere.',
         'You MUST choose tags only from the allowed library below. Do not invent tags. Do not include opinions.',
         'Return only comma-separated English tags on one line.',
+    ].join('\n');
+    const userPrompt = [
+        `Current character/group: ${characterName}`,
         currentTags.length ? `Tags already in the editor (avoid repeating them): ${currentTags.join(', ')}` : '',
         '',
         'Allowed tag library:',
@@ -401,7 +869,18 @@ export async function aiComposeTags({ chatCount = 6, libraryTags = [], currentTa
         'Chat excerpt:',
         excerpt,
     ].filter(Boolean).join('\n');
-    const raw = await generateWithSTLLM(prompt, { responseLength: 500, quietName: 'Comfy Prompt Studio AI Tags' });
+    const cfg = config || getTranslationSettings();
+    const raw = await requestAiCompletion({
+        systemPrompt,
+        userPrompt,
+        temperature: 0.4,
+        maxTokens: 600,
+        taskName: 'AI 辅助组词',
+        config: cfg,
+        responseLength: 500,
+        quietName: 'Comfy Prompt Studio AI Tags',
+        hooks,
+    });
     const candidates = cleanLlmTagOutput(raw);
     const index = new Map();
     for (const tag of limited) {

@@ -394,6 +394,9 @@ export function initSettings({ force = false } = {}) {
     merged.randomRules = normalizeRandomRules(
         isPlainObject(current?.randomRules) ? current.randomRules : merged.randomRules,
     );
+    // Global AI / secondary API settings: fills new fields while preserving
+    // legacy apiUrl / apiKey / model / systemPrompt / provider.
+    merged.translation = normalizeTranslationSettings(merged.translation);
     const settings = ensureActiveReferences(merged);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ctx.extensionSettings[MODULE_NAME] = settings;
@@ -843,9 +846,38 @@ export function getTranslationSettings() {
     return getSettings().translation;
 }
 
+/**
+ * Normalizes the global AI / secondary API settings while keeping every field
+ * the user already saved in older versions (apiUrl / apiKey / model /
+ * systemPrompt / provider). Unknown extra keys are preserved.
+ */
+export function normalizeTranslationSettings(input) {
+    const raw = isPlainObject(input) ? input : {};
+    const defaults = DEFAULT_TRANSLATION || {};
+    const models = Array.isArray(raw.models)
+        ? Array.from(new Set(raw.models.map((item) => String(item ?? '').trim()).filter(Boolean)))
+        : [];
+    return {
+        ...raw,
+        provider: raw.provider === 'api' ? 'api' : 'llm',
+        apiUrl: String(raw.apiUrl ?? defaults.apiUrl ?? ''),
+        apiKey: String(raw.apiKey ?? ''),
+        model: String(raw.model ?? ''),
+        systemPrompt: String(raw.systemPrompt ?? defaults.systemPrompt ?? ''),
+        pathMode: ['auto', 'none', 'v1'].includes(raw.pathMode) ? raw.pathMode : 'auto',
+        apiPathStyle: ['none', 'v1'].includes(raw.apiPathStyle) ? raw.apiPathStyle : '',
+        fallbackToLLM: raw.fallbackToLLM === true,
+        maxTokens: clampNumber(raw.maxTokens, 64, 8192, Number(defaults.maxTokens) || 2048),
+        temperature: clampNumber(raw.temperature, 0, 2, Number.isFinite(Number(defaults.temperature)) ? Number(defaults.temperature) : 0.3),
+        timeoutSec: clampNumber(raw.timeoutSec, 5, 600, Number(defaults.timeoutSec) || 60),
+        models,
+        modelsFetchedAt: Number.isFinite(Number(raw.modelsFetchedAt)) ? Number(raw.modelsFetchedAt) : 0,
+    };
+}
+
 export function saveTranslationSettings(patch) {
     const settings = getSettings();
-    settings.translation = { ...settings.translation, ...patch };
+    settings.translation = normalizeTranslationSettings({ ...settings.translation, ...(patch || {}) });
     saveSettingsSoon();
     notifySettingsChange('translation');
     return settings.translation;
@@ -964,6 +996,7 @@ export function getDraftText() {
 export function replaceSettings(nextSettings) {
     const settings = mergeDefaults(buildDefaultSettings(), nextSettings);
     settings.randomRules = normalizeRandomRules(nextSettings?.randomRules || settings.randomRules);
+    settings.translation = normalizeTranslationSettings(settings.translation);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ensureActiveReferences(settings);
     const ctx = getStoreContext();
