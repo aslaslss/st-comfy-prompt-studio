@@ -96,3 +96,26 @@ export const DEFAULT_TRANSLATION = {
     models: [],
     modelsFetchedAt: 0,
 };
+
+/**
+ * Default shape of one saved API profile. Profiles are stored in
+ * extensionSettings[st-comfy-prompt-studio].apiProfiles keyed by id; the
+ * active one mirrors the live `translation` + `ui.aiChatCount` settings.
+ */
+export const DEFAULT_API_PROFILE = {
+    id: 'api_default',
+    name: '默认 API 配置',
+    provider: 'llm',
+    apiUrl: 'http://127.0.0.1:8080/v1',
+    pathMode: 'auto',
+    detectedPathMode: '',
+    apiKey: '',
+    model: '',
+    cachedModels: [],
+    maxTokens: 2048,
+    temperature: 0.3,
+    timeoutSec: 60,
+    recentChatCount: 6,
+    systemPrompt: 'Return only comma-separated Danbooru tags in English. No explanations, no quotes, no markdown.',
+    fallbackToStLlm: false,
+};

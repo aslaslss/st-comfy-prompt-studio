@@ -7,7 +7,8 @@
 .cps-overlay,
 .cps-modal-overlay,
 .cps-dialog-overlay,
-.cps-toast-stack {
+.cps-toast-stack,
+.cps-ac-popup {
     --cps-bg: #0b0e13;
     --cps-bg-raised: #10151e;
     --cps-panel: #121824;
@@ -39,7 +40,8 @@
 .cps-overlay.cps-theme-light,
 .cps-light-theme .cps-dialog-overlay,
 .cps-light-theme .cps-modal-overlay,
-.cps-light-theme .cps-toast-stack {
+.cps-light-theme .cps-toast-stack,
+.cps-light-theme .cps-ac-popup {
     --cps-bg: #eae6dc;
     --cps-bg-raised: #f3efe7;
     --cps-panel: #f8f5ee;
@@ -75,7 +77,8 @@ body.cps-body-lock .cps-overlay {
 .cps-overlay,
 .cps-modal-overlay,
 .cps-dialog-overlay,
-.cps-toast-stack {
+.cps-toast-stack,
+.cps-ac-popup {
     font-family: var(--cps-font);
     color: var(--cps-ink);
     box-sizing: border-box;
@@ -86,7 +89,11 @@ body.cps-body-lock .cps-overlay {
 .cps-overlay *::after,
 .cps-modal-overlay *,
 .cps-dialog-overlay *,
-.cps-toast-stack * {
+.cps-toast-stack *,
+.cps-ac-popup,
+.cps-ac-popup *,
+.cps-ac-popup *::before,
+.cps-ac-popup *::after {
     box-sizing: border-box;
 }
 
@@ -97,7 +104,8 @@ body.cps-body-lock .cps-overlay {
 .cps-overlay {
     position: fixed;
     inset: 0;
-    z-index: 19000;
+    z-index: 99990 !important;
+    isolation: isolate;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -106,6 +114,16 @@ body.cps-body-lock .cps-overlay {
         radial-gradient(ellipse at 18% 8%, rgba(224, 163, 93, 0.1), transparent 42%),
         radial-gradient(ellipse at 85% 95%, rgba(134, 199, 190, 0.08), transparent 40%),
         rgba(2, 4, 8, 0.66);
+}
+
+/* The workbench root is always portaled to document.body as its last child;
+   this explicit rule keeps it above SillyTavern 1.19 mobile chrome
+   (#sheld / #top-bar / #top-settings-holder / drawers). */
+#cps-root.cps-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99990 !important;
+    isolation: isolate;
 }
 
 .cps-overlay[hidden] {
@@ -2360,7 +2378,7 @@ body.cps-body-lock .cps-overlay {
 .cps-dialog-overlay {
     position: fixed;
     inset: 0;
-    z-index: 21000;
+    z-index: 99995 !important;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2493,7 +2511,7 @@ body.cps-body-lock .cps-overlay {
     position: fixed;
     right: 18px;
     bottom: 18px;
-    z-index: 30000;
+    z-index: 99999 !important;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -3116,7 +3134,7 @@ body.cps-body-lock .cps-overlay {
 /* Prompt autocomplete popup */
 .cps-ac-popup {
     position: fixed;
-    z-index: 20500;
+    z-index: 99999 !important;
     display: flex;
     flex-direction: column;
     padding: 4px;
@@ -3393,7 +3411,7 @@ body.cps-body-lock .cps-overlay {
 .cps-modal-overlay {
     position: fixed;
     inset: 0;
-    z-index: 22000;
+    z-index: 99995 !important;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -4594,14 +4612,16 @@ body.cps-body-lock .cps-overlay {
 .cps-overlay,
 .cps-dialog-overlay,
 .cps-modal-overlay,
-.cps-toast-stack {
+.cps-toast-stack,
+.cps-ac-popup {
     color-scheme: dark;
 }
 
 .cps-overlay.cps-theme-light,
 .cps-light-theme .cps-dialog-overlay,
 .cps-light-theme .cps-modal-overlay,
-.cps-light-theme .cps-toast-stack {
+.cps-light-theme .cps-toast-stack,
+.cps-light-theme .cps-ac-popup {
     color-scheme: light;
 }
 
@@ -6336,7 +6356,7 @@ html body.cps-light-theme .cps-dialog-overlay .cps-extract-source-tabs .cps-sour
     left: 0;
     right: 0;
     top: calc(100% + 4px);
-    z-index: 40;
+    z-index: 99999 !important;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -6512,3 +6532,272 @@ html body.cps-light-theme .cps-dialog-overlay .cps-ai-route-badge {
     }
 }
 
+
+/* ==========================================================================
+   API profile bar (top of settings / global AI section)
+   ========================================================================== */
+
+.cps-api-profile-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 14px;
+    padding: 11px 12px;
+    border: 1px dashed var(--cps-line);
+    border-radius: 12px;
+    background: var(--cps-panel-2);
+}
+
+.cps-api-profile-bar .cps-settings-row {
+    margin: 0;
+}
+
+.cps-api-profile-bar .cps-field {
+    gap: 5px;
+}
+
+.cps-api-profile-note {
+    color: var(--cps-ink-soft);
+    font-size: 11px;
+    line-height: 1.55;
+    word-break: break-word;
+}
+
+/* ==========================================================================
+   Scrollable list guards: flex-column scroll containers must never squash
+   their children (model dropdown, shujuku tables, worldbook rows, wardrobe,
+   packs, presets, LoRA, autocomplete…). Higher specificity beats host CSS.
+   ========================================================================== */
+
+html body .cps-overlay .cps-combo-menu,
+html body .cps-dialog-overlay .cps-combo-menu {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+html body .cps-overlay .cps-combo-menu > .cps-combo-item,
+html body .cps-dialog-overlay .cps-combo-menu > .cps-combo-item,
+.cps-combo-menu > .cps-combo-item {
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    display: block;
+    width: 100%;
+    min-height: 34px !important;
+    height: auto !important;
+    padding: 8px 9px;
+    line-height: 1.4;
+    box-sizing: border-box;
+}
+
+html body .cps-overlay .cps-combo-menu > .cps-combo-empty,
+html body .cps-dialog-overlay .cps-combo-menu > .cps-combo-empty,
+.cps-combo-menu > .cps-combo-empty {
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    line-height: 1.5;
+    box-sizing: border-box;
+}
+
+html body .cps-ac-popup .cps-ac-list > .cps-ac-row,
+.cps-ac-list > .cps-ac-row {
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    min-height: 30px !important;
+    height: auto !important;
+    line-height: 1.4;
+    box-sizing: border-box;
+}
+
+html body .cps-dialog-overlay .cps-extract-table-list > .cps-extract-table,
+html body .cps-overlay .cps-extract-table-list > .cps-extract-table,
+.cps-extract-table-list > .cps-extract-table {
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    min-height: 42px !important;
+    height: auto !important;
+    box-sizing: border-box;
+}
+
+.cps-extract-table-head {
+    min-height: 42px !important;
+    height: auto !important;
+    line-height: 1.45;
+    box-sizing: border-box;
+}
+
+.cps-extract-table > .cps-extract-rows,
+.cps-extract-rows > .cps-extract-row-item,
+.cps-extract-list > .cps-extract-check-row {
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    box-sizing: border-box;
+}
+
+.cps-extract-check-row {
+    min-height: 38px;
+    height: auto;
+    line-height: 1.5;
+    box-sizing: border-box;
+}
+
+.cps-extract-row-item {
+    min-height: 28px;
+    height: auto;
+    line-height: 1.45;
+    box-sizing: border-box;
+}
+
+.cps-preset-list > .cps-preset-item,
+.cps-packs-list > .cps-pack-row,
+.cps-outfit-list > .cps-outfit-card,
+.cps-char-rec-list > .cps-char-rec-item,
+.cps-lora-list > .cps-lora-row,
+.cps-trigger-rule-list > .cps-trigger-rule,
+.cps-character-list > .cps-character-card,
+.cps-outfit-mini-list > .cps-outfit-mini,
+.cps-glossary-list > .cps-glossary-chip,
+.cps-packs-list > .cps-inline-empty,
+.cps-outfit-list > .cps-inline-empty,
+.cps-extract-list > .cps-inline-empty,
+.cps-extract-table-list > .cps-inline-empty,
+.cps-char-rec-list > .cps-inline-empty {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    box-sizing: border-box;
+}
+
+.cps-preset-item {
+    min-height: 40px;
+}
+
+.cps-pack-row {
+    min-height: 44px;
+}
+
+.cps-outfit-card {
+    min-height: 44px;
+}
+
+.cps-outfit-mini {
+    min-height: 40px;
+}
+
+.cps-char-rec-item {
+    min-height: 26px;
+}
+
+.cps-trigger-rule {
+    min-height: 38px;
+}
+
+.cps-tag-grid,
+.cps-picker-grid,
+.cps-random-rule-list,
+.cps-result-images {
+    align-content: start;
+    grid-auto-rows: max-content;
+}
+
+.cps-dialog-body > *,
+.cps-viz-inspector > *,
+.cps-wardrobe-scroll > * {
+    flex-shrink: 0;
+}
+
+.cps-workbench-scroll,
+.cps-settings-scroll,
+.cps-wardrobe-scroll,
+.cps-dialog-body,
+.cps-viz-inspector {
+    overscroll-behavior: contain;
+}
+
+/* Light theme autocomplete portal (mounted on document.body, not inside #cps-root) */
+body.cps-light-theme .cps-ac-popup {
+    box-shadow: 0 18px 46px rgba(58, 46, 26, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.5) inset;
+}
+
+body.cps-light-theme .cps-ac-popup .cps-ac-row.is-active {
+    background: var(--cps-accent-strong);
+    border-color: #6f3a14;
+    color: var(--cps-accent-ink);
+}
+
+body.cps-light-theme .cps-ac-popup .cps-ac-close {
+    background: var(--cps-panel-2);
+    color: var(--cps-ink-soft);
+}
+
+body.cps-light-theme .cps-ac-popup .cps-ac-row.is-active .cps-ac-zh,
+body.cps-light-theme .cps-ac-popup .cps-ac-row.is-active .cps-ac-en {
+    color: var(--cps-accent-ink);
+}
+
+/* ==========================================================================
+   Mobile viewport (<= 768px): full-screen fixed shell with dvh + safe areas
+   ========================================================================== */
+
+@media (max-width: 768px) {
+    #cps-root.cps-overlay,
+    .cps-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        padding: 0;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .cps-overlay .cps-shell {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        max-height: none;
+        min-height: 0;
+        border-radius: 0;
+        border: 0;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        overscroll-behavior: contain;
+    }
+
+    .cps-dialog-overlay .cps-dialog,
+    .cps-modal-overlay .cps-viz {
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        max-height: none;
+        border-radius: 0;
+        border: 0;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        overscroll-behavior: contain;
+    }
+
+    .cps-dialog-overlay .cps-dialog.is-wide {
+        width: 100vw;
+    }
+
+    .cps-api-profile-bar .cps-btn-row {
+        width: 100%;
+    }
+
+    .cps-api-profile-bar .cps-btn-row .cps-btn {
+        flex: 1 1 auto;
+        justify-content: center;
+    }
+}

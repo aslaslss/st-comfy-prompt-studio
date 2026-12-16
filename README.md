@@ -331,7 +331,7 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 
 | 数据                                                 | 位置                                                                                                 | 说明                             |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------ |
-| 当前档案、多套档案结构、工作流预设、固定提示词与触发器、连接/生成参数、尺寸预设、随机规则（含模板）、全局 AI / 副 API 设置（`translation`：服务模式、Base URL、路径模式与自动探测记忆规则、模型列表缓存、Key、系统提示词、max_tokens / 温度 / 超时、回退开关）、界面偏好（含 `ui.autoMatch`、`ui.glossaryCollapsed`、衣柜子页签/筛选/当前角色）、词库包下载源 | `SillyTavern.getContext().extensionSettings['st-comfy-prompt-studio']` + `saveSettingsDebounced()` | 随酒馆设置保存，跨设备取决于酒馆设置同步 |
+| 当前档案、多套档案结构、工作流预设、固定提示词与触发器、连接/生成参数、尺寸预设、随机规则（含模板）、全局 AI / 副 API 设置（`translation`：服务模式、Base URL、路径模式与自动探测记忆规则、模型列表缓存、Key、系统提示词、max_tokens / 温度 / 超时、回退开关）与 **API 配置档案**（`apiProfiles` / `activeApiProfileId`，每套含 15 个字段，旧 `translation` 自动迁移为首套「默认 API 配置」）、界面偏好（含 `ui.autoMatch`、`ui.glossaryCollapsed`、衣柜子页签/筛选/当前角色）、词库包下载源 | `SillyTavern.getContext().extensionSettings['st-comfy-prompt-studio']` + `saveSettingsDebounced()` | 随酒馆设置保存，跨设备取决于酒馆设置同步 |
 | 分类、标签、编辑区提示词预设、角色预设（`characters`）、服装预设（`outfits`）、生图历史、图片 Blob | 当前浏览器 IndexedDB（库名 `st-comfy-prompt-studio`，v2 起标签与分类带 `packId` 索引；v3 新增 `characters` / `outfits`，`onupgradeneeded` 幂等升级旧库不丢数据） | 支持全量 JSON 导出/恢复（含角色与服装）；历史最多自动保留 200 条；词库包按 `packId` 卸载 |
 
 - 「导出数据」默认包含历史与图片 Base64，可能很大；可取消勾选。
@@ -344,7 +344,7 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 
 ## 全局 AI / 副 API 设置（统一 AI 服务）
 
-设置页的「**全局 AI / 副 API 设置**」是插件内所有 AI 功能的统一入口：**AI 辅助组词、快捷中文翻译、编辑区 Tag 一键翻译、固定提示词一键翻译、世界书 / 龙血玄黄·数据库提取、角色风格转换、测试连接、测试翻译**全部使用这里的配置，不再各走各的接口。
+设置页（「出图设置」）最顶部的第一个面板就是「**全局 AI / 副 API 设置**」，它是插件内所有 AI 功能的统一入口：**AI 辅助组词、快捷中文翻译、编辑区 Tag 一键翻译、固定提示词一键翻译、世界书 / 龙血玄黄·数据库提取、角色风格转换、测试连接、测试翻译**全部使用这里的配置，不再各走各的接口。主弹窗顶栏仍只有「标签工作台 / 角色与衣柜 / 出图设置」三个主标签页，副 API 没有独立成主标签。
 
 ### AI 服务模式
 
@@ -381,6 +381,27 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 - 使用外部副 API 时，聊天片段、标签文本、世界书/数据库条目会发送到该服务，隐私和费用由使用者自行承担。
 - Token 数是**估算值**（按字符/词长近似），不等同某个具体 CLIP tokenizer 的精确计数。
 
+### 保存与切换 API 配置档案（独立 `.json` 导出 / 导入）
+
+卡片最上方的操作条可以保存多套 API 配置（例如「默认 API 配置」「Gemini 备用」「本地 Ollama」）：
+
+- **已保存配置下拉**：切换即加载该配置的地址、Key、模型、路径模式、模型缓存、高级参数、回退开关与「AI 读取最近聊天条数」，并同步刷新地址预览与模型下拉缓存。
+- **保存配置**：把当前表单覆盖保存到选中的配置；**另存为**：输入名称新建一套并立即切换生效；**重命名**；**删除**（至少保留一套，删除当前配置会自动切到剩余的第一套）。
+- **导出配置文件 (.json)**：导出当前配置为独立文件 `ComfyPromptStudio_api-profile_<名称>_<日期>.json`；**导出全部配置 (.json)** 导出 `ComfyPromptStudio_api-profiles_all_<日期>.json`（含全部配置与当前激活 id）。
+- **导入配置文件 (.json)**：选择本地文件，校验后合并（新 id、重名自动追加序号）并自动切换到导入的配置；兼容单配置、全部配置与裸配置对象。
+- ⚠️ 导出的配置文件**包含明文 `apiKey`**（操作条下方有提醒），请勿当作公开备份分享。
+- 每套配置字段：`id`、`name`、`provider`、`apiUrl`、`pathMode`、`detectedPathMode`、`apiKey`、`model`、`cachedModels`、`maxTokens`、`temperature`、`timeoutSec`、`recentChatCount`、`systemPrompt`、`fallbackToStLlm`。
+- 旧版本设置里已有的副 API 地址 / Key / 模型 / 缓存会在首次加载时自动迁移为首套「默认 API 配置」（`api_default`），**不会丢失旧 Key**；修改任意 AI 字段会同步写回当前激活配置；全量备份导出/恢复同样包含 `apiProfiles` 与 `activeApiProfileId`。
+
+---
+
+## 手机端显示与滚动列表
+
+- **不再被酒馆界面遮挡**：工作台 `#cps-root`、二级弹窗、Toast、模型下拉与输入自动匹配浮层全部直接挂载在 `document.body` 下；每次打开工作台都会把它重新移到 `body` 末尾并自动收起宿主已展开的扩展菜单（`#extensionsMenu`）。层级为工作台 `99990`、子弹窗 `99995`、Toast / 下拉 / 自动匹配 `99999`，并带 `isolation: isolate`，压过 SillyTavern 移动端 `#sheld` / `#top-bar` 等界面。
+- **移动端视口**：屏幕宽度 `<= 768px` 时工作台固定全屏 `100vw × 100dvh`（保留 `100vh` 兜底），自动适配刘海/底部安全区（`env(safe-area-inset-*)`），滚动限制在弹窗内部（`overscroll-behavior: contain`）。
+- **列表不再被压扁**：模型下拉（几十个模型）、提取向导的数据库表格卡片（十几张表）、自动匹配结果、预设/服装/词库包/角色等纵向滚动列表的子项都固定了最小高度（模型项 `34px`、表格卡片与表头 `42px`）且不参与 Flex 压缩，内容超出时正常滚动而不是被压成细条。
+- 亮色主题下浮层（包括已挂到 `body` 的自动匹配弹窗与 API 配置操作条）仍保持浅底深字，高对比度可读。
+
 ---
 
 ## 架构
@@ -399,7 +420,7 @@ st-comfy-prompt-studio/
 └── src/
     ├── defaultData.js         # 仅默认脚手架，不含标签库/工作流
     ├── db.js                  # IndexedDB（分类/标签/预设/角色/服装/历史/备份，v3，分批写入）
-    ├── profileManager.js      # extensionSettings 中的档案/工作流/固定词/词库包下载源/全局 AI 配置（含旧设置迁移）CRUD
+    ├── profileManager.js      # extensionSettings 中的档案/工作流/固定词/词库包下载源/全局 AI 配置与 API 配置档案（含旧设置迁移）CRUD
     ├── comfyApi.js            # REST/WS、/object_info、队列、超时、中断、轮询
     ├── workflowEngine.js      # 占位符、触发词、LoRA 注入、映射与校验
     ├── workflowVisualizer.js  # 原生 SVG 节点拓扑与参数编辑
@@ -441,6 +462,9 @@ st-comfy-prompt-studio/
 - 路径模式「自动探测」只在「补 `/v1`」与「不补 `/v1`」两种拼接之间回退；如需其他版本段（如 `/api/v2`），请把版本段直接写进 Base URL（会被识别为显式版本段，不再自动补 `/v1`）。
 - 自动探测记住的规则保存在 `translation.apiPathStyle`；手动切换路径模式会清空记忆并重新探测。副 API 模式的默认行为是**绝不回退酒馆主 LLM**，只有显式打开「副 API 失败时自动回退到酒馆当前 LLM」才会回退并弹出 Toast。
 - 标签库服饰页签是只读映射，命中分类取决于本地标签库的分类命名（服饰 / 服装 / 汉服 / 鞋 / 配饰 / 内衣 / 穿搭 等）；未命中分类的标签不会出现在该页签，也不会被复制进衣柜数据库。
+- 手机端防遮挡与 `100dvh`/安全区适配已在 390×844 视口 + 桩内高 z-index `#sheld`（30000）/ `#top-bar` / `#extensionsMenu` 下验证，但**尚未在真实 SillyTavern 1.19.0 手机浏览器上实测**；若真实设备上仍有更高层级或 `top-layer` 悬浮层，请按实际截图反馈调整 `style.css` 末尾的层级常量。
+- 导出的 API 配置文件（单配置 / 全部配置 `.json`）包含明文 `apiKey`，导入时按新 id 合并、不覆盖现有配置；分享或上传前请自行脱敏。
+- 列表防压扁通过 CSS 最小高度与 `flex-shrink: 0` 保证；若未来新增滚动列表，请沿用 `style.css` 末尾的守卫写法（见 `HANDOFF.md` 4.1 第 32 条）。
 
 ---
 
@@ -471,9 +495,12 @@ st-comfy-prompt-studio/
 以下结果均为实际运行记录；联调脚本放在工作区 `.research/`（不属于扩展仓库，不会随 GitHub 安装下发）。
 
 - **语法检查**：`index.js` 与 `src/*.js` 共 19 个 ES Module 全部通过 `node --check`。
-- **纯逻辑单测**：`node .research/cps-core.test.mjs` → `CORE TESTS PASS`（提示词解析/权重/禁用/序列化、工作流校验与自动绑定、占位符类型保持、触发器、LoRA 计划、`/object_info` 解析、`TaskQueue` 并发上限、`profileManager` 空工作流起点；`tagImport` 格式识别与解析：真实 WeiLin `tags_2025_03_31.sql` 3926 行 / 10 分类、NSFW 词库 161 行、Danbooru 分卷 2000 行，多行 `INSERT` / 反引号 / 转义 / 注释 / 中英文写反保护 / 通用表与位置插入，WeiLin JSON 包装、嵌套分类树、字典、DB dump；`packManager` 的三种镜像 URL 拼接、GitHub 树解析、本地优先合并与清单校验；`randomRules` 分类语义识别（含 `bulk` 名称与 >3000 条判定、`nsfw` 名称正则）、4 个内置模板配比、同名语义分类均分、无对应分类跳过、NSFW 开关分配 1~2 个、旧配置迁移 `legacy_custom`、模板 CRUD / 重命名 / 复制 / 删除内置抛错、`prepareRandomRules` 自动填充与定制保留、NSFW 剥离、常用防雷词去重；`randomPickTags` 的 NSFW 门控与 `avoidTags`；`profileManager` 的随机规则迁移与 `ui.autoMatch === true`；`tagAutocomplete` 的索引 bulk 判定、词段分析与前导括号、空格/下划线/单词边界/子串/中文/bulk 排序、`limit 40`、回填替换/自动补逗号/保留括号与换行；以及本轮新增的 `editorGlossary` 反查（权重/禁用/未收录/LoRA 识别与摘要）、`wardrobe`（8 部位分类、人衣校验词表、混搭拼接、推荐服装、筛选、同名合并 append/overwrite、标签库只读映射不修改原数组）、`extractPrompts`（4 种风格提示词特征、拆散件开关、JSON 容错解析与归一化、风格转换提示词与解析）、`loreDatabaseAdapter`（世界书名称收集/条目归一化/host 与 `/api/worldinfo/get` 回退、shujuku 三层只读与错误回退、`sheet_*` 多形态解析、智能选表与跳过原因、行预览、性别过滤/长剧情列排除/行子集/字数预算截断）；以及全局 AI / 副 API 调度：URL 规范化（带/不带 `/v1`、完整 `/v1/chat/completions`、`/models`、`/v1beta/openai`、`none`/`v1` 模式、`preferredStyle` 候选顺序、非法输入）、接口预览文案、模型列表多形态解析与去重排序、路由描述 `describeAiRoute`、`normalizeTranslationSettings` 与 `mergeDefaults` 旧设置迁移不丢 Key、fake fetch 验证副 API 模式不调用 `generateQuietPrompt` 且请求体/鉴权正确、LLM 模式只调用 `generateQuietPrompt`、401 关闭回退抛错 / 开启回退调 ST 并触发 `onFallback`、自动探测 404 回退并触发 `onPathResolved('none')`、`fetchModelList` 404 回退与 `autoResolved`、401 与 CORS 错误分类、`testAiConnection` 的 `label`）。
+- **纯逻辑单测**：`node .research/cps-core.test.mjs` → `CORE TESTS PASS`（提示词解析/权重/禁用/序列化、工作流校验与自动绑定、占位符类型保持、触发器、LoRA 计划、`/object_info` 解析、`TaskQueue` 并发上限、`profileManager` 空工作流起点；`tagImport` 格式识别与解析：真实 WeiLin `tags_2025_03_31.sql` 3926 行 / 10 分类、NSFW 词库 161 行、Danbooru 分卷 2000 行，多行 `INSERT` / 反引号 / 转义 / 注释 / 中英文写反保护 / 通用表与位置插入，WeiLin JSON 包装、嵌套分类树、字典、DB dump；`packManager` 的三种镜像 URL 拼接、GitHub 树解析、本地优先合并与清单校验；`randomRules` 分类语义识别（含 `bulk` 名称与 >3000 条判定、`nsfw` 名称正则）、4 个内置模板配比、同名语义分类均分、无对应分类跳过、NSFW 开关分配 1~2 个、旧配置迁移 `legacy_custom`、模板 CRUD / 重命名 / 复制 / 删除内置抛错、`prepareRandomRules` 自动填充与定制保留、NSFW 剥离、常用防雷词去重；`randomPickTags` 的 NSFW 门控与 `avoidTags`；`profileManager` 的随机规则迁移与 `ui.autoMatch === true`；`tagAutocomplete` 的索引 bulk 判定、词段分析与前导括号、空格/下划线/单词边界/子串/中文/bulk 排序、`limit 40`、回填替换/自动补逗号/保留括号与换行；以及本轮新增的 `editorGlossary` 反查（权重/禁用/未收录/LoRA 识别与摘要）、`wardrobe`（8 部位分类、人衣校验词表、混搭拼接、推荐服装、筛选、同名合并 append/overwrite、标签库只读映射不修改原数组）、`extractPrompts`（4 种风格提示词特征、拆散件开关、JSON 容错解析与归一化、风格转换提示词与解析）、`loreDatabaseAdapter`（世界书名称收集/条目归一化/host 与 `/api/worldinfo/get` 回退、shujuku 三层只读与错误回退、`sheet_*` 多形态解析、智能选表与跳过原因、行预览、性别过滤/长剧情列排除/行子集/字数预算截断）；以及全局 AI / 副 API 调度：URL 规范化（带/不带 `/v1`、完整 `/v1/chat/completions`、`/models`、`/v1beta/openai`、`none`/`v1` 模式、`preferredStyle` 候选顺序、非法输入）、接口预览文案、模型列表多形态解析与去重排序、路由描述 `describeAiRoute`、`normalizeTranslationSettings` 与 `mergeDefaults` 旧设置迁移不丢 Key、fake fetch 验证副 API 模式不调用 `generateQuietPrompt` 且请求体/鉴权正确、LLM 模式只调用 `generateQuietPrompt`、401 关闭回退抛错 / 开启回退调 ST 并触发 `onFallback`、自动探测 404 回退并触发 `onPathResolved('none')`、`fetchModelList` 404 回退与 `autoResolved`、401 与 CORS 错误分类、`testAiConnection` 的 `label`；以及 API 配置档案：默认 `api_default` 与 15 字段、`normalizeApiProfile` 别名映射与 clamp、旧设置迁移保留旧 Key/模型/缓存、保存同步、新建/切换/重命名/同名报错、单配置与全部配置导出、导入生成新 id 与名称去重并写入 live translation、缺 profile 抛错、删除 active 回退、`replaceSettings` 保留 profiles 与旧备份迁移）。
 - **manifest 校验**：`validate-extension-manifest.mjs` → `pass: true`，0 错误 / 0 警告。
-- **浏览器 UI 联调（SillyTavern 桩 + mock ComfyUI + mock OpenAI 兼容端点）**：`node .research/cps-browser-test.mjs` 驱动 headless Chrome 跑完 59 个步骤，全部通过（截图在 `.research/shots/`）：
+- **浏览器 UI 联调（SillyTavern 桩 + mock ComfyUI + mock OpenAI 兼容端点）**：`node .research/cps-browser-test.mjs` 驱动 headless Chrome 跑完 62 个步骤，全部通过（截图在 `.research/shots/`）：
+  - **手机端 Portal 顶层 / 防遮挡**：390×844 视口下动态插入高 z-index 宿主 `#sheld`（30000）/ `#top-bar`（30001）/ `#host-decoy`（30002）/ `#extensionsMenu`，并故意把 `#cps-root` 塞进 `#sheld`；点击菜单入口后断言工作台被重新挂到 `document.body` 末尾、`z-index: 99990` + `position: fixed` + `isolation: isolate`、外壳贴合视口且 `overscroll-behavior: contain`、`elementFromPoint(195,100)` 命中工作台、宿主扩展菜单已收起、Toast 与 `#cps-ac-popup` 父为 `body` 且 `z-index: 99999`；打开 AI 弹窗断言 `.cps-dialog-overlay` 父为 `body`、`z-index: 99995`、fixed 且命中、不超视口；截图 `39-mobile-occlusion-fixed.png`、`39b-mobile-dialog-fixed.png`；
+  - **全局 AI 设置置顶 + API 配置档案**：断言出图设置第一个面板是 `ai`（第二个是 `profile`）、操作条位于 AI 卡片最上方且 7 个按钮齐全、含「导出配置文件 (.json)」「导入配置文件 (.json)」与明文 Key 提醒；配置 A（自动探测路径并记住 `detectedPathMode: 'v1'`、缓存 3 个模型、修改高级参数与聊天条数、开启回退）保存 → 另存为「Gemini 备用」并修改保存 → 切回「默认 API 配置」断言地址/Key/模型/路径模式/高级参数/聊天条数/回退开关/模型缓存全部恢复；导出单配置（写出 `shots/api-profile-export.json`，校验类型与全部字段）与全部配置（2 项、激活 id）；通过真实文件选择导入单配置 → 总数 3、名称去重「默认 API 配置 2」、字段与界面全部恢复；重命名、删除并回退激活项；亮色对比度 ≥ 4.5；截图 `40-api-profiles-light.png`；
+  - **列表防压扁**：临时把 mock 模型改为 36 个并拉取，断言 36 项、每项高度 ≥ 32px、菜单可滚动（`scrollHeight > clientHeight`）、`elementFromPoint` 命中、菜单 `z-index: 99999`，亮色截图 `41-model-combo-36-light.png`；用 mock 的 `AutoCardUpdaterAPI.exportTableAsJson` 返回 19 张表，断言提取向导中 19 张表卡片与表头高度均 ≥ 36px、列表可滚动、卡片可命中，展开最后一张表后卡片高度 ≥ 60px、行高 ≥ 24px 且仍可滚动，亮色截图 `42-shujuku-tables-19-light.png`；
   - **全局 AI / 副 API 设置**：面板更名与描述、`AI 服务模式` 选项、路径模式 3 档、高级参数默认值（`2048` / `0.3` / `60`）、回退开关默认关、三种 Base URL 的实时接口预览；「拉取模型」在自动探测模式下先请求 `/v1/models` 收到 404 后回退 `/models` 成功（带 `Bearer` 头），断言去重排序后的模型缓存、记住的路径规则 `apiPathStyle: 'none'`、缓存时间、菜单展开、接口预览切换为无 `/v1`、按钮加载态复位与 `localStorage` 持久化；输入关键字过滤并点选模型、手动输入模型名生效；暗/亮主题截图 `35-ai-settings-dark.png`、`36-ai-settings-light.png` 与亮色对比度（标题/预览/输入框/按钮/徽章/菜单项/回退标签/路径提示 ≥ 4.5）；
   - **统一 AI 调度**：副 API 模式下依次触发「测试翻译」「AI 辅助组词」「提取向导预览」「角色风格转换」，断言全部命中 mock 副 API（请求体含模型、`Text: 一个女孩在雨中`、`Allowed tag library:`、`[CPS_EXTRACT]`、`[CPS_STYLE_CONVERT]`、`max_tokens` 正确）且 `generateQuietPrompt` 计数不变；三个 AI 弹窗顶部路由徽章显示 `当前 AI：副 API · gemini-2.5-flash`（暗/亮截图 `37-ai-route-badge-dark.png`、`38-ai-route-badge-light.png`，亮色对比度 ≥ 4.5）；「测试连接」加载态 → `连接成功 · gemini-2.5-flash · Xs` → 401 提示 Key 无效 → 无 CORS 服务器提示跨域/网络不通，失败后按钮不卡转圈；「拉取模型」401 与 404 路径不匹配提示（建议切换路径模式）且按钮复位；回退关闭时 401 只报错不调酒馆 LLM，开启回退后提示「已回退到酒馆当前 LLM」并成功；切回「酒馆当前 LLM」后测试翻译、AI 组词、提取、风格转换全部恢复调用 `generateQuietPrompt`（共 +4）且 mock 副 API 无请求；
   - **中文匹配对照栏**：文本/胶囊双模式显示、位于编辑区与统计栏之间、权重 `×1.2` / 禁用删除线 / 未收录原文 / LoRA 徽标与摘要计数；单击芯片切换启用/禁用并同步编辑区；折叠开关与持久化；亮色下各芯片文字对比度 ≥ 4.5；截图 `27-glossary-text-mode.png`、`28-glossary-dark.png`、`29-glossary-light.png`；
@@ -504,7 +531,7 @@ st-comfy-prompt-studio/
   - **词库包**：27 条内置清单（2 本地 + 25 远程）、本地安装 WeiLin 通用词库（3926 行 → 3632 条新标签、跳过重复 293、创建分类 9、无效 1）、标签网格增量渲染（120 → 加载更多 → 240，`已显示 240 / 3653 个`）、重新安装确认与不重复计数、按 `packId` 卸载只删本包数据；GitHub API mock 刷新云端列表（本地同名优先合并、发现新分卷）、jsDelivr 安装 Danbooru 分卷（校验 CDN URL 与 `Danbooru` 分类归属）、自定义镜像成功与 HTTP 502 失败提示、GitHub Raw 404 时建议切换 jsDelivr、API 403 时回退内置清单；
   - **全量备份端到端**：导出（捕获 Blob，校验类型/设置/3653 标签/14 分类/预设/历史图片 Base64）→ 修改模型并清空历史 → 通过真实文件选择与确认框导入恢复（数据、模型、工作流绑定、历史图片 Blob 全部还原）；
   - 明暗主题、侧栏折叠、390px 移动端布局（头部无横向滚动，右侧 AI / 历史 / 主题 / 侧栏 / 关闭按钮均在视口内且 `elementFromPoint` 命中测试可点）、刷新后设置与 IndexedDB 持久化、`onDisable/onActivate/onClean` 生命周期。
-- **仍然未验证（需真实环境验收）**：真实 SillyTavern 1.18.0 的 GitHub URL 安装、扩展启用/禁用/清理行为、设置跨刷新持久化到 `settings.json`、真实 LLM 的 `generateQuietPrompt` 返回格式与提取 JSON 稳定性、真实第三方副 API 的模型列表形态 / 鉴权方式 / 限流超时 / 浏览器 CORS 行为、真实 `/api/images/upload` 与聊天媒体消息渲染/保存、真实 ComfyUI 的 WebSocket 时序与多任务并发、真实图片 `/view` 跨域读取、真实外网访问 GitHub API / raw.githubusercontent.com / jsDelivr 下载词库包、真实 SillyTavern 下 `packs/` 静态资源路径、真实 `AlbusKen/shujuku` 的 `AutoCardUpdaterAPI` / `TavernDB_ACU_*` 快照字段、真实世界书 `/api/worldinfo/get` 响应结构。**mock ComfyUI、酒馆桩、mock 副 API 与 CDP 网络拦截不等于真实宿主验收。**
+- **仍然未验证（需真实环境验收）**：真实 SillyTavern 1.18.0 / 1.19.0 的 GitHub URL 安装、扩展启用/禁用/清理行为、**真实 SillyTavern 1.19.0 手机端（真实 `#sheld` / `#top-bar` / 侧边抽屉 / 第三方悬浮球层级、软键盘弹出时的 `100dvh` 与安全区表现）**、设置跨刷新持久化到 `settings.json`、真实 LLM 的 `generateQuietPrompt` 返回格式与提取 JSON 稳定性、真实第三方副 API 的模型列表形态 / 鉴权方式 / 限流超时 / 浏览器 CORS 行为、真实 `/api/images/upload` 与聊天媒体消息渲染/保存、真实 ComfyUI 的 WebSocket 时序与多任务并发、真实图片 `/view` 跨域读取、真实外网访问 GitHub API / raw.githubusercontent.com / jsDelivr 下载词库包、真实 SillyTavern 下 `packs/` 静态资源路径、真实 `AlbusKen/shujuku` 的 `AutoCardUpdaterAPI` / `TavernDB_ACU_*` 快照字段、真实世界书 `/api/worldinfo/get` 响应结构。**mock ComfyUI、酒馆桩、mock 副 API 与 CDP 网络拦截不等于真实宿主验收。**
 
 ### 本地复跑联调（开发用）
 
@@ -514,4 +541,4 @@ node .research/cps-browser-test.mjs          # 启动桩页面 + mock ComfyUI + 
 node .research/cps-harness-server.mjs        # 仅启动服务，手动在浏览器打开 http://127.0.0.1:18080/cps-harness.html
 ```
 
-联调脚本：`cps-harness.html`（最小酒馆 DOM + 上下文桩，含离线 Font Awesome 字形占位以便图标按钮在截图中可见）、`cps-mock-comfy.mjs`（REST + WebSocket mock）、`cps-harness-server.mjs`（静态服务 + `/api/images/upload` 桩 + `/__mock/weilin/*` 自定义镜像样例与 `/fail` 故障路径 + mock OpenAI 兼容端点 `/v1/models`、`/models`、`/v1/chat/completions`、`/chat/completions` 及控制路由 `/__harness/openai/config`、`/__harness/openai/log`、`/__harness/openai/reset` + 无 CORS 服务器 18189）、`cps-browser-test.mjs`（CDP 驱动，使用 `Fetch` 域拦截 `api.github.com` / `raw.githubusercontent.com` / `cdn.jsdelivr.net` 以离线模拟云端词库包）。关键截图：`06-visualizer.png`、`06d-visualizer-enhancements.png`、`06e-visualizer-applied.png`、`06f-visualizer-empty-caps.png`、`15-light-import-dialog.png`、`16-light-simple-map.png`、`17-light-visualizer.png`、`18-sql-import.png`、`19-packs-dialog.png`、`20-tags-incremental.png`、`21-packs-remote-list.png`、`22-packs-remote-installed.png`、`23-backup-restored.png`、`24-random-rules-dialog.png`、`25-autocomplete-dark.png`、`26-autocomplete-light.png`、`27-glossary-text-mode.png`、`28-glossary-dark.png`、`29-glossary-light.png`、`30-wardrobe-outfits-dark.png`、`31-wardrobe-dark.png`、`32-extract-dark.png`、`33-wardrobe-light.png`、`34-extract-light.png`、`35-ai-settings-dark.png`、`36-ai-settings-light.png`、`37-ai-route-badge-dark.png`、`38-ai-route-badge-light.png`、`13-mobile.png`。
+联调脚本：`cps-harness.html`（最小酒馆 DOM + 上下文桩，含离线 Font Awesome 字形占位以便图标按钮在截图中可见）、`cps-mock-comfy.mjs`（REST + WebSocket mock）、`cps-harness-server.mjs`（静态服务 + `/api/images/upload` 桩 + `/__mock/weilin/*` 自定义镜像样例与 `/fail` 故障路径 + mock OpenAI 兼容端点 `/v1/models`、`/models`、`/v1/chat/completions`、`/chat/completions` 及控制路由 `/__harness/openai/config`、`/__harness/openai/log`、`/__harness/openai/reset` + 无 CORS 服务器 18189）、`cps-browser-test.mjs`（CDP 驱动，使用 `Fetch` 域拦截 `api.github.com` / `raw.githubusercontent.com` / `cdn.jsdelivr.net` 以离线模拟云端词库包）。关键截图：`06-visualizer.png`、`06d-visualizer-enhancements.png`、`06e-visualizer-applied.png`、`06f-visualizer-empty-caps.png`、`15-light-import-dialog.png`、`16-light-simple-map.png`、`17-light-visualizer.png`、`18-sql-import.png`、`19-packs-dialog.png`、`20-tags-incremental.png`、`21-packs-remote-list.png`、`22-packs-remote-installed.png`、`23-backup-restored.png`、`24-random-rules-dialog.png`、`25-autocomplete-dark.png`、`26-autocomplete-light.png`、`27-glossary-text-mode.png`、`28-glossary-dark.png`、`29-glossary-light.png`、`30-wardrobe-outfits-dark.png`、`31-wardrobe-dark.png`、`32-extract-dark.png`、`33-wardrobe-light.png`、`34-extract-light.png`、`35-ai-settings-dark.png`、`36-ai-settings-light.png`、`37-ai-route-badge-dark.png`、`38-ai-route-badge-light.png`、`39-mobile-occlusion-fixed.png`、`39b-mobile-dialog-fixed.png`、`40-api-profiles-light.png`、`41-model-combo-36-light.png`、`42-shujuku-tables-19-light.png`、`13-mobile.png`。

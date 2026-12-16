@@ -7,6 +7,7 @@
  * presets, history and image blobs) belongs to IndexedDB (db.js).
  */
 import {
+    DEFAULT_API_PROFILE,
     DEFAULT_FIXED_PRESET,
     DEFAULT_PROFILE,
     DEFAULT_RANDOM_RULES,
@@ -231,6 +232,11 @@ function buildDefaultSettings() {
     );
     profile.id = 'profile_default';
     const fixedPreset = normalizeFixedPreset({ ...(DEFAULT_FIXED_PRESET || {}), id: 'fx_default' }, '默认');
+    const translation = mergeDefaults(DEFAULT_TRANSLATION || { provider: 'llm' }, null);
+    const defaultApiProfile = normalizeApiProfile(
+        { ...(DEFAULT_API_PROFILE || {}), id: 'api_default', name: '默认 API 配置' },
+        '默认 API 配置',
+    );
     return {
         schemaVersion: SETTINGS_SCHEMA_VERSION,
         connection: {
@@ -244,7 +250,9 @@ function buildDefaultSettings() {
         fixedPresets: { fx_default: fixedPreset },
         sizePresets,
         randomRules: normalizeRandomRules(DEFAULT_RANDOM_RULES || { categories: [], mandatory: '', exclude: '' }),
-        translation: mergeDefaults(DEFAULT_TRANSLATION || { provider: 'llm' }, null),
+        translation,
+        apiProfiles: { [defaultApiProfile.id]: defaultApiProfile },
+        activeApiProfileId: defaultApiProfile.id,
         packs: {
             mirror: 'raw',
             customPrefix: '',
@@ -355,8 +363,12 @@ export function initSettings({ force = false } = {}) {
     const ctx = getStoreContext();
     const defaults = buildDefaultSettings();
     if (!ctx?.extensionSettings) {
+        const previous = fallbackSettings;
         fallbackSettings = mergeDefaults(defaults, fallbackSettings);
         ensureActiveReferences(fallbackSettings);
+        ensureApiProfiles(fallbackSettings, previous, {
+            seedFromTranslation: !previous || !isPlainObject(previous.apiProfiles) || !Object.keys(previous.apiProfiles).length,
+        });
         initialized = true;
         return fallbackSettings;
     }
@@ -397,6 +409,11 @@ export function initSettings({ force = false } = {}) {
     // Global AI / secondary API settings: fills new fields while preserving
     // legacy apiUrl / apiKey / model / systemPrompt / provider.
     merged.translation = normalizeTranslationSettings(merged.translation);
+    // Saved API profiles: migrate the existing translation settings into the
+    // first profile when upgrading from a build without apiProfiles.
+    ensureApiProfiles(merged, current, {
+        seedFromTranslation: !isPlainObject(current?.apiProfiles) || !Object.keys(current.apiProfiles).length,
+    });
     const settings = ensureActiveReferences(merged);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ctx.extensionSettings[MODULE_NAME] = settings;
@@ -878,9 +895,307 @@ export function normalizeTranslationSettings(input) {
 export function saveTranslationSettings(patch) {
     const settings = getSettings();
     settings.translation = normalizeTranslationSettings({ ...settings.translation, ...(patch || {}) });
+    syncActiveApiProfile();
     saveSettingsSoon();
     notifySettingsChange('translation');
     return settings.translation;
+}
+
+/* -------------------------------------------------------------------------- */
+/* API profiles (saved global AI / secondary API configurations)              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Normalizes one API profile. Accepts both the saved profile shape
+ * (cachedModels / detectedPathMode / recentChatCount / fallbackToStLlm) and the
+ * live translation shape (models / apiPathStyle / aiChatCount / fallbackToLLM)
+ * so legacy settings migrate without losing any field.
+ */
+export function normalizeApiProfile(input, fallbackName = '默认 API 配置') {
+    const raw = isPlainObject(input) ? input : {};
+    const defaults = DEFAULT_API_PROFILE || {};
+    const modelsRaw = raw.cachedModels ?? raw.models;
+    const detectedRaw = raw.detectedPathMode ?? raw.apiPathStyle;
+    const recentRaw = raw.recentChatCount ?? raw.aiChatCount;
+    const fallbackRaw = raw.fallbackToStLlm ?? raw.fallbackToLLM;
+    const cachedModels = Array.isArray(modelsRaw)
+        ? Array.from(new Set(modelsRaw.map((item) => String(item ?? '').trim()).filter(Boolean)))
+        : [];
+    return {
+        id: typeof raw.id === 'string' && raw.id ? raw.id : makeId('api'),
+        name: String(raw.name || fallbackName).trim() || fallbackName,
+        provider: raw.provider === 'api' ? 'api' : 'llm',
+        apiUrl: String(raw.apiUrl ?? defaults.apiUrl ?? ''),
+        pathMode: ['auto', 'none', 'v1'].includes(raw.pathMode) ? raw.pathMode : 'auto',
+        detectedPathMode: ['none', 'v1'].includes(detectedRaw) ? detectedRaw : '',
+        apiKey: String(raw.apiKey ?? ''),
+        model: String(raw.model ?? ''),
+        cachedModels,
+        maxTokens: clampNumber(raw.maxTokens, 64, 8192, Number(defaults.maxTokens) || 2048),
+        temperature: clampNumber(raw.temperature, 0, 2, Number.isFinite(Number(defaults.temperature)) ? Number(defaults.temperature) : 0.3),
+        timeoutSec: clampNumber(raw.timeoutSec, 5, 600, Number(defaults.timeoutSec) || 60),
+        recentChatCount: clampNumber(recentRaw, 1, 30, Number(defaults.recentChatCount) || 6),
+        systemPrompt: String(raw.systemPrompt ?? defaults.systemPrompt ?? ''),
+        fallbackToStLlm: fallbackRaw === true,
+    };
+}
+
+function buildApiProfileFromLive(settings, overrides = {}) {
+    const tr = normalizeTranslationSettings(settings.translation);
+    return normalizeApiProfile(
+        {
+            ...overrides,
+            provider: tr.provider,
+            apiUrl: tr.apiUrl,
+            pathMode: tr.pathMode,
+            detectedPathMode: tr.apiPathStyle,
+            apiKey: tr.apiKey,
+            model: tr.model,
+            cachedModels: tr.models,
+            maxTokens: tr.maxTokens,
+            temperature: tr.temperature,
+            timeoutSec: tr.timeoutSec,
+            recentChatCount: clampNumber(settings.ui?.aiChatCount, 1, 30, 6),
+            systemPrompt: tr.systemPrompt,
+            fallbackToStLlm: tr.fallbackToLLM,
+        },
+        overrides.name || '默认 API 配置',
+    );
+}
+
+function applyApiProfileToSettings(settings, profile) {
+    if (!profile) return;
+    settings.translation = normalizeTranslationSettings({
+        ...settings.translation,
+        provider: profile.provider,
+        apiUrl: profile.apiUrl,
+        pathMode: profile.pathMode,
+        apiPathStyle: profile.detectedPathMode,
+        apiKey: profile.apiKey,
+        model: profile.model,
+        models: profile.cachedModels,
+        maxTokens: profile.maxTokens,
+        temperature: profile.temperature,
+        timeoutSec: profile.timeoutSec,
+        systemPrompt: profile.systemPrompt,
+        fallbackToLLM: profile.fallbackToStLlm,
+    });
+    settings.ui = { ...settings.ui, aiChatCount: clampNumber(profile.recentChatCount, 1, 30, 6) };
+}
+
+function syncProfileFromLive(settings, profile) {
+    if (!profile) return;
+    const tr = normalizeTranslationSettings(settings.translation);
+    profile.provider = tr.provider;
+    profile.apiUrl = tr.apiUrl;
+    profile.pathMode = tr.pathMode;
+    profile.detectedPathMode = tr.apiPathStyle;
+    profile.apiKey = tr.apiKey;
+    profile.model = tr.model;
+    profile.cachedModels = [...tr.models];
+    profile.maxTokens = tr.maxTokens;
+    profile.temperature = tr.temperature;
+    profile.timeoutSec = tr.timeoutSec;
+    profile.recentChatCount = clampNumber(settings.ui?.aiChatCount, 1, 30, 6);
+    profile.systemPrompt = tr.systemPrompt;
+    profile.fallbackToStLlm = tr.fallbackToLLM;
+}
+
+/**
+ * Guarantees apiProfiles has at least one entry and the active id is valid.
+ * When migrating from a version without apiProfiles, the user's existing
+ * translation settings (URL / Key / model / cached models) become the first
+ * saved profile named「默认 API 配置」.
+ */
+function ensureApiProfiles(settings, current, { seedFromTranslation = false } = {}) {
+    const rawProfiles = current && isPlainObject(current.apiProfiles) ? current.apiProfiles : null;
+    const hasCurrentProfiles = Boolean(rawProfiles && Object.keys(rawProfiles).length);
+    if (hasCurrentProfiles) {
+        const normalized = {};
+        for (const [id, raw] of Object.entries(rawProfiles)) {
+            const profile = normalizeApiProfile(
+                { ...(isPlainObject(raw) ? raw : {}), id },
+                raw?.name || 'API 配置',
+            );
+            profile.id = id;
+            normalized[id] = profile;
+        }
+        settings.apiProfiles = normalized;
+    } else if (seedFromTranslation || !isPlainObject(settings.apiProfiles) || !Object.keys(settings.apiProfiles).length) {
+        const seeded = buildApiProfileFromLive(settings, { id: 'api_default', name: '默认 API 配置' });
+        settings.apiProfiles = { [seeded.id]: seeded };
+        settings.activeApiProfileId = seeded.id;
+    }
+    if (!isPlainObject(settings.apiProfiles)) settings.apiProfiles = {};
+    const ids = Object.keys(settings.apiProfiles);
+    if (!settings.apiProfiles[settings.activeApiProfileId]) {
+        const preferred = current && typeof current.activeApiProfileId === 'string' && settings.apiProfiles[current.activeApiProfileId]
+            ? current.activeApiProfileId
+            : ids[0];
+        settings.activeApiProfileId = preferred || '';
+    }
+    syncProfileFromLive(settings, settings.apiProfiles[settings.activeApiProfileId]);
+    return settings;
+}
+
+/** Copies the live translation / ui.aiChatCount values into the active profile. */
+export function syncActiveApiProfile() {
+    const settings = getSettings();
+    if (!isPlainObject(settings.apiProfiles)) return null;
+    const active = settings.apiProfiles[settings.activeApiProfileId] || Object.values(settings.apiProfiles)[0] || null;
+    if (active) syncProfileFromLive(settings, active);
+    return active;
+}
+
+export function getApiProfiles() {
+    const settings = getSettings();
+    if (!isPlainObject(settings.apiProfiles)) settings.apiProfiles = {};
+    return settings.apiProfiles;
+}
+
+export function getActiveApiProfile() {
+    const settings = getSettings();
+    const profiles = getApiProfiles();
+    return profiles[settings.activeApiProfileId] || Object.values(profiles)[0] || null;
+}
+
+export function setActiveApiProfile(profileId) {
+    const settings = getSettings();
+    const profiles = getApiProfiles();
+    const profile = profiles[profileId];
+    if (!profile) throw new Error('找不到这个 API 配置。');
+    settings.activeApiProfileId = profileId;
+    applyApiProfileToSettings(settings, profile);
+    saveSettingsSoon();
+    notifySettingsChange('api-profile-active');
+    return profile;
+}
+
+export function saveActiveApiProfile() {
+    const settings = getSettings();
+    const profiles = getApiProfiles();
+    const profile = profiles[settings.activeApiProfileId] || Object.values(profiles)[0] || null;
+    if (!profile) throw new Error('找不到当前 API 配置。');
+    syncProfileFromLive(settings, profile);
+    saveSettingsSoon();
+    notifySettingsChange('api-profile-save');
+    return profile;
+}
+
+export function createApiProfile(name = '新 API 配置', { sourceId = '', activate = true } = {}) {
+    const settings = getSettings();
+    const profiles = getApiProfiles();
+    const active = profiles[settings.activeApiProfileId] || Object.values(profiles)[0] || null;
+    const source = profiles[sourceId] || active;
+    if (source && source === active) syncProfileFromLive(settings, source);
+    const existingNames = getExistingNames(profiles);
+    const profile = normalizeApiProfile(
+        {
+            ...(source ? deepClone(source) : deepClone(DEFAULT_API_PROFILE)),
+            id: makeId('api'),
+            name: ensureUniqueName(name, existingNames),
+        },
+        name,
+    );
+    profiles[profile.id] = profile;
+    if (activate) {
+        settings.activeApiProfileId = profile.id;
+        applyApiProfileToSettings(settings, profile);
+    }
+    saveSettingsSoon();
+    notifySettingsChange('api-profile-create');
+    return profile;
+}
+
+export function renameApiProfile(profileId, name) {
+    const settings = getSettings();
+    const profiles = getApiProfiles();
+    const profile = profiles[profileId];
+    if (!profile) throw new Error('找不到这个 API 配置。');
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('API 配置名称不能为空。');
+    const existingNames = getExistingNames(profiles, profileId);
+    if (existingNames.includes(clean)) throw new Error('已经存在同名 API 配置。');
+    profile.name = clean;
+    saveSettingsSoon();
+    notifySettingsChange('api-profile-rename');
+    return profile;
+}
+
+export function deleteApiProfile(profileId) {
+    const settings = getSettings();
+    const profiles = getApiProfiles();
+    const ids = Object.keys(profiles);
+    if (!profiles[profileId]) throw new Error('找不到这个 API 配置。');
+    if (ids.length <= 1) throw new Error('至少要保留一个 API 配置。');
+    delete profiles[profileId];
+    if (settings.activeApiProfileId === profileId) {
+        const nextId = Object.keys(profiles)[0];
+        settings.activeApiProfileId = nextId;
+        applyApiProfileToSettings(settings, profiles[nextId]);
+    }
+    saveSettingsSoon();
+    notifySettingsChange('api-profile-delete');
+}
+
+export function exportApiProfileBundle({ profileId = '', all = false } = {}) {
+    const settings = getSettings();
+    const profiles = getApiProfiles();
+    if (all) {
+        return {
+            schemaVersion: 1,
+            type: 'st-comfy-prompt-studio-api-profiles',
+            exportedAt: nowIso(),
+            activeApiProfileId: settings.activeApiProfileId,
+            profiles: Object.values(profiles).map((profile) => deepClone(profile)),
+        };
+    }
+    const profile = profiles[profileId || settings.activeApiProfileId] || null;
+    if (!profile) throw new Error('找不到要导出的 API 配置。');
+    if (profile.id === settings.activeApiProfileId) syncProfileFromLive(settings, profile);
+    return {
+        schemaVersion: 1,
+        type: 'st-comfy-prompt-studio-api-profile',
+        exportedAt: nowIso(),
+        profile: deepClone(profile),
+    };
+}
+
+export function importApiProfileBundle(input, { activate = true } = {}) {
+    if (!isPlainObject(input)) throw new Error('API 配置文件 JSON 格式不正确。');
+    const settings = getSettings();
+    const profiles = getApiProfiles();
+    const pairs = [];
+    if (Array.isArray(input.profiles)) {
+        for (const raw of input.profiles) {
+            if (isPlainObject(raw)) pairs.push({ raw, rawId: raw.id });
+        }
+    } else if (isPlainObject(input.profile)) {
+        pairs.push({ raw: input.profile, rawId: input.profile.id });
+    } else if ('apiUrl' in input || 'provider' in input || 'apiKey' in input) {
+        pairs.push({ raw: input, rawId: input.id });
+    }
+    if (!pairs.length) throw new Error('API 配置文件缺少 profile 数据。');
+    const imported = [];
+    for (const pair of pairs) {
+        const profile = normalizeApiProfile(pair.raw, String(pair.raw.name || '导入的 API 配置'));
+        profile.id = makeId('api');
+        profile.name = ensureUniqueName(profile.name, getExistingNames(profiles));
+        profiles[profile.id] = profile;
+        imported.push({ profile, rawId: pair.rawId });
+    }
+    if (!imported.length) throw new Error('API 配置文件里没有有效的配置。');
+    let active = imported[0].profile;
+    if (activate) {
+        const wantedId = typeof input.activeApiProfileId === 'string' ? input.activeApiProfileId : '';
+        const matched = wantedId ? imported.find((item) => item.rawId === wantedId) : null;
+        active = matched?.profile || imported[0].profile;
+        settings.activeApiProfileId = active.id;
+        applyApiProfileToSettings(settings, active);
+    }
+    saveSettingsSoon();
+    notifySettingsChange('api-profile-import');
+    return { profiles: imported.map((item) => item.profile), active };
 }
 
 export function getPackSettings() {
@@ -979,6 +1294,11 @@ export function getUiState() {
 export function setUiState(patch) {
     const settings = getSettings();
     settings.ui = { ...settings.ui, ...patch };
+    if (patch && patch.aiChatCount !== undefined) {
+        const profiles = isPlainObject(settings.apiProfiles) ? settings.apiProfiles : {};
+        const active = profiles[settings.activeApiProfileId] || Object.values(profiles)[0] || null;
+        if (active) active.recentChatCount = clampNumber(settings.ui.aiChatCount, 1, 30, 6);
+    }
     saveSettingsSoon();
     return settings.ui;
 }
@@ -999,6 +1319,9 @@ export function replaceSettings(nextSettings) {
     settings.translation = normalizeTranslationSettings(settings.translation);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ensureActiveReferences(settings);
+    ensureApiProfiles(settings, isPlainObject(nextSettings) ? nextSettings : null, {
+        seedFromTranslation: !isPlainObject(nextSettings?.apiProfiles) || !Object.keys(nextSettings.apiProfiles).length,
+    });
     const ctx = getStoreContext();
     if (ctx?.extensionSettings) {
         ctx.extensionSettings[MODULE_NAME] = settings;

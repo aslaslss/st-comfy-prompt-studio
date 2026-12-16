@@ -39,6 +39,16 @@ import {
     saveRandomRules,
     getTranslationSettings,
     saveTranslationSettings,
+    syncActiveApiProfile,
+    getApiProfiles,
+    getActiveApiProfile,
+    setActiveApiProfile,
+    saveActiveApiProfile,
+    createApiProfile,
+    renameApiProfile,
+    deleteApiProfile,
+    exportApiProfileBundle,
+    importApiProfileBundle,
     getCapabilities,
     cacheCapabilities,
     addLora,
@@ -527,6 +537,9 @@ export class PromptStudioApp {
     async open(tab = '') {
         await this.boot();
         if (this.destroyed || !this.mounted) return;
+        // Force the workbench to be the last direct child of <body> so it can
+        // never be trapped inside a host stacking context (#sheld, drawers…).
+        this.ensureTopLayer();
         if (this.root.hidden) {
             this.root.hidden = false;
             this.isOpen = true;
@@ -536,11 +549,52 @@ export class PromptStudioApp {
             this.applyTheme();
             this.applyShellState();
             requestAnimationFrame(() => {
-                this.root.querySelector('.cps-shell')?.classList.add('is-open');
-                this.root.querySelector('.cps-shell input, .cps-shell button')?.focus?.();
+                if (this.root && (this.root.parentNode !== document.body || document.body.lastElementChild !== this.root)) {
+                    document.body.appendChild(this.root);
+                }
+                this.root?.querySelector('.cps-shell')?.classList.add('is-open');
+                this.root?.querySelector('.cps-shell input, .cps-shell button')?.focus?.();
             });
         } else {
             this.switchTab(tab || this.uiState().activeTab || 'workbench', { persist: Boolean(tab) });
+        }
+    }
+
+    /**
+     * Keeps #cps-root as the last direct child of document.body and collapses
+     * the SillyTavern extensions dropdown that would otherwise intercept taps
+     * on mobile.
+     */
+    ensureTopLayer() {
+        if (!this.root) return;
+        if (this.root.parentNode !== document.body || document.body.lastElementChild !== this.root) {
+            document.body.appendChild(this.root);
+        }
+        this.closeHostExtensionMenu();
+    }
+
+    closeHostExtensionMenu() {
+        try {
+            const menu = document.getElementById('extensionsMenu');
+            if (menu) {
+                try {
+                    const jq = window.jQuery || window.$;
+                    if (typeof jq === 'function') {
+                        const wrapped = jq(menu);
+                        wrapped.stop?.(true, true);
+                        wrapped.fadeOut?.(120);
+                    }
+                } catch {
+                    // ignore jQuery differences
+                }
+                menu.style.display = 'none';
+                menu.classList.remove('open', 'show');
+                menu.setAttribute('aria-hidden', 'true');
+            }
+            const button = document.getElementById('extensionsMenuButton');
+            if (button) button.setAttribute('aria-expanded', 'false');
+        } catch {
+            // host DOM is optional (tests / early bootstrap)
         }
     }
 
@@ -602,6 +656,8 @@ export class PromptStudioApp {
         this.tagIndex = [];
         document.removeEventListener('keydown', this.onDocumentKeyDown);
         this.revokePreviewUrls();
+        this.ac.el?.remove();
+        this.ac.el = null;
         this.root?.remove();
         document.body.classList.remove('cps-light-theme', 'cps-body-lock');
         this.root = null;
@@ -1853,6 +1909,7 @@ export class PromptStudioApp {
                 </div>
                 <span class="cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}" id="cps-settings-status-line">${htmlValue(this.connectionStatusShort())}</span>
             </div>
+            ${this.aiSettingsSectionHtml(tr)}
             ${this.settingsSection('profile', '配置档案', '一套工作流 + 固定提示词 + 模型参数，对应一条出图管线。', `
                 <div class="cps-settings-row">
                     <div class="cps-field cps-field-grow">
@@ -2072,7 +2129,84 @@ export class PromptStudioApp {
                 </div>
                 <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}
 
-            ${this.settingsSection('ai', '全局 AI / 副 API 设置', '插件内所有 AI 功能（AI 组词、翻译、世界书/数据库提取、风格转换）统一优先使用此处配置；聊天片段会发送给所选服务。', `
+            ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
+                <div class="cps-storage-summary">
+                    <span class="cps-pill">分类 <b id="cps-storage-category-count">${this.categories.length}</b></span>
+                    <span class="cps-pill">标签 <b id="cps-storage-tag-count">${this.tags.length}</b></span>
+                    <span class="cps-pill">编辑预设 <b id="cps-storage-preset-count">${this.presets.length}</b></span>
+                    <span class="cps-pill">历史 <b id="cps-storage-history-count">${this.historyCount}</b></span>
+                </div>
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <div class="cps-field">
+                        <label>全量备份导出</label>
+                        <label class="cps-check"><input type="checkbox" id="cps-export-include-history" ${checkbox(this.exportIncludeHistory)}><span>包含生图历史</span></label>
+                        <label class="cps-check"><input type="checkbox" id="cps-export-include-images" ${checkbox(this.exportIncludeImages)}><span>包含历史图片（体积可能很大）</span></label>
+                        <div class="cps-btn-row">
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="export-data"><i class="fa-solid fa-file-export"></i>导出全量 JSON</button>
+                        </div>
+                    </div>
+                    <div class="cps-field">
+                        <label>全量备份恢复</label>
+                        <p class="cps-note">导入会覆盖当前扩展设置和 IndexedDB 中的标签库、预设与历史。建议先导出当前备份。</p>
+                        <div class="cps-btn-row">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="import-data"><i class="fa-solid fa-file-import"></i>选择备份文件导入</button>
+                            <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="clear-history"><i class="fa-solid fa-broom"></i>清空生图历史</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="cps-note-block">
+                    <b>存储边界</b>
+                    <p>导出的全量 JSON 可跨浏览器恢复；设置中的翻译 API Key 也会包含在备份里，请妥善保管。卸载扩展不会自动删除 IndexedDB，除非在扩展管理器里执行「Clean extension data」。</p>
+                </div>`)}
+        `;
+        if (previousWorkflow !== null && previousWorkflow !== undefined) {
+            const textarea = root.querySelector('#cps-workflow-json');
+            if (textarea) {
+                textarea.value = previousWorkflow;
+                this.workflowDirty = true;
+            }
+        }
+        root.scrollTop = previousScroll;
+        this.updateWorkflowValidationUI();
+        this.updateConnectionStatusUI();
+        this.updateFixedTriggerBadge();
+        this.updateTranslationFieldsVisibility();
+        this.updateAspectNote();
+        this.updateSeedHint();
+        this.updateStorageCountsUI();
+        this.renderLibraryControls();
+    }
+
+    apiProfileBarHtml() {
+        const profiles = Object.values(getApiProfiles());
+        const active = getActiveApiProfile();
+        return `
+            <div class="cps-api-profile-bar" id="cps-api-profile-bar">
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-api-profile-select">API 配置档案</label>
+                        <select id="cps-api-profile-select" class="cps-input cps-select" data-select-action="api-profile-select">
+                            ${profiles.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(active?.id, item.id)}>${htmlValue(item.name)}${item.provider === 'api' && item.model ? ` · ${htmlValue(item.model)}` : ''}</option>`).join('')}
+                        </select>
+                        <span class="cps-help">切换配置会立即把该套服务地址、Key、模型缓存与参数写入当前生效的全局 AI 设置。</span>
+                    </div>
+                    <div class="cps-btn-row cps-btn-row-wrap">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="api-profile-save"><i class="fa-solid fa-floppy-disk"></i>保存配置</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-save-as"><i class="fa-solid fa-plus"></i>另存为</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-rename"><i class="fa-solid fa-pen"></i>重命名</button>
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="api-profile-delete"><i class="fa-solid fa-trash-can"></i>删除</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-export"><i class="fa-solid fa-file-export"></i>导出配置文件 (.json)</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-export-all"><i class="fa-solid fa-file-zipper"></i>导出全部配置 (.json)</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-import"><i class="fa-solid fa-file-import"></i>导入配置文件 (.json)</button>
+                    </div>
+                </div>
+                <div class="cps-api-profile-note">配置文件独立保存服务地址、Key、模型缓存与全部 AI 参数；导出的 .json 文件包含明文 API Key，请妥善保管，不要公开分享。</div>
+            </div>`;
+    }
+
+    aiSettingsSectionHtml(tr) {
+        return this.settingsSection('ai', '全局 AI / 副 API 设置', '插件内所有 AI 功能（AI 组词、翻译、世界书/数据库提取、风格转换）统一优先使用此处配置；聊天片段会发送给所选服务。', `
+                ${this.apiProfileBarHtml()}
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
                         <label for="cps-translation-provider">AI 服务模式</label>
@@ -2126,7 +2260,7 @@ export class PromptStudioApp {
                                 <input id="cps-translation-key" class="cps-input" type="password" data-bind="translation.apiKey" data-bind-type="string" value="${htmlValue(tr.apiKey)}" autocomplete="off">
                                 <button type="button" class="cps-icon-btn" data-action="toggle-api-key" title="显示/隐藏 Key"><i class="fa-solid fa-eye"></i></button>
                             </div>
-                            <span class="cps-help">Key 会以明文写入酒馆的 settings.json 与全量备份；不建议在共享实例中使用。</span>
+                            <span class="cps-help">Key 会以明文写入酒馆的 settings.json、API 配置文件与全量备份；不建议在共享实例中使用。</span>
                         </div>
                     </div>
                     <div class="cps-ai-advanced-row">
@@ -2164,54 +2298,7 @@ export class PromptStudioApp {
                 <div class="cps-ai-route-row">
                     ${this.aiRouteBadgeHtml()}
                     <span class="cps-meta">测试翻译会把“一个女孩在雨中”翻译成英文标签；测试连接会向当前模型发送一次极简握手请求并显示耗时。</span>
-                </div>`)}
-
-            ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
-                <div class="cps-storage-summary">
-                    <span class="cps-pill">分类 <b id="cps-storage-category-count">${this.categories.length}</b></span>
-                    <span class="cps-pill">标签 <b id="cps-storage-tag-count">${this.tags.length}</b></span>
-                    <span class="cps-pill">编辑预设 <b id="cps-storage-preset-count">${this.presets.length}</b></span>
-                    <span class="cps-pill">历史 <b id="cps-storage-history-count">${this.historyCount}</b></span>
-                </div>
-                <div class="cps-settings-grid cps-settings-grid-2">
-                    <div class="cps-field">
-                        <label>全量备份导出</label>
-                        <label class="cps-check"><input type="checkbox" id="cps-export-include-history" ${checkbox(this.exportIncludeHistory)}><span>包含生图历史</span></label>
-                        <label class="cps-check"><input type="checkbox" id="cps-export-include-images" ${checkbox(this.exportIncludeImages)}><span>包含历史图片（体积可能很大）</span></label>
-                        <div class="cps-btn-row">
-                            <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="export-data"><i class="fa-solid fa-file-export"></i>导出全量 JSON</button>
-                        </div>
-                    </div>
-                    <div class="cps-field">
-                        <label>全量备份恢复</label>
-                        <p class="cps-note">导入会覆盖当前扩展设置和 IndexedDB 中的标签库、预设与历史。建议先导出当前备份。</p>
-                        <div class="cps-btn-row">
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="import-data"><i class="fa-solid fa-file-import"></i>选择备份文件导入</button>
-                            <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="clear-history"><i class="fa-solid fa-broom"></i>清空生图历史</button>
-                        </div>
-                    </div>
-                </div>
-                <div class="cps-note-block">
-                    <b>存储边界</b>
-                    <p>导出的全量 JSON 可跨浏览器恢复；设置中的翻译 API Key 也会包含在备份里，请妥善保管。卸载扩展不会自动删除 IndexedDB，除非在扩展管理器里执行「Clean extension data」。</p>
-                </div>`)}
-        `;
-        if (previousWorkflow !== null && previousWorkflow !== undefined) {
-            const textarea = root.querySelector('#cps-workflow-json');
-            if (textarea) {
-                textarea.value = previousWorkflow;
-                this.workflowDirty = true;
-            }
-        }
-        root.scrollTop = previousScroll;
-        this.updateWorkflowValidationUI();
-        this.updateConnectionStatusUI();
-        this.updateFixedTriggerBadge();
-        this.updateTranslationFieldsVisibility();
-        this.updateAspectNote();
-        this.updateSeedHint();
-        this.updateStorageCountsUI();
-        this.renderLibraryControls();
+                </div>`);
     }
 
     settingsSection(id, title, description, bodyHtml) {
@@ -2726,6 +2813,13 @@ export class PromptStudioApp {
             'translation-test': '测试翻译失败',
             'ai-test-connection': '测试连接失败',
             'ai-models-fetch': '拉取模型失败',
+            'api-profile-save': '保存 API 配置失败',
+            'api-profile-save-as': '另存 API 配置失败',
+            'api-profile-rename': '重命名 API 配置失败',
+            'api-profile-delete': '删除 API 配置失败',
+            'api-profile-export': '导出 API 配置失败',
+            'api-profile-export-all': '导出 API 配置失败',
+            'api-profile-import': '导入 API 配置失败',
         };
         return titles[action] || '操作失败';
     }
@@ -2851,6 +2945,9 @@ export class PromptStudioApp {
             return;
         }
         this.afterDataBinding(path, value, target);
+        if (path.startsWith('translation.') || path === 'ui.aiChatCount') {
+            syncActiveApiProfile();
+        }
         saveSettingsSoon();
         this.syncBindingPeers(path, target, value);
     }
@@ -2948,6 +3045,14 @@ export class PromptStudioApp {
     }
 
     async handleSelectAction(action, select) {
+        if (action === 'api-profile-select') {
+            const profile = setActiveApiProfile(select.value);
+            this.aiModelMenuOpen = false;
+            this.aiModelQuery = '';
+            this.renderSettings({ preserveScroll: true });
+            toast(`已切换到 API 配置「${profile.name}」。`, 'info');
+            return;
+        }
         if (action === 'profile-select') {
             const switched = await this.switchProfile(select.value);
             if (!switched) this.renderSettings({ preserveScroll: true });
@@ -3381,6 +3486,20 @@ export class PromptStudioApp {
                 return this.testAiConnectionFlow();
             case 'ai-models-fetch':
                 return this.fetchAiModelsFlow();
+            case 'api-profile-save':
+                return this.saveApiProfileFlow();
+            case 'api-profile-save-as':
+                return this.saveApiProfileAsFlow();
+            case 'api-profile-rename':
+                return this.renameApiProfileFlow();
+            case 'api-profile-delete':
+                return this.deleteApiProfileFlow();
+            case 'api-profile-export':
+                return this.exportApiProfileFile(false);
+            case 'api-profile-export-all':
+                return this.exportApiProfileFile(true);
+            case 'api-profile-import':
+                return this.importApiProfileFile();
             case 'ai-model-toggle': {
                 this.aiModelMenuOpen = !this.aiModelMenuOpen;
                 this.aiModelQuery = '';
@@ -3729,6 +3848,106 @@ export class PromptStudioApp {
         this.renderSettings();
         this.updateHostIndicators();
         toast(`已导入配置档案「${profile.name}」。`, 'success');
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* API profiles (saved global AI configurations)                       */
+    /* ------------------------------------------------------------------ */
+
+    async saveApiProfileFlow() {
+        const profile = saveActiveApiProfile();
+        this.renderSettings({ preserveScroll: true });
+        toast(`已保存 API 配置「${profile.name}」。`, 'success');
+    }
+
+    async saveApiProfileAsFlow() {
+        const current = getActiveApiProfile();
+        const name = await promptDialog({
+            title: '另存为 API 配置',
+            label: '新配置名称',
+            value: `${current?.name || 'API 配置'} 副本`,
+            placeholder: '例如：Gemini 主接口 / 本地 Ollama',
+            confirmText: '另存并切换',
+        });
+        if (!name) return;
+        saveActiveApiProfile();
+        const profile = createApiProfile(name, { sourceId: current?.id || '', activate: true });
+        this.aiModelMenuOpen = false;
+        this.aiModelQuery = '';
+        this.renderSettings({ preserveScroll: true });
+        toast(`已另存为「${profile.name}」并切换生效。`, 'success');
+    }
+
+    async renameApiProfileFlow() {
+        const profile = getActiveApiProfile();
+        if (!profile) return;
+        const name = await promptDialog({
+            title: '重命名 API 配置',
+            label: '配置名称',
+            value: profile.name,
+            placeholder: '输入新的配置名称',
+            confirmText: '保存名称',
+        });
+        if (!name) return;
+        const updated = renameApiProfile(profile.id, name);
+        this.renderSettings({ preserveScroll: true });
+        toast(`API 配置已重命名为「${updated.name}」。`, 'success');
+    }
+
+    async deleteApiProfileFlow() {
+        const profile = getActiveApiProfile();
+        if (!profile) return;
+        if (Object.keys(getApiProfiles()).length <= 1) {
+            toast('至少要保留一个 API 配置。', 'warning');
+            return;
+        }
+        const confirmed = await confirmDialog({
+            title: '删除 API 配置',
+            message: `删除「${profile.name}」？该配置里的服务地址、Key、模型缓存与参数都会一并删除。`,
+            confirmText: '删除',
+            danger: true,
+        });
+        if (!confirmed) return;
+        deleteApiProfile(profile.id);
+        this.aiModelMenuOpen = false;
+        this.aiModelQuery = '';
+        this.renderSettings({ preserveScroll: true });
+        toast('API 配置已删除。', 'success');
+    }
+
+    async exportApiProfileFile(all = false) {
+        if (!all) saveActiveApiProfile();
+        const data = exportApiProfileBundle({ all });
+        const active = getActiveApiProfile();
+        const date = new Date().toISOString().slice(0, 10);
+        const fileName = all
+            ? `ComfyPromptStudio_api-profiles_all_${date}.json`
+            : `ComfyPromptStudio_api-profile_${fileSafeName(active?.name || 'api')}_${date}.json`;
+        downloadJson(fileName, data);
+        toast(
+            all
+                ? `已导出全部 ${data.profiles.length} 个 API 配置（含明文 Key，请妥善保管）。`
+                : `已导出 API 配置「${active?.name || ''}」（含明文 Key，请妥善保管）。`,
+            'success',
+        );
+    }
+
+    async importApiProfileFile() {
+        const file = await pickFile({ accept: '.json,application/json' });
+        if (!file) return;
+        const text = await file.text();
+        let data;
+        try {
+            data = JSON.parse(text);
+        } catch (error) {
+            this.reportError(new Error(`JSON 解析失败：${error.message}`), '导入 API 配置文件失败');
+            return;
+        }
+        const result = importApiProfileBundle(data, { activate: true });
+        this.aiModelMenuOpen = false;
+        this.aiModelQuery = '';
+        this.renderSettings({ preserveScroll: true });
+        toast(`已导入 API 配置「${result.active.name}」并切换生效。`, 'success');
     }
 
     /* ------------------------------------------------------------------ */
@@ -4561,7 +4780,9 @@ export class PromptStudioApp {
             const index = Number(row.dataset.acIndex);
             if (Number.isInteger(index) && index !== this.ac.index) this.setAutocompleteIndex(index, { scroll: false });
         });
-        this.root.appendChild(el);
+        // Portal to document.body so the popup is never clipped or buried by a
+        // stacking context inside the host or the workbench shell.
+        document.body.appendChild(el);
         this.ac.el = el;
         return el;
     }
