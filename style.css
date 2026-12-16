@@ -767,8 +767,11 @@ body.cps-body-lock .cps-overlay {
 
 .cps-searchbox {
     position: relative;
-    flex: 1 1 180px;
-    min-width: 120px;
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: 0;
+    height: auto;
 }
 
 .cps-searchbox > i {
@@ -776,13 +779,28 @@ body.cps-body-lock .cps-overlay {
     left: 10px;
     top: 50%;
     transform: translateY(-50%);
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0;
     color: var(--cps-muted);
     font-size: 11px;
+    line-height: 1;
     pointer-events: none;
 }
 
 .cps-searchbox .cps-input {
     padding-left: 29px;
+    width: 100%;
+    margin: 0;
+    box-sizing: border-box;
+}
+
+/* 横向搜索条里的搜索框才按宽度伸展；纵向 Flex 容器（如侧栏预设、详情混搭区）保持自然高度 */
+.cps-library-searchbar > .cps-searchbox,
+.cps-extract-row > .cps-searchbox {
+    flex: 1 1 180px;
+    min-width: 120px;
 }
 
 .cps-help,
@@ -7795,10 +7813,38 @@ body.cps-light-theme .cps-ac-popup .cps-ac-row.is-active .cps-ac-en {
     align-items: center;
 }
 
+.cps-searchbox-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    width: 100%;
+    min-width: 0;
+}
+
+.cps-searchbox-row > .cps-searchbox {
+    flex: 1 1 240px;
+    min-width: 0;
+    max-width: none;
+}
+
 .cps-searchbox {
     position: relative;
     display: block;
+    flex: 0 1 auto;
     min-height: 0;
+    height: auto;
+}
+
+/* 纵向 Flex 容器内的搜索框绝不参与高度伸展（否则 flex-basis 会变成 180px 高度，
+   输入框停在顶部、放大镜按 top:50% 掉到下方空白中间，并把后面的卡片顶下去） */
+.cps-side-tools > .cps-searchbox,
+.cps-detail-block > .cps-searchbox {
+    flex: 0 0 auto;
+    align-self: stretch;
+    width: 100%;
+    max-width: none;
+    height: auto;
 }
 
 .cps-searchbox > i {
@@ -7809,6 +7855,7 @@ body.cps-light-theme .cps-ac-popup .cps-ac-row.is-active .cps-ac-en {
     width: auto;
     height: auto;
     margin: 0;
+    padding: 0;
     line-height: 1;
     z-index: 1;
 }
@@ -7816,6 +7863,8 @@ body.cps-light-theme .cps-ac-popup .cps-ac-row.is-active .cps-ac-en {
 .cps-searchbox > .cps-input {
     padding-left: 29px;
     width: 100%;
+    margin: 0;
+    box-sizing: border-box;
 }
 
 /* ---- Light theme overrides for new active pills ---- */

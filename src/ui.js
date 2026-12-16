@@ -8429,6 +8429,7 @@ export class PromptStudioApp {
         const ui = this.uiState();
         const recommended = recommendedOutfitsFor(character, this.outfits);
         const partFilter = ui.activeOutfitPart || 'all';
+        const filteredMixOutfits = filterOutfits(this.outfits, { category: partFilter, query: this.outfitQuery });
         const selected = this.selectedMixOutfits();
         const cover = this.characterCoverInfo(character);
         const coverUrl = cover?.blob ? this.trackUrl(cover.blob, this.wardrobeRenderUrls) : '';
@@ -8541,8 +8542,11 @@ export class PromptStudioApp {
                             </span>
                         </div>
                         <div class="cps-part-chips">${this.partChipsHtml(partFilter, 'outfit-part-filter', this.outfits)}</div>
-                        <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-outfit-search" class="cps-input" type="search" placeholder="搜索服装名称 / 描述 / 来源角色" value="${htmlValue(this.outfitQuery)}" autocomplete="off"></div>
-                        <div class="cps-outfit-list cps-gallery-grid cps-gallery-grid-sm" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filterOutfits(this.outfits, { category: partFilter, query: this.outfitQuery }) })}</div>
+                        <div class="cps-searchbox-row cps-detail-mix-search">
+                            <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-outfit-search" class="cps-input" type="search" placeholder="搜索服装名称 / 描述 / 来源角色" value="${htmlValue(this.outfitQuery)}" autocomplete="off"></div>
+                            <span class="cps-meta" id="cps-detail-outfit-count">${filteredMixOutfits.length} / ${this.outfits.length} 件</span>
+                        </div>
+                        <div class="cps-outfit-list cps-gallery-grid cps-gallery-grid-sm" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filteredMixOutfits })}</div>
                     </div>
                 </section>
 
@@ -8659,7 +8663,10 @@ export class PromptStudioApp {
         const el = this.root?.querySelector('#cps-outfit-closet-list');
         if (!el) return;
         const category = this.uiState().activeOutfitPart || 'all';
-        el.innerHTML = this.outfitClosetListHtml({ outfits: filterOutfits(this.outfits, { category, query: this.outfitQuery }) });
+        const filtered = filterOutfits(this.outfits, { category, query: this.outfitQuery });
+        el.innerHTML = this.outfitClosetListHtml({ outfits: filtered });
+        const detailCount = this.root?.querySelector('#cps-detail-outfit-count');
+        if (detailCount) detailCount.textContent = `${filtered.length} / ${this.outfits.length} 件`;
     }
 
     filterLibraryOutfitItems(data) {
