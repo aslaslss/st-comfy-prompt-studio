@@ -62,6 +62,9 @@ import {
     updateConnection,
     getPackSettings,
     savePackSettings,
+    saveActiveProfileNow,
+    getExtractPrefs,
+    saveExtractPrefs,
     makeId,
     deepClone,
 } from './profileManager.js';
@@ -224,7 +227,10 @@ import {
     normalizeCharacterSourceType,
     normalizeCharacter,
     normalizeOutfit,
+    normalizeBoundLora,
+    buildOutfitOnlyPrompt,
     outfitPromptText,
+    joinPromptFragments,
     composeWardrobePrompt,
     recommendedOutfitsFor,
     filterCharacters,
@@ -276,6 +282,7 @@ import {
     debounce,
     fileSafeName,
     clamp,
+    createImageThumbnail,
 } from './uiKit.js';
 
 const CJK_RE = /[\u2e80-\u2fff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
@@ -305,6 +312,11 @@ function uiDefaults() {
         characterGenderFilter: 'all',
         characterStyleFilter: 'all',
         activeOutfitPart: 'all',
+        globalServiceCollapsed: false,
+        globalServiceTab: 'ai',
+        wardrobeQuickCollapsed: false,
+        historyCharacterFilter: 'all',
+        activeCharacterTab: 'profile',
     };
 }
 
@@ -442,6 +454,11 @@ export class PromptStudioApp {
         this.tagLookup = null;
         this.characters = [];
         this.outfits = [];
+        this.historyRecords = [];
+        this.wardrobeRenderUrls = [];
+        this.pendingClassifyCharacterIds = [];
+        this.profileDirty = false;
+        this.historyFilter = 'all';
         this.mixOutfitIds = new Set();
         this.libraryOutfitSlot = [];
         this.characterQuery = '';
@@ -1450,6 +1467,7 @@ export class PromptStudioApp {
         this.editorText = serializeTags(this.editorTags);
         const textarea = this.root?.querySelector('#cps-editor-text');
         if (textarea) textarea.value = this.editorText;
+        this.syncQuickEditorText();
         this.saveDraftDebounced(this.editorText);
         if (render) {
             this.renderCapsules();
@@ -1461,6 +1479,7 @@ export class PromptStudioApp {
     onEditorTextInput(value) {
         this.editorText = value;
         this.editorTags = parsePrompt(value);
+        this.syncQuickEditorText();
         this.updateEditorMeta();
         this.saveDraftDebounced(value);
         this.refreshCapsulesDebounced();
@@ -1841,6 +1860,7 @@ export class PromptStudioApp {
                 status.className = 'cps-status';
             }
         }
+        this.updateQuickWorkbenchStatus();
         if (!live) return;
         if (!progress.active && !progress.error && !progress.aborted && !stats.active && !stats.pending) {
             live.innerHTML = '';
@@ -1900,6 +1920,8 @@ export class PromptStudioApp {
         const fixedList = Object.values(getFixedPresets());
         const sizes = getSizePresets();
         const tr = this.settings.translation;
+        if (this.uiState().globalServiceCollapsed) this.collapsedSections.add('global-services');
+        else this.collapsedSections.delete('global-services');
         root.innerHTML = `
             ${this.datalistsHtml(caps)}
             <div class="cps-settings-head">
@@ -1909,64 +1931,11 @@ export class PromptStudioApp {
                 </div>
                 <span class="cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}" id="cps-settings-status-line">${htmlValue(this.connectionStatusShort())}</span>
             </div>
-            ${this.aiSettingsSectionHtml(tr)}
-            ${this.settingsSection('profile', '配置档案', '一套工作流 + 固定提示词 + 模型参数，对应一条出图管线。', `
-                <div class="cps-settings-row">
-                    <div class="cps-field cps-field-grow">
-                        <label for="cps-profile-select">当前配置档案</label>
-                        <select id="cps-profile-select" class="cps-input cps-select" data-select-action="profile-select">
-                            ${profileList.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(profile.id, item.id)}>${htmlValue(item.name)}</option>`).join('')}
-                        </select>
-                    </div>
-                    <div class="cps-btn-row cps-btn-row-wrap">
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-new"><i class="fa-solid fa-plus"></i>新建</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-duplicate"><i class="fa-solid fa-copy"></i>复制</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-rename"><i class="fa-solid fa-pen"></i>重命名</button>
-                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="profile-delete"><i class="fa-solid fa-trash-can"></i>删除</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-import"><i class="fa-solid fa-file-import"></i>导入档案</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-export"><i class="fa-solid fa-file-export"></i>导出档案</button>
-                    </div>
-                </div>
-                <div class="cps-meta-line">
-                    <span>工作流：${workflow ? htmlValue(workflow.name) : '未绑定'}</span>
-                    <span>固定词：${fixed ? htmlValue(fixed.name) : '未绑定'}</span>
-                    <span>LoRA：${profile.loras?.length || 0} 个</span>
-                </div>`)}
+            ${this.globalServicesSectionHtml(tr)}
+            ${this.profileSectionHtml(profile, profileList, workflow, fixed)}
+            <div class="cps-profile-group-note"><i class="fa-solid fa-layer-group"></i><span>以下模块均随当前配置档案独立保存与切换</span></div>
 
-            ${this.settingsSection('connection', 'ComfyUI 连接', '数据刷新后，下面的模型与采样器下拉框会自动填充。', `
-                <div class="cps-settings-row">
-                    <div class="cps-field cps-field-grow">
-                        <label for="cps-api-url">API 地址</label>
-                        <div class="cps-input-row">
-                            <input id="cps-api-url" class="cps-input" type="url" data-bind="connection.apiUrl" data-bind-type="string" value="${htmlValue(this.settings.connection.apiUrl)}" placeholder="http://127.0.0.1:8188">
-                            <button type="button" class="cps-btn cps-btn-primary" data-action="connection-refresh"><i class="fa-solid fa-rotate"></i>连接刷新数据</button>
-                        </div>
-                        <span class="cps-help">直连 ComfyUI 时通常填 http://127.0.0.1:8188；局域网换成对应 IP。</span>
-                    </div>
-                </div>
-                <div class="cps-connection-status" id="cps-connection-status">
-                    <span class="cps-dot" id="cps-connection-dot"></span>
-                    <div><b id="cps-connection-status-text"></b><span class="cps-meta" id="cps-connection-detail"></span></div>
-                </div>
-                <div class="cps-settings-grid cps-settings-grid-3">
-                    <div class="cps-field">
-                        <label for="cps-concurrency-number">并发请求上限 <span class="cps-meta">1–10</span></label>
-                        <div class="cps-input-row">
-                            <input id="cps-concurrency-range" type="range" min="1" max="10" step="1" data-bind="connection.concurrency" data-bind-type="number" value="${htmlValue(this.settings.connection.concurrency)}">
-                            <input id="cps-concurrency-number" class="cps-input cps-input-xs" type="number" min="1" max="10" step="1" data-bind="connection.concurrency" data-bind-type="number" value="${htmlValue(this.settings.connection.concurrency)}">
-                        </div>
-                        <span class="cps-help">超过上限的请求会留在前端队列里，按顺序提交。</span>
-                    </div>
-                    <div class="cps-field">
-                        <label for="cps-timeout">请求超时时间（秒）</label>
-                        <input id="cps-timeout" class="cps-input" type="number" min="30" max="7200" step="30" data-bind="connection.timeoutSec" data-bind-type="number" value="${htmlValue(this.settings.connection.timeoutSec)}">
-                        <span class="cps-help">默认 1800 秒（30 分钟）。超时只停止前端等待，不会自动删除 ComfyUI 上的任务。</span>
-                    </div>
-                    <div class="cps-field cps-field-note">
-                        <label>跨域提示</label>
-                        <p class="cps-note">如果刷新时报「Failed to fetch」，给 ComfyUI 启动参数加 <code>--enable-cors-header "*"</code> 后重启。浏览器直连时这一步几乎必须。</p>
-                    </div>
-                </div>`)}
+
 
             ${this.settingsSection('models', '模型与采样覆盖', '这些是与工作流占位符对应的一套生成方案；切换档案会整套切换。', `
                 <div class="cps-settings-grid cps-settings-grid-2">
@@ -2175,6 +2144,126 @@ export class PromptStudioApp {
         this.updateSeedHint();
         this.updateStorageCountsUI();
         this.renderLibraryControls();
+    }
+
+    connectionSectionHtml() {
+        return this.settingsSection('connection', 'ComfyUI 连接', '数据刷新后，下面的模型与采样器下拉框会自动填充。', `
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-api-url">API 地址</label>
+                        <div class="cps-input-row">
+                            <input id="cps-api-url" class="cps-input" type="url" data-bind="connection.apiUrl" data-bind-type="string" value="${htmlValue(this.settings.connection.apiUrl)}" placeholder="http://127.0.0.1:8188">
+                            <button type="button" class="cps-btn cps-btn-primary" data-action="connection-refresh"><i class="fa-solid fa-rotate"></i>连接刷新数据</button>
+                        </div>
+                        <span class="cps-help">直连 ComfyUI 时通常填 http://127.0.0.1:8188；局域网换成对应 IP。</span>
+                    </div>
+                </div>
+                <div class="cps-connection-status" id="cps-connection-status">
+                    <span class="cps-dot" id="cps-connection-dot"></span>
+                    <div><b id="cps-connection-status-text"></b><span class="cps-meta" id="cps-connection-detail"></span></div>
+                </div>
+                <div class="cps-settings-grid cps-settings-grid-3">
+                    <div class="cps-field">
+                        <label for="cps-concurrency-number">并发请求上限 <span class="cps-meta">1–10</span></label>
+                        <div class="cps-input-row">
+                            <input id="cps-concurrency-range" type="range" min="1" max="10" step="1" data-bind="connection.concurrency" data-bind-type="number" value="${htmlValue(this.settings.connection.concurrency)}">
+                            <input id="cps-concurrency-number" class="cps-input cps-input-xs" type="number" min="1" max="10" step="1" data-bind="connection.concurrency" data-bind-type="number" value="${htmlValue(this.settings.connection.concurrency)}">
+                        </div>
+                        <span class="cps-help">超过上限的请求会留在前端队列里，按顺序提交。</span>
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-timeout">请求超时时间（秒）</label>
+                        <input id="cps-timeout" class="cps-input" type="number" min="30" max="7200" step="30" data-bind="connection.timeoutSec" data-bind-type="number" value="${htmlValue(this.settings.connection.timeoutSec)}">
+                        <span class="cps-help">默认 1800 秒（30 分钟）。超时只停止前端等待，不会自动删除 ComfyUI 上的任务。</span>
+                    </div>
+                    <div class="cps-field cps-field-note">
+                        <label>跨域提示</label>
+                        <p class="cps-note">如果刷新时报「Failed to fetch」，给 ComfyUI 启动参数加 <code>--enable-cors-header "*"</code> 后重启。浏览器直连时这一步几乎必须。</p>
+                    </div>
+                </div>`);
+    }
+
+    globalServiceSummary() {
+        const conn = this.connectionError
+            ? 'ComfyUI 连接异常'
+            : this.cacheIsFresh()
+                ? `ComfyUI 已连 · ${this.capabilities().models?.length || 0}模型`
+                : 'ComfyUI 未连接';
+        const tr = getSettings().translation || {};
+        const ai = tr.provider === 'api'
+            ? (tr.apiUrl && tr.model ? '副 API 就绪' : '副 API 未配置')
+            : '酒馆 LLM 就绪';
+        return `${conn} | ${ai}`;
+    }
+
+    globalServicesSectionHtml(tr) {
+        const collapsed = this.collapsedSections.has('global-services') || Boolean(this.uiState().globalServiceCollapsed);
+        return `
+            <section class="cps-settings-section cps-global-services ${collapsed ? 'is-collapsed' : ''}" data-section="global-services">
+                <div class="cps-settings-section-head">
+                    <div>
+                        <b>全局服务（全档案共用）</b>
+                        <span class="cps-meta" id="cps-global-summary">${htmlValue(this.globalServiceSummary())}</span>
+                    </div>
+                    <button type="button" class="cps-icon-btn" data-action="toggle-settings-section" data-section="global-services" title="折叠/展开">
+                        <i class="fa-solid fa-chevron-${collapsed ? 'down' : 'up'}"></i>
+                    </button>
+                </div>
+                <div class="cps-settings-section-body">
+                    <div class="cps-global-services-note"><i class="fa-solid fa-globe"></i>以下连接配置所有配置档案共用；切换配置档案不会改变这里的 ComfyUI 地址与全局 AI 服务。</div>
+                    ${this.connectionSectionHtml()}
+                    ${this.aiSettingsSectionHtml(tr)}
+                </div>
+            </section>`;
+    }
+
+    profileSectionHtml(profile, profileList, workflow, fixed) {
+        return this.settingsSection('profile', '配置档案', '一套工作流 + 固定提示词 + 模型参数，对应一条出图管线。', `
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-profile-select">当前配置档案</label>
+                        <select id="cps-profile-select" class="cps-input cps-select" data-select-action="profile-select">
+                            ${profileList.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(profile.id, item.id)}>${htmlValue(item.name)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="cps-btn-row cps-btn-row-wrap">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-new"><i class="fa-solid fa-plus"></i>新建</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-duplicate"><i class="fa-solid fa-copy"></i>复制</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-rename"><i class="fa-solid fa-pen"></i>重命名</button>
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="profile-delete"><i class="fa-solid fa-trash-can"></i>删除</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-import"><i class="fa-solid fa-file-import"></i>导入档案</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-export"><i class="fa-solid fa-file-export"></i>导出档案</button>
+                    </div>
+                </div>
+                <div class="cps-profile-save-row">
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="profile-save" id="cps-profile-save"><i class="fa-solid fa-floppy-disk"></i>保存当前档案</button>
+                    <span class="cps-profile-dirty ${this.profileDirty ? 'is-dirty' : ''}" id="cps-profile-dirty"><i class="fa-solid fa-circle" aria-hidden="true"></i>有未保存修改</span>
+                    <span class="cps-meta" id="cps-profile-updated">${profile.updatedAt ? `上次保存：${htmlValue(formatDateTime(profile.updatedAt))}` : '尚未手动保存（修改会自动暂存）'}</span>
+                </div>
+                <div class="cps-meta-line">
+                    <span>工作流：${workflow ? htmlValue(workflow.name) : '未绑定'}</span>
+                    <span>固定词：${fixed ? htmlValue(fixed.name) : '未绑定'}</span>
+                    <span>LoRA：${profile.loras?.length || 0} 个</span>
+                </div>`);
+    }
+
+    markProfileDirty() {
+        if (this.profileDirty) return;
+        this.profileDirty = true;
+        this.root?.querySelector('#cps-profile-dirty')?.classList.add('is-dirty');
+    }
+
+    clearProfileDirty() {
+        this.profileDirty = false;
+        this.root?.querySelector('#cps-profile-dirty')?.classList.remove('is-dirty');
+    }
+
+    async saveCurrentProfileFlow() {
+        const profile = saveActiveProfileNow();
+        this.clearProfileDirty();
+        const updatedEl = this.root?.querySelector('#cps-profile-updated');
+        if (updatedEl) updatedEl.textContent = `上次保存：${formatDateTime(profile.updatedAt)}`;
+        toast(`已保存配置档案「${profile.name}」。`, 'success', { hint: `更新时间 ${formatDateTime(profile.updatedAt)}` });
     }
 
     apiProfileBarHtml() {
@@ -2404,6 +2493,14 @@ export class PromptStudioApp {
             statusLine.className = `cps-status ${this.connectionError ? 'cps-status-error' : fresh ? 'cps-status-done' : ''}`;
         }
         this.updateHostIndicators();
+        this.updateGlobalServiceSummary();
+    }
+
+    updateGlobalServiceSummary() {
+        const el = this.root?.querySelector('#cps-global-summary');
+        if (!el) return;
+        const text = this.globalServiceSummary();
+        if (el.textContent !== text) el.textContent = text;
     }
 
     updateFixedTriggerBadge() {
@@ -2451,6 +2548,7 @@ export class PromptStudioApp {
         document.querySelectorAll('[data-ai-route-badge] span').forEach((el) => {
             if (el.textContent !== text) el.textContent = text;
         });
+        this.updateGlobalServiceSummary();
     }
 
     aiModelsMetaText() {
@@ -2831,6 +2929,10 @@ export class PromptStudioApp {
             this.scheduleAutocomplete(target);
             return;
         }
+        if (target.id === 'cps-quick-editor-text') {
+            this.onEditorTextInput(target.value);
+            return;
+        }
         if (target.id === 'cps-preset-search') {
             this.presetSearch = target.value;
             this.renderSidebar();
@@ -2932,11 +3034,13 @@ export class PromptStudioApp {
             const profile = getActiveProfile();
             if (!profile) return;
             this.setObjectPath(profile, path.slice('profile.'.length), value);
+            this.markProfileDirty();
         } else if (path.startsWith('fixed.')) {
             const fixed = getActiveFixedPreset();
             if (!fixed) return;
             this.setObjectPath(fixed, path.slice('fixed.'.length), value);
             if (!fixed.triggers) fixed.triggers = { enabled: true, rules: [] };
+            this.markProfileDirty();
         } else if (path.startsWith('translation.')) {
             this.setObjectPath(settings.translation, path.slice('translation.'.length), value);
         } else if (path.startsWith('ui.')) {
@@ -3042,6 +3146,7 @@ export class PromptStudioApp {
         }
         updateLora(loraId, { [field]: value });
         saveSettingsSoon();
+        this.markProfileDirty();
     }
 
     async handleSelectAction(action, select) {
@@ -3061,10 +3166,12 @@ export class PromptStudioApp {
         if (action === 'workflow-select') {
             const switched = await this.switchWorkflow(select.value);
             if (!switched) this.renderSettings({ preserveScroll: true });
+            else this.markProfileDirty();
             return;
         }
         if (action === 'fixed-select') {
             setActiveFixedPreset(select.value);
+            this.markProfileDirty();
             this.renderSettings({ preserveScroll: true });
             this.updateFixedTriggerBadge();
             return;
@@ -3073,6 +3180,7 @@ export class PromptStudioApp {
             const size = getSizePresets().find((item) => item.id === select.value);
             const profile = this.currentProfile();
             if (!profile) return;
+            this.markProfileDirty();
             if (!size) {
                 profile.gen.sizePresetId = '';
                 saveSettingsSoon();
@@ -3135,6 +3243,9 @@ export class PromptStudioApp {
                 sectionEl?.classList.toggle('is-collapsed', this.collapsedSections.has(section));
                 const icon = el.querySelector('i');
                 if (icon) icon.className = `fa-solid fa-chevron-${this.collapsedSections.has(section) ? 'down' : 'up'}`;
+                if (section === 'global-services') {
+                    this.saveUi({ globalServiceCollapsed: this.collapsedSections.has(section) });
+                }
                 return;
             }
             case 'editor-mode': {
@@ -3313,6 +3424,103 @@ export class PromptStudioApp {
                 this.libraryOutfitLimit += 120;
                 this.renderWardrobe();
                 return;
+            case 'character-back':
+                setUiState({ activeCharacterId: '' });
+                this.mixOutfitIds.clear();
+                this.renderWardrobe();
+                return;
+            case 'character-detail-tab': {
+                const tab = el.dataset.tab || 'profile';
+                const section = this.root?.querySelector(`[data-detail-section="${tab}"]`);
+                this.root?.querySelectorAll('.cps-detail-subnav-btn').forEach((button) => {
+                    button.classList.toggle('is-active', button === el);
+                });
+                section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                return;
+            }
+            case 'character-gallery-open': {
+                const record = (this.historyRecords || []).find((item) => item.id === el.dataset.historyId);
+                if (record) {
+                    this.openHistoryDetail(record, {
+                        contextCharacterId: el.dataset.characterId || '',
+                        onChanged: () => this.afterHistoryMutated(),
+                    });
+                }
+                return;
+            }
+            case 'character-cover-upload':
+                return this.characterCoverUploadFlow(el.dataset.id || '');
+            case 'character-cover-latest':
+                return this.characterCoverLatestFlow(el.dataset.id || '');
+            case 'character-cover-zoom':
+                return this.characterCoverZoom(el.dataset.id || '');
+            case 'character-profile-save':
+                return this.characterProfileSaveFlow(el.dataset.id || '');
+            case 'character-bound-lora-add': {
+                const list = this.root?.querySelector('#cps-bound-lora-list');
+                if (!list) return;
+                list.querySelector('#cps-bound-lora-empty')?.remove();
+                const row = document.createElement('div');
+                row.className = 'cps-bound-lora-row';
+                row.innerHTML = `
+                    <input class="cps-input cps-input-sm cps-bound-name" data-bound-field="name" value="" placeholder="LoRA 文件名（如 style/xxx.safetensors）" aria-label="绑定 LoRA 文件名">
+                    <input class="cps-input cps-input-sm cps-bound-strength" type="number" step="0.05" min="0" max="10" data-bound-field="strengthModel" value="1" title="模型强度" aria-label="模型强度">
+                    <input class="cps-input cps-input-sm cps-bound-strength" type="number" step="0.05" min="0" max="10" data-bound-field="strengthClip" value="1" title="CLIP 强度" aria-label="CLIP 强度">
+                    <input class="cps-input cps-input-sm cps-bound-trigger" data-bound-field="triggerWords" value="" placeholder="触发词（可选）" aria-label="触发词">
+                    <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="character-bound-lora-remove" title="移除绑定 LoRA"><i class="fa-solid fa-xmark"></i></button>`;
+                list.appendChild(row);
+                row.querySelector('input')?.focus();
+                return;
+            }
+            case 'character-bound-lora-remove': {
+                el.closest('.cps-bound-lora-row')?.remove();
+                const list = this.root?.querySelector('#cps-bound-lora-list');
+                if (list && !list.querySelector('.cps-bound-lora-row')) {
+                    list.innerHTML = '<div class="cps-meta cps-bound-empty" id="cps-bound-lora-empty">还没有绑定专属 LoRA。可添加角色专属 LoRA 与触发词，生成时自动启用。</div>';
+                }
+                return;
+            }
+            case 'outfit-detail-open':
+                return this.openOutfitDialog(el.dataset.id || '');
+            case 'quick-toggle': {
+                this.saveUi({ wardrobeQuickCollapsed: !this.uiState().wardrobeQuickCollapsed });
+                this.renderQuickWorkbench();
+                return;
+            }
+            case 'quick-clear':
+                this.setEditorText('');
+                toast('快捷工作台提示词已清空。', 'info');
+                return;
+            case 'quick-open-main': {
+                await this.switchTab('workbench');
+                this.root?.querySelector('#cps-editor-text')?.focus();
+                return;
+            }
+            case 'quick-open-settings':
+                return this.switchTab('settings');
+            case 'quick-generate':
+            case 'quick-regenerate':
+                return this.generate({ mode: 'quick' });
+            case 'quick-abort':
+                return this.abortGeneration();
+            case 'quick-remove-character':
+                this.removePendingClassifyCharacter(el.dataset.id || '');
+                return;
+            case 'quick-add-character':
+                return this.openQuickClassifyDialog();
+            case 'quick-send-chat':
+                return this.sendPreviewToChat();
+            case 'quick-set-character-cover':
+                return this.quickSetCharacterCover();
+            case 'quick-download':
+                return this.downloadPreviewImage(0);
+            case 'quick-preview-zoom': {
+                const image = this.previewImage(0);
+                this.openImageLightbox(image?.blob, '本次生成预览');
+                return;
+            }
+            case 'profile-save':
+                return this.saveCurrentProfileFlow();
             case 'extract-open':
                 return this.openExtractWizard();
             case 'random-tag':
@@ -3633,6 +3841,7 @@ export class PromptStudioApp {
         this.saveDraftDebounced(this.editorText);
         const textarea = this.root?.querySelector('#cps-editor-text');
         if (textarea) textarea.value = this.editorText;
+        this.syncQuickEditorText();
         this.renderCapsules();
         this.updateEditorMeta();
         this.refreshLibrarySelection();
@@ -3743,6 +3952,7 @@ export class PromptStudioApp {
             this.workflowDirty = false;
         }
         const profile = setActiveProfile(profileId);
+        this.clearProfileDirty();
         this.ensureClient({ silent: true });
         this.renderSettings({ preserveScroll: true });
         this.updateHostIndicators();
@@ -3761,6 +3971,7 @@ export class PromptStudioApp {
         if (!name) return;
         const profile = createProfile(name, { sourceProfileId: this.currentProfile()?.id || '', activate: true });
         this.workflowDirty = false;
+        this.clearProfileDirty();
         this.renderSettings();
         this.updateHostIndicators();
         toast(`已新建并切换到「${profile.name}」。`, 'success');
@@ -3778,6 +3989,7 @@ export class PromptStudioApp {
         if (!name) return;
         const copy = duplicateProfile(profile.id, name);
         this.workflowDirty = false;
+        this.clearProfileDirty();
         this.renderSettings();
         this.updateHostIndicators();
         toast(`已复制为「${copy.name}」。`, 'success');
@@ -6546,10 +6758,12 @@ export class PromptStudioApp {
         });
     }
 
-    async generate() {
+    async generate(options = {}) {
         await this.boot();
         this.lastError = '';
         this.liveProgress.error = false;
+        const mode = options.mode || 'standard';
+        const isOutfitOnly = mode === 'outfit-only';
         const settings = getSettings();
         const profileSnapshot = deepClone(this.currentProfile());
         const fixedSnapshot = deepClone(this.currentFixed());
@@ -6565,7 +6779,7 @@ export class PromptStudioApp {
             const proceed = await this.askMissingPromptPlaceholder();
             if (!proceed) return;
         }
-        if (!this.editorTags.length && !fixedSnapshot.pre && !fixedSnapshot.post) {
+        if (!isOutfitOnly && !this.editorTags.length && !fixedSnapshot.pre && !fixedSnapshot.post) {
             const proceed = await confirmDialog({
                 title: '提示词看起来是空的',
                 message: '编辑区和固定提示词都没有内容，生成结果可能完全由工作流里的静态词决定。仍然生成？',
@@ -6581,7 +6795,8 @@ export class PromptStudioApp {
         const height = Math.round(Number(gen.height) || 0);
         const steps = Math.round(Number(gen.steps) || 0);
         const cfg = Number(gen.cfg);
-        const rawSeed = Number(gen.seed);
+        let rawSeed = Number(gen.seed);
+        if (isOutfitOnly && options.regenerate) rawSeed = -1;
         if (!Number.isInteger(rawSeed) || rawSeed < -1) throw new Error('种子必须是 -1 或非负整数。');
         if (usage.has('%width%') && (!width || width < 64 || width > 8192)) throw new Error('宽度必须在 64 到 8192 之间。');
         if (usage.has('%height%') && (!height || height < 64 || height > 8192)) throw new Error('高度必须在 64 到 8192 之间。');
@@ -6595,43 +6810,80 @@ export class PromptStudioApp {
         const seedInfo = normalizeSeedForGeneration(rawSeed, rawSeed);
         if (!Number.isInteger(seedInfo.seed) || seedInfo.seed < 0) throw new Error('无法生成有效种子。');
 
-        const characterName = getCharacterName();
-        const triggerResult = evaluateTriggers(fixedSnapshot.triggers, {
-            chatText: getLatestChatMessageText(),
-            editorText: this.editorText,
-            characterName,
-        });
-        const editorTagsForGeneration = parsePrompt(triggerResult.replacedEditorText || this.editorText);
-        const enabledLoris = (profileSnapshot.loras || []).map((lora) => ({ ...lora }));
+        const classifyCharacterIds = (Array.isArray(options.characterIds) ? options.characterIds : (this.pendingClassifyCharacterIds || []))
+            .map(String)
+            .filter((id) => Boolean(this.activeCharacter(id)));
         const loraWarnings = [];
-        for (const name of triggerResult.enableLoraNames || []) {
-            const match = enabledLoris.find((lora) => lora.name === name || normalizeTagKey(lora.name) === normalizeTagKey(name));
-            if (match) match.enabled = true;
-            else loraWarnings.push(`触发器想启用 LoRA「${name}」，但当前档案的 LoRA 列表里没有它。`);
-        }
-        const loras = enabledLoris.filter((lora) => lora.enabled !== false && String(lora.name || '').trim());
-        const plan = planLoraApplication(workflow, loras);
-        if (plan.error) loraWarnings.push(plan.error);
-        const usageForLora = usage;
+        let triggerResult = { matches: [], errors: [], enableLoraNames: [], replacedEditorText: '' };
+        let loras = [];
+        let plan = { assignments: [], overflowLoras: [], error: '' };
         let lorasText = '';
-        let extraPromptLoraTags = [];
-        const overflowSyntax = (plan.overflowLoras || []).map((lora) => buildLoraSyntax(lora));
-        if (usageForLora.has('%loras%')) {
-            lorasText = overflowSyntax.join(', ');
-        } else if (profileSnapshot.fallbackPromptLoras) {
-            extraPromptLoraTags = overflowSyntax;
-        } else if (plan.overflowLoras?.length) {
-            throw new Error(`有 ${plan.overflowLoras.length} 个 LoRA 没有足够的 LoRALoader 节点，且「节点不够时拼入提示词」已关闭。`);
+        let assembled;
+        if (isOutfitOnly) {
+            const built = options.prompt || buildOutfitOnlyPrompt(options.outfit, {});
+            assembled = {
+                positive: built.positive,
+                negative: joinPromptFragments([fixedSnapshot.negative || '', built.negative]),
+            };
+        } else {
+            const characterName = getCharacterName();
+            triggerResult = evaluateTriggers(fixedSnapshot.triggers, {
+                chatText: getLatestChatMessageText(),
+                editorText: this.editorText,
+                characterName,
+            });
+            const editorTagsForGeneration = parsePrompt(triggerResult.replacedEditorText || this.editorText);
+            const enabledLoris = (profileSnapshot.loras || []).map((lora) => ({ ...lora }));
+            // Character-bound LoRAs: auto-enabled when the character has the switch on.
+            for (const characterId of classifyCharacterIds) {
+                const character = this.activeCharacter(characterId);
+                if (!character || !character.autoApplyBoundLoras) continue;
+                for (const bound of character.boundLoras || []) {
+                    if (!bound?.name) continue;
+                    const existing = enabledLoris.find((lora) => lora.name === bound.name || normalizeTagKey(lora.name) === normalizeTagKey(bound.name));
+                    if (existing) {
+                        existing.enabled = true;
+                        existing.strengthModel = bound.strengthModel;
+                        existing.strengthClip = bound.strengthClip;
+                    } else {
+                        enabledLoris.push({
+                            id: `bound_${characterId}_${bound.name}`,
+                            name: bound.name,
+                            enabled: true,
+                            strengthModel: bound.strengthModel ?? 1,
+                            strengthClip: bound.strengthClip ?? 1,
+                            trigger: bound.triggerWords || '',
+                        });
+                    }
+                }
+            }
+            for (const name of triggerResult.enableLoraNames || []) {
+                const match = enabledLoris.find((lora) => lora.name === name || normalizeTagKey(lora.name) === normalizeTagKey(name));
+                if (match) match.enabled = true;
+                else loraWarnings.push(`触发器想启用 LoRA「${name}」，但当前档案的 LoRA 列表里没有它。`);
+            }
+            loras = enabledLoris.filter((lora) => lora.enabled !== false && String(lora.name || '').trim());
+            plan = planLoraApplication(workflow, loras);
+            if (plan.error) loraWarnings.push(plan.error);
+            const usageForLora = usage;
+            let extraPromptLoraTags = [];
+            const overflowSyntax = (plan.overflowLoras || []).map((lora) => buildLoraSyntax(lora));
+            if (usageForLora.has('%loras%')) {
+                lorasText = overflowSyntax.join(', ');
+            } else if (profileSnapshot.fallbackPromptLoras) {
+                extraPromptLoraTags = overflowSyntax;
+            } else if (plan.overflowLoras?.length) {
+                throw new Error(`有 ${plan.overflowLoras.length} 个 LoRA 没有足够的 LoRALoader 节点，且「节点不够时拼入提示词」已关闭。`);
+            }
+            assembled = assemblePrompts({
+                fixedPreset: fixedSnapshot,
+                editorTags: editorTagsForGeneration,
+                loras,
+                triggerResult,
+                extraPromptLoraTags,
+                fixLoraSyntax: profileSnapshot.fixLoraSyntax,
+            });
         }
-
-        const assembled = assemblePrompts({
-            fixedPreset: fixedSnapshot,
-            editorTags: editorTagsForGeneration,
-            loras,
-            triggerResult,
-            extraPromptLoraTags,
-            fixLoraSyntax: profileSnapshot.fixLoraSyntax,
-        });
         if (!assembled.positive && usage.has('%prompt%')) {
             toast('最终正面提示词是空的，ComfyUI 可能只按负面词生成。', 'warning');
         }
@@ -6710,7 +6962,8 @@ export class PromptStudioApp {
             for (const info of outputImages) {
                 try {
                     const blob = await client.getViewBlob(info, { signal });
-                    images.push({ ...info, blob, mime: blob.type || 'image/png' });
+                    const thumbBlob = blob ? await createImageThumbnail(blob).catch(() => null) : null;
+                    images.push({ ...info, blob, thumbBlob, mime: blob.type || 'image/png' });
                 } catch (error) {
                     if (error instanceof CancelledError) throw error;
                     imageWarnings.push(`读取图片 ${info.filename} 失败：${error.message}`);
@@ -6746,12 +6999,17 @@ export class PromptStudioApp {
                     action: match.rule.action,
                 })) || [],
                 warnings: [...warnings, ...imageWarnings],
+                mode: isOutfitOnly ? 'outfit-only' : 'standard',
+                outfitId: isOutfitOnly && options.outfitId ? String(options.outfitId) : '',
+                characterIds: isOutfitOnly ? [] : classifyCharacterIds,
+                outfitIds: isOutfitOnly && options.outfitId ? [String(options.outfitId)] : [],
                 images: images.map((image) => ({
                     filename: image.filename,
                     subfolder: image.subfolder,
                     type: image.type,
                     mime: image.mime,
                     blob: image.blob,
+                    thumbBlob: image.thumbBlob || null,
                 })),
                 durationMs,
                 status: 'success',
@@ -6782,26 +7040,29 @@ export class PromptStudioApp {
             };
         }, jobMeta);
         job.promise
-            .then((result) => this.onGenerationSuccess(result))
-            .catch((error) => this.onGenerationError(error));
+            .then((result) => this.onGenerationSuccess(result, options))
+            .catch((error) => this.onGenerationError(error, options));
         toast('任务已加入出图队列。', 'info', {
             hint: `seed ${seedInfo.seed} · 队列上限 ${this.queue.concurrency}`,
         });
     }
 
-    onGenerationSuccess(result) {
+    async onGenerationSuccess(result, options = {}) {
+        const isOutfitOnly = options?.mode === 'outfit-only' || result?.record?.mode === 'outfit-only';
         if (!result.historyError) this.historyCount += 1;
         this.liveProgress = { stage: '出图完成', percent: 100, active: false, error: false, aborted: false };
-        this.previewResult = result;
-        this.revokePreviewUrls();
-        this.previewUrls = (result.images || []).map((image) => {
-            try {
-                return image.blob ? URL.createObjectURL(image.blob) : '';
-            } catch {
-                return '';
-            }
-        });
-        this.renderPreview();
+        if (!isOutfitOnly) {
+            this.previewResult = result;
+            this.revokePreviewUrls();
+            this.previewUrls = (result.images || []).map((image) => {
+                try {
+                    return image.blob ? URL.createObjectURL(image.blob) : '';
+                } catch {
+                    return '';
+                }
+            });
+            this.renderPreview();
+        }
         this.updateProgressUI();
         this.updateStorageCountsUI();
         const warning = result.historyError
@@ -6810,14 +7071,33 @@ export class PromptStudioApp {
                 ? '图片因浏览器存储配额被省略，本次预览仍可用。'
                 : '';
         toast(`出图完成 · seed ${result.seed} · ${formatDuration(result.durationMs)}`, 'success', { hint: warning });
-        setUiState({ previewCollapsed: false });
-        this.applyShellState();
-        if (this.uiState().activeTab === 'workbench') {
-            this.root?.querySelector('#cps-preview-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (!isOutfitOnly) {
+            setUiState({ previewCollapsed: false });
+            this.applyShellState();
+            if (this.uiState().activeTab === 'workbench') {
+                this.root?.querySelector('#cps-preview-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        }
+        if (!isOutfitOnly) {
+            this.pendingClassifyCharacterIds = [];
+            await this.refreshHistoryCache().catch(() => {});
+            if (this.uiState().activeTab === 'wardrobe') {
+                await this.reloadWardrobeData().catch(() => {});
+                this.renderWardrobe();
+            } else {
+                this.renderQuickWorkbench();
+            }
+        }
+        if (typeof options?.onSuccess === 'function') {
+            try {
+                await options.onSuccess(result);
+            } catch (callbackError) {
+                console.error('[CPS] generation onSuccess callback failed', callbackError);
+            }
         }
     }
 
-    onGenerationError(error) {
+    onGenerationError(error, options = {}) {
         const cancelled = error instanceof CancelledError || error?.name === 'CancelledError';
         this.liveProgress = {
             stage: cancelled ? '已中止' : '生成失败',
@@ -6829,6 +7109,13 @@ export class PromptStudioApp {
         this.lastError = error?.message || String(error);
         this.updateProgressUI();
         this.updateQueueBadgeOnly();
+        if (typeof options?.onError === 'function') {
+            try {
+                options.onError(error);
+            } catch (callbackError) {
+                console.error('[CPS] generation onError callback failed', callbackError);
+            }
+        }
         if (cancelled) {
             toast('生成任务已中止。', 'info');
             return;
@@ -6979,6 +7266,11 @@ export class PromptStudioApp {
         } finally {
             this.setBusy(false, '读取历史记录');
         }
+        if (!this.characters?.length && !this.outfits?.length) {
+            await this.reloadWardrobeData().catch(() => {});
+        }
+        let filter = this.historyFilter || this.uiState().historyCharacterFilter || 'all';
+        this.historyFilter = filter;
         let urls = [];
         const revoke = () => {
             for (const url of urls) {
@@ -6990,31 +7282,79 @@ export class PromptStudioApp {
             }
             urls = [];
         };
+        const matchesFilter = (record, value) => {
+            const charIds = Array.isArray(record.characterIds) ? record.characterIds : [];
+            const outfitIds = Array.isArray(record.outfitIds) ? record.outfitIds : [];
+            if (value === 'all') return true;
+            if (value === 'outfit') return outfitIds.length > 0;
+            if (value === 'unclassified') return !charIds.length && !outfitIds.length;
+            if (String(value).startsWith('char:')) return charIds.includes(String(value).slice(5));
+            return true;
+        };
+        const filterBarHtml = () => {
+            const chars = this.characters || [];
+            const chips = [
+                { value: 'all', label: '全部' },
+                ...chars.map((character) => ({ value: `char:${character.id}`, label: character.name })),
+                { value: 'outfit', label: '服装静物' },
+                { value: 'unclassified', label: '未归类' },
+            ];
+            return chips.map((chip) => `<button type="button" class="cps-history-filter-chip ${filter === chip.value ? 'is-active' : ''}" data-history-filter="${htmlValue(chip.value)}">${htmlValue(chip.label)}</button>`).join('');
+        };
         const modal = this.openAppDialog({
             title: '生图历史',
             subtitle: `${records.length} 条记录 · 图片缓存保存在当前浏览器的 IndexedDB`,
             wide: true,
+            extraClass: 'cps-history-dialog',
             onClose: () => {
                 revoke();
                 if (this.historyModal === modal) this.historyModal = null;
             },
             body: records.length
-                ? `<div class="cps-history-grid"></div>`
+                ? `<div class="cps-history-toolbar">
+                        <div class="cps-history-filter-label"><i class="fa-solid fa-filter"></i><span>按角色筛选</span></div>
+                        <div class="cps-history-filter-bar" id="cps-history-filter-bar">${filterBarHtml()}</div>
+                    </div>
+                    <div class="cps-history-grid" id="cps-history-grid"></div>`
                 : `<div class="cps-preview-empty"><div class="cps-preview-empty-mark"><i class="fa-solid fa-clock-rotate-left"></i></div><div><b>还没有生图历史</b><p>成功出图后会自动保存提示词、参数、种子和图片缩略图。</p></div></div>`,
         });
         this.historyModal = modal;
-        if (records.length) {
-            const grid = modal.body.querySelector('.cps-history-grid');
-            grid.innerHTML = records.map((record, index) => {
+        const grid = modal.body.querySelector('#cps-history-grid');
+        const renderGrid = () => {
+            if (!grid) return;
+            revoke();
+            const chars = this.characters || [];
+            if (String(filter).startsWith('char:') && !chars.some((character) => `char:${character.id}` === filter)) {
+                filter = 'all';
+                this.historyFilter = 'all';
+            }
+            const bar = modal.body.querySelector('#cps-history-filter-bar');
+            if (bar) bar.innerHTML = filterBarHtml();
+            const filtered = records.filter((record) => matchesFilter(record, filter));
+            if (!filtered.length) {
+                grid.innerHTML = `<div class="cps-inline-empty cps-inline-empty-sm"><i class="fa-solid fa-images"></i>这个筛选条件下还没有历史图片。</div>`;
+                return;
+            }
+            grid.innerHTML = filtered.map((record) => {
+                const image = record.images?.[0];
+                const source = image?.thumbBlob || image?.blob;
                 let url = '';
-                if (record.images?.[0]?.blob) {
+                if (source) {
                     try {
-                        url = URL.createObjectURL(record.images[0].blob);
+                        url = URL.createObjectURL(source);
                         urls.push(url);
                     } catch {
                         url = '';
                     }
                 }
+                const charNames = (record.characterIds || [])
+                    .map((id) => chars.find((character) => character.id === id)?.name)
+                    .filter(Boolean);
+                const isOutfit = (record.outfitIds || []).length > 0;
+                const tags = [];
+                if (charNames.length) tags.push(`<span class="cps-pill cps-pill-char">${htmlValue(charNames.join(' × '))}</span>`);
+                if (isOutfit) tags.push('<span class="cps-pill">服装静物</span>');
+                if (!charNames.length && !isOutfit) tags.push('<span class="cps-pill">未归类</span>');
                 return `
                     <button type="button" class="cps-history-card" data-history-id="${htmlValue(record.id)}">
                         <div class="cps-history-thumb">
@@ -7023,15 +7363,36 @@ export class PromptStudioApp {
                         <div class="cps-history-copy">
                             <b>${htmlValue(record.workflowName || '出图')} · seed ${htmlValue(record.seed)}</b>
                             <span class="cps-meta">${htmlValue(formatDateTime(record.createdAt))} · ${htmlValue(formatDuration(record.durationMs))} · ${htmlValue(record.profileName || '')}</span>
+                            <span class="cps-history-tags">${tags.join('')}</span>
                             <span class="cps-history-prompt">${htmlValue(String(record.positive || '').slice(0, 100))}</span>
                         </div>
                     </button>`;
             }).join('');
-            grid.addEventListener('click', (event) => {
+        };
+        if (records.length) {
+            renderGrid();
+            modal.body.addEventListener('click', (event) => {
+                const filterBtn = event.target.closest('[data-history-filter]');
+                if (filterBtn) {
+                    filter = filterBtn.dataset.historyFilter || 'all';
+                    this.historyFilter = filter;
+                    setUiState({ historyCharacterFilter: filter });
+                    renderGrid();
+                    return;
+                }
                 const card = event.target.closest('[data-history-id]');
                 if (!card) return;
                 const record = records.find((item) => item.id === card.dataset.historyId);
-                if (record) this.openHistoryDetail(record);
+                if (record) {
+                    this.openHistoryDetail(record, {
+                        onChanged: async () => {
+                            records = await getHistory();
+                            this.historyCount = records.length;
+                            await this.reloadWardrobeData().catch(() => {});
+                            renderGrid();
+                        },
+                    });
+                }
             });
         }
         const footer = document.createElement('div');
@@ -7052,6 +7413,7 @@ export class PromptStudioApp {
             await clearHistory();
             this.historyCount = 0;
             this.updateStorageCountsUI();
+            await this.reloadWardrobeData().catch(() => {});
             modal.close();
             toast('生图历史已清空。', 'success');
         });
@@ -7081,7 +7443,10 @@ export class PromptStudioApp {
         }
     }
 
-    openHistoryDetail(record) {
+    async openHistoryDetail(record, options = {}) {
+        if (!this.characters?.length && !this.outfits?.length) {
+            await this.reloadWardrobeData().catch(() => {});
+        }
         let imageUrl = '';
         const first = record.images?.[0];
         if (first?.blob) {
@@ -7091,6 +7456,17 @@ export class PromptStudioApp {
                 imageUrl = '';
             }
         }
+        const contextCharacter = options.contextCharacterId ? this.activeCharacter(options.contextCharacterId) : null;
+        const classifyHtml = () => {
+            const names = (record.characterIds || [])
+                .map((id) => this.activeCharacter(id)?.name)
+                .filter(Boolean);
+            const pills = [];
+            if (names.length) pills.push(...names.map((name) => `<span class="cps-pill cps-pill-char">${htmlValue(name)}</span>`));
+            if ((record.outfitIds || []).length) pills.push('<span class="cps-pill">服装静物</span>');
+            if (!pills.length) pills.push('<span class="cps-meta">未归类（仅总图库）</span>');
+            return `<span class="cps-meta">归类：</span>${pills.join('')}`;
+        };
         const modal = this.openAppDialog({
             title: '历史详情',
             subtitle: `${record.profileName || ''} · ${record.workflowName || ''} · ${formatDateTime(record.createdAt)}`,
@@ -7104,6 +7480,7 @@ export class PromptStudioApp {
                         ${imageUrl ? `<img src="${htmlValue(imageUrl)}" alt="历史生成结果">` : '<div class="cps-image-missing"><i class="fa-solid fa-image-slash"></i>图片缓存不可用</div>'}
                     </div>
                     <div class="cps-history-detail-copy">
+                        <div class="cps-result-meta" id="cps-history-classify">${classifyHtml()}</div>
                         <div class="cps-result-meta">
                             <span class="cps-pill cps-pill-accent">seed ${htmlValue(record.seed)}</span>
                             <span class="cps-pill">${htmlValue(record.gen?.width)}×${htmlValue(record.gen?.height)}</span>
@@ -7121,8 +7498,144 @@ export class PromptStudioApp {
                     </div>
                 </div>`,
         });
+        const refreshClassify = () => {
+            const box = modal.body.querySelector('#cps-history-classify');
+            if (box) box.innerHTML = classifyHtml();
+        };
+        const afterMutate = async () => {
+            await this.refreshHistoryCache().catch(() => {});
+            await this.reloadWardrobeData().catch(() => {});
+            if (this.uiState().activeTab === 'wardrobe') this.renderWardrobe();
+            refreshClassify();
+            if (typeof options.onChanged === 'function') {
+                try {
+                    await options.onChanged(record);
+                } catch {
+                    // ignore
+                }
+            }
+        };
+        const persistRecord = async (patch = {}) => {
+            Object.assign(record, patch);
+            const saved = await addHistory(record);
+            if (saved?.record) Object.assign(record, saved.record);
+            await afterMutate();
+        };
+        const openClassifyDialog = () => {
+            if (!this.characters?.length) {
+                toast('还没有角色预设，先新建或提取角色。', 'info');
+                return;
+            }
+            const selected = new Set(record.characterIds || []);
+            const picker = this.openAppDialog({
+                title: '归类到角色',
+                subtitle: '可多选；同一条历史会同时出现在多位角色的角色图库中，总图库仍只保留这一条记录。',
+                body: `<div class="cps-quick-classify-picker">${this.characters.map((character) => `<label class="cps-check"><input type="checkbox" class="cps-history-classify-check" value="${htmlValue(character.id)}" ${selected.has(character.id) ? 'checked' : ''}><span><b>${htmlValue(character.name)}</b> · ${htmlValue(genderLabel(character.gender))}</span></label>`).join('')}</div>`,
+            });
+            const actions = document.createElement('div');
+            actions.className = 'cps-form-actions';
+            const cancel = document.createElement('button');
+            cancel.type = 'button';
+            cancel.className = 'cps-btn cps-btn-ghost';
+            cancel.textContent = '取消';
+            cancel.addEventListener('click', () => picker.close());
+            const confirm = document.createElement('button');
+            confirm.type = 'button';
+            confirm.className = 'cps-btn cps-btn-primary';
+            confirm.textContent = '保存归类';
+            confirm.addEventListener('click', async () => {
+                const ids = Array.from(picker.body.querySelectorAll('.cps-history-classify-check:checked')).map((input) => input.value);
+                picker.close();
+                await persistRecord({ characterIds: ids });
+                toast(ids.length ? `已归类到 ${ids.length} 个角色。` : '已取消全部角色归类（仍保留在总图库）。', 'success');
+            });
+            actions.append(cancel, confirm);
+            picker.footer.appendChild(actions);
+            picker.footer.hidden = false;
+        };
+        const pickCharacterForCover = () => {
+            if (contextCharacter && this.activeCharacter(contextCharacter.id)) {
+                return Promise.resolve(contextCharacter.id);
+            }
+            if (!this.characters?.length) {
+                toast('还没有角色预设。', 'info');
+                return Promise.resolve('');
+            }
+            return new Promise((resolve) => {
+                let settled = false;
+                const finish = (value) => {
+                    if (settled) return;
+                    settled = true;
+                    resolve(value);
+                };
+                const picker = this.openAppDialog({
+                    title: '设为角色封面',
+                    subtitle: '选择要使用这张图作为封面的角色。',
+                    onClose: () => finish(''),
+                    body: `<label class="cps-field"><span>角色</span><select id="cps-history-cover-character" class="cps-input cps-select">${this.characters.map((character) => `<option value="${htmlValue(character.id)}">${htmlValue(character.name)}</option>`).join('')}</select></label>`,
+                });
+                const actions = document.createElement('div');
+                actions.className = 'cps-form-actions';
+                const cancel = document.createElement('button');
+                cancel.type = 'button';
+                cancel.className = 'cps-btn cps-btn-ghost';
+                cancel.textContent = '取消';
+                cancel.addEventListener('click', () => picker.close());
+                const confirm = document.createElement('button');
+                confirm.type = 'button';
+                confirm.className = 'cps-btn cps-btn-primary';
+                confirm.textContent = '设为封面';
+                confirm.addEventListener('click', () => {
+                    const id = picker.body.querySelector('#cps-history-cover-character')?.value || '';
+                    finish(id);
+                    picker.close();
+                });
+                actions.append(cancel, confirm);
+                picker.footer.appendChild(actions);
+                picker.footer.hidden = false;
+            });
+        };
+        const pickOutfitForPreview = () => {
+            if (!this.outfits?.length) {
+                toast('衣柜里还没有服装预设。', 'info');
+                return Promise.resolve('');
+            }
+            return new Promise((resolve) => {
+                let settled = false;
+                const finish = (value) => {
+                    if (settled) return;
+                    settled = true;
+                    resolve(value);
+                };
+                const picker = this.openAppDialog({
+                    title: '设为服装预览图',
+                    subtitle: '选择要使用这张图作为预览图的服装。',
+                    onClose: () => finish(''),
+                    body: `<label class="cps-field"><span>服装</span><select id="cps-history-preview-outfit" class="cps-input cps-select">${this.outfits.map((outfit) => `<option value="${htmlValue(outfit.id)}">${htmlValue(outfit.name)} · ${htmlValue(outfitPartLabel(outfit.category))}</option>`).join('')}</select></label>`,
+                });
+                const actions = document.createElement('div');
+                actions.className = 'cps-form-actions';
+                const cancel = document.createElement('button');
+                cancel.type = 'button';
+                cancel.className = 'cps-btn cps-btn-ghost';
+                cancel.textContent = '取消';
+                cancel.addEventListener('click', () => picker.close());
+                const confirm = document.createElement('button');
+                confirm.type = 'button';
+                confirm.className = 'cps-btn cps-btn-primary';
+                confirm.textContent = '设为预览图';
+                confirm.addEventListener('click', () => {
+                    const id = picker.body.querySelector('#cps-history-preview-outfit')?.value || '';
+                    finish(id);
+                    picker.close();
+                });
+                actions.append(cancel, confirm);
+                picker.footer.appendChild(actions);
+                picker.footer.hidden = false;
+            });
+        };
         const footer = document.createElement('div');
-        footer.className = 'cps-form-actions cps-form-actions-left';
+        footer.className = 'cps-form-actions cps-form-actions-left cps-history-detail-actions';
         const reuse = document.createElement('button');
         reuse.type = 'button';
         reuse.className = 'cps-btn cps-btn-primary';
@@ -7130,6 +7643,56 @@ export class PromptStudioApp {
         reuse.addEventListener('click', async () => {
             await this.reuseHistoryRecord(record);
             modal.close();
+        });
+        const classify = document.createElement('button');
+        classify.type = 'button';
+        classify.className = 'cps-btn cps-btn-ghost';
+        classify.dataset.historyAction = 'classify';
+        classify.innerHTML = '<i class="fa-solid fa-tags"></i>归类到角色';
+        classify.addEventListener('click', () => openClassifyDialog());
+        const cover = document.createElement('button');
+        cover.type = 'button';
+        cover.className = 'cps-btn cps-btn-ghost';
+        cover.dataset.historyAction = 'set-character-cover';
+        cover.innerHTML = '<i class="fa-solid fa-image"></i>设为角色封面';
+        cover.addEventListener('click', async () => {
+            const characterId = await pickCharacterForCover();
+            if (!characterId) return;
+            const character = this.activeCharacter(characterId);
+            if (!character) return;
+            const updated = normalizeCharacter({
+                ...character,
+                coverHistoryId: record.id,
+                coverBlob: null,
+                coverThumbBlob: null,
+                updatedAt: new Date().toISOString(),
+            });
+            await saveCharacter(updated);
+            const ids = Array.isArray(record.characterIds) ? [...record.characterIds] : [];
+            if (!ids.includes(characterId)) await persistRecord({ characterIds: [...ids, characterId] });
+            else await afterMutate();
+            toast(`已设为「${character.name}」的封面。`, 'success');
+        });
+        const preview = document.createElement('button');
+        preview.type = 'button';
+        preview.className = 'cps-btn cps-btn-ghost';
+        preview.dataset.historyAction = 'set-outfit-preview';
+        preview.innerHTML = '<i class="fa-solid fa-shirt"></i>设为服装预览图';
+        preview.addEventListener('click', async () => {
+            const outfitId = await pickOutfitForPreview();
+            if (!outfitId) return;
+            const outfit = this.outfits.find((item) => item.id === outfitId);
+            if (!outfit) return;
+            const updated = normalizeOutfit({
+                ...outfit,
+                previewHistoryId: record.id,
+                previewBlob: null,
+                previewThumbBlob: null,
+                updatedAt: new Date().toISOString(),
+            });
+            await saveOutfit(updated);
+            await afterMutate();
+            toast(`已设为服装「${outfit.name}」的预览图。`, 'success');
         });
         const send = document.createElement('button');
         send.type = 'button';
@@ -7180,6 +7743,9 @@ export class PromptStudioApp {
             await deleteHistory(record.id);
             this.historyCount = Math.max(0, this.historyCount - 1);
             this.updateStorageCountsUI();
+            await this.refreshHistoryCache().catch(() => {});
+            await this.reloadWardrobeData().catch(() => {});
+            if (this.uiState().activeTab === 'wardrobe') this.renderWardrobe();
             modal.close();
             this.historyModal?.close();
             setTimeout(() => this.openHistory(), 180);
@@ -7190,7 +7756,30 @@ export class PromptStudioApp {
         close.className = 'cps-btn cps-btn-ghost';
         close.textContent = '关闭';
         close.addEventListener('click', () => modal.close());
-        footer.append(reuse, send, download, remove, close);
+        footer.append(reuse, classify, cover, preview);
+        if (contextCharacter) {
+            const removeFromCharacter = document.createElement('button');
+            removeFromCharacter.type = 'button';
+            removeFromCharacter.className = 'cps-btn cps-btn-danger-outline';
+            removeFromCharacter.dataset.historyAction = 'remove-from-character';
+            removeFromCharacter.innerHTML = `<i class="fa-solid fa-user-minus"></i>从「${htmlValue(contextCharacter.name)}」移出归类`;
+            removeFromCharacter.addEventListener('click', async () => {
+                const ids = (record.characterIds || []).filter((id) => id !== contextCharacter.id);
+                await persistRecord({ characterIds: ids });
+                if (contextCharacter.coverHistoryId === record.id) {
+                    const fresh = this.activeCharacter(contextCharacter.id);
+                    if (fresh) {
+                        await saveCharacter(normalizeCharacter({ ...fresh, coverHistoryId: '', updatedAt: new Date().toISOString() }));
+                        await this.reloadWardrobeData().catch(() => {});
+                        if (this.uiState().activeTab === 'wardrobe') this.renderWardrobe();
+                    }
+                }
+                toast(`已从「${contextCharacter.name}」移出归类（总图库原图仍保留）。`, 'success');
+                modal.close();
+            });
+            footer.appendChild(removeFromCharacter);
+        }
+        footer.append(send, download, remove, close);
         modal.footer.appendChild(footer);
         modal.footer.hidden = false;
     }
@@ -7247,9 +7836,10 @@ export class PromptStudioApp {
     }
 
     async reloadWardrobeData() {
-        const [characters, outfits] = await Promise.all([getCharacters(), getOutfits()]);
+        const [characters, outfits, history] = await Promise.all([getCharacters(), getOutfits(), getHistory().catch(() => [])]);
         this.characters = characters;
         this.outfits = outfits;
+        this.historyRecords = history;
         for (const id of [...this.mixOutfitIds]) {
             if (!outfits.some((outfit) => outfit.id === id)) this.mixOutfitIds.delete(id);
         }
@@ -7298,7 +7888,12 @@ export class PromptStudioApp {
             toast('这个角色还没有外貌描述，先编辑补充。', 'info');
             return;
         }
-        this.writeWardrobePrompt(character.appearance, mode, `「${character.name}」外貌`);
+        this.addPendingClassifyCharacter(character.id);
+        const trigger = character.autoApplyBoundLoras
+            ? (character.boundLoras || []).map((lora) => lora.triggerWords).filter(Boolean).join(', ')
+            : '';
+        const text = [character.appearance, trigger].filter(Boolean).join(', ');
+        this.writeWardrobePrompt(text, mode, `「${character.name}」外貌`);
     }
 
     writeCharacterRecommended(id, mode = 'append') {
@@ -7309,7 +7904,12 @@ export class PromptStudioApp {
             toast('这个角色还没有外貌或推荐服装。', 'info');
             return;
         }
-        const text = composeWardrobePrompt({ character, outfits: recommended, includeAppearance: true });
+        this.addPendingClassifyCharacter(character.id);
+        const trigger = character.autoApplyBoundLoras
+            ? (character.boundLoras || []).map((lora) => lora.triggerWords).filter(Boolean).join(', ')
+            : '';
+        const base = composeWardrobePrompt({ character, outfits: recommended, includeAppearance: true });
+        const text = [base, trigger].filter(Boolean).join(', ');
         this.writeWardrobePrompt(text, mode, `「${character.name}」+ 推荐服装`);
     }
 
@@ -7326,7 +7926,12 @@ export class PromptStudioApp {
             return;
         }
         const character = withCharacter ? this.activeCharacter(this.uiState().activeCharacterId) : null;
-        const text = composeWardrobePrompt({ character, outfits, includeAppearance: Boolean(character) });
+        if (character) this.addPendingClassifyCharacter(character.id);
+        const trigger = character && character.autoApplyBoundLoras
+            ? (character.boundLoras || []).map((lora) => lora.triggerWords).filter(Boolean).join(', ')
+            : '';
+        const base = composeWardrobePrompt({ character, outfits, includeAppearance: Boolean(character) });
+        const text = [base, trigger].filter(Boolean).join(', ');
         const label = character
             ? `「${character.name}」+ ${outfits.length} 件混搭服装`
             : `${outfits.length} 件混搭服装`;
@@ -7559,64 +8164,6 @@ export class PromptStudioApp {
         modal.footer.hidden = false;
     }
 
-    openOutfitDialog(id = '') {
-        const existing = id ? this.outfits.find((outfit) => outfit.id === id) : null;
-        const draft = existing || normalizeOutfit({ name: '', category: 'set', prompt: '', sourceType: 'manual', sourceName: '手动' });
-        const modal = this.openAppDialog({
-            title: existing ? `编辑服装 · ${existing.name}` : '新建服装预设',
-            subtitle: '服装只记录服装本身；套装（set）会醒目显示来源角色徽章。',
-            body: `
-                <div class="cps-settings-grid cps-settings-grid-2">
-                    <label class="cps-field"><span>服装名称</span><input id="cps-outfit-name" class="cps-input" type="text" value="${htmlValue(draft.name)}" placeholder="例如 顾采薇·月白汉服"></label>
-                    <label class="cps-field"><span>部位分类</span><select id="cps-outfit-category" class="cps-input cps-select">${OUTFIT_PARTS.map((part) => `<option value="${part.id}" ${selectedValue(draft.category, part.id)}>${htmlValue(part.label)}</option>`).join('')}</select></label>
-                    <label class="cps-field cps-field-wide"><span>服装描述 / 提示词</span><textarea id="cps-outfit-prompt" class="cps-input" rows="4" placeholder="例如：月白色交领汉服，宽袖长裙，腰间系淡青色丝带。">${htmlValue(draft.prompt)}</textarea></label>
-                    ${existing?.sourceCharacterName ? `<div class="cps-field cps-field-wide"><span class="cps-outfit-source">来源：${htmlValue(existing.sourceCharacterName)}</span></div>` : ''}
-                </div>`,
-        });
-        const actions = document.createElement('div');
-        actions.className = 'cps-form-actions';
-        const cancel = document.createElement('button');
-        cancel.type = 'button';
-        cancel.className = 'cps-btn cps-btn-ghost';
-        cancel.textContent = '取消';
-        cancel.addEventListener('click', () => modal.close());
-        const save = document.createElement('button');
-        save.type = 'button';
-        save.className = 'cps-btn cps-btn-primary';
-        save.textContent = existing ? '保存修改' : '保存服装';
-        save.addEventListener('click', async () => {
-            const name = String(modal.body.querySelector('#cps-outfit-name').value || '').trim();
-            const prompt = String(modal.body.querySelector('#cps-outfit-prompt').value || '').trim();
-            const category = normalizeOutfitPart(modal.body.querySelector('#cps-outfit-category').value, 'set');
-            if (!name) {
-                toast('服装名称不能为空。', 'error');
-                return;
-            }
-            if (!prompt) {
-                toast('服装描述不能为空。', 'error');
-                return;
-            }
-            const record = normalizeOutfit({
-                ...(existing || {}),
-                id: existing?.id || makeWardrobeId('outfit'),
-                name,
-                category,
-                prompt,
-                sourceType: existing?.sourceType || 'manual',
-                sourceName: existing?.sourceName || '手动',
-                updatedAt: new Date().toISOString(),
-            });
-            await saveOutfit(record);
-            await this.reloadWardrobeData();
-            this.renderWardrobe();
-            modal.close();
-            toast(existing ? '服装已更新。' : `服装「${record.name}」已保存。`, 'success');
-        });
-        actions.append(cancel, save);
-        modal.footer.appendChild(actions);
-        modal.footer.hidden = false;
-    }
-
     async deleteOutfitFlow(id) {
         const outfit = this.outfits.find((item) => item.id === id);
         if (!outfit) return;
@@ -7645,10 +8192,90 @@ export class PromptStudioApp {
 
     /* -------------------------- wardrobe rendering -------------------------- */
 
+    trackUrl(blob, bucket) {
+        if (!blob) return '';
+        try {
+            const url = URL.createObjectURL(blob);
+            if (Array.isArray(bucket)) bucket.push(url);
+            return url;
+        } catch {
+            return '';
+        }
+    }
+
+    revokeUrls(list) {
+        for (const url of list || []) {
+            try {
+                URL.revokeObjectURL(url);
+            } catch {
+                // ignore
+            }
+        }
+    }
+
+    characterCoverInfo(character) {
+        if (!character) return null;
+        if (character.coverBlob || character.coverThumbBlob) {
+            return { blob: character.coverThumbBlob || character.coverBlob, originalBlob: character.coverBlob || character.coverThumbBlob, kind: 'manual' };
+        }
+        const records = this.historyRecords || [];
+        if (character.coverHistoryId) {
+            const record = records.find((item) => item.id === character.coverHistoryId);
+            const image = record?.images?.[0];
+            if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'history', record };
+        }
+        const latest = records.find((record) => (record.characterIds || []).includes(character.id) && record.images?.[0]);
+        if (latest) {
+            const image = latest.images[0];
+            return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'latest', record: latest };
+        }
+        return null;
+    }
+
+    outfitPreviewInfo(outfit) {
+        if (!outfit) return null;
+        if (outfit.previewBlob || outfit.previewThumbBlob) {
+            return { blob: outfit.previewThumbBlob || outfit.previewBlob, originalBlob: outfit.previewBlob || outfit.previewThumbBlob, kind: 'manual' };
+        }
+        const records = this.historyRecords || [];
+        if (outfit.previewHistoryId) {
+            const record = records.find((item) => item.id === outfit.previewHistoryId);
+            const image = record?.images?.[0];
+            if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'history', record };
+        }
+        const latest = records.find((record) => (record.outfitIds || []).includes(outfit.id) && record.images?.[0]);
+        if (latest) {
+            const image = latest.images[0];
+            return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'latest', record: latest };
+        }
+        return null;
+    }
+
+    historyRecordsForCharacter(characterId) {
+        if (!characterId) return [];
+        return (this.historyRecords || []).filter((record) => (record.characterIds || []).includes(characterId) && record.images?.length);
+    }
+
+    historyRecordsForOutfit(outfitId) {
+        if (!outfitId) return [];
+        return (this.historyRecords || []).filter((record) => (record.outfitIds || []).includes(outfitId) && record.images?.length);
+    }
+
+    async refreshHistoryCache() {
+        try {
+            this.historyRecords = await getHistory();
+        } catch {
+            this.historyRecords = this.historyRecords || [];
+        }
+        return this.historyRecords;
+    }
+
     renderWardrobe() {
         if (!this.root) return;
         const rootEl = this.root.querySelector('#cps-wardrobe-root');
         if (!rootEl) return;
+        this.revokeUrls(this.wardrobeRenderUrls);
+        this.wardrobeRenderUrls = [];
         const ui = this.uiState();
         const subTab = ui.wardrobeTab === 'outfits' ? 'outfits' : 'characters';
         const activeCharacter = this.activeCharacter(ui.activeCharacterId);
@@ -7669,8 +8296,10 @@ export class PromptStudioApp {
                     <button type="button" class="cps-wardrobe-tab ${subTab === 'outfits' ? 'is-active' : ''}" role="tab" aria-selected="${subTab === 'outfits'}" data-action="wardrobe-tab" data-tab="outfits"><i class="fa-solid fa-shirt"></i>服装预设</button>
                 </div>
             </section>
-            <div id="cps-wardrobe-body">${subTab === 'characters' ? this.characterPageHtml(activeCharacter) : this.outfitPageHtml()}</div>`;
+            <div id="cps-wardrobe-body">${subTab === 'characters' ? this.characterPageHtml(activeCharacter) : this.outfitPageHtml()}</div>
+            ${this.quickWorkbenchHtml()}`;
         rootEl.scrollTop = scroll;
+        this.updateQuickWorkbenchStatus();
     }
 
     filterChip(label, value, active, action, { count = null, part = null } = {}) {
@@ -7700,20 +8329,23 @@ export class PromptStudioApp {
             .map(([id, label]) => this.filterChip(label, id, styleFilter === id, 'character-style-filter'))
             .join('');
         return `
-            <section class="cps-card cps-wardrobe-card">
-                <div class="cps-wardrobe-toolbar">
-                    <div class="cps-wardrobe-filters">
-                        <span class="cps-filter-label">性别</span><div class="cps-filter-chips">${genderChips}</div>
-                        <span class="cps-filter-label">风格</span><div class="cps-filter-chips">${styleChips}</div>
+            <div class="cps-wardrobe-gallery ${activeCharacter ? 'is-hidden' : ''}" id="cps-character-gallery" ${activeCharacter ? 'hidden' : ''}>
+                <section class="cps-card cps-wardrobe-card">
+                    <div class="cps-wardrobe-toolbar">
+                        <div class="cps-wardrobe-filters">
+                            <span class="cps-filter-label">性别</span><div class="cps-filter-chips">${genderChips}</div>
+                            <span class="cps-filter-label">风格</span><div class="cps-filter-chips">${styleChips}</div>
+                        </div>
+                        <div class="cps-wardrobe-toolbar-right">
+                            <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-character-search" class="cps-input" type="search" placeholder="搜索角色名 / 简介 / 外貌" value="${htmlValue(this.characterQuery)}" autocomplete="off"></div>
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-new"><i class="fa-solid fa-plus"></i>新建角色</button>
+                        </div>
                     </div>
-                    <div class="cps-wardrobe-toolbar-right">
-                        <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-character-search" class="cps-input" type="search" placeholder="搜索角色名 / 简介 / 外貌" value="${htmlValue(this.characterQuery)}" autocomplete="off"></div>
-                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-new"><i class="fa-solid fa-plus"></i>新建角色</button>
-                    </div>
-                </div>
-                <div class="cps-character-list" id="cps-character-list">${this.characterListHtml()}</div>
-            </section>
-            ${activeCharacter ? this.characterDetailHtml(activeCharacter) : `<section class="cps-card cps-wardrobe-empty-card"><div class="cps-inline-empty"><i class="fa-solid fa-user-check"></i>${this.characters.length ? '点击上方角色卡片展开：推荐服装、衣柜混搭、仅写入外貌与风格转换。' : '还没有角色预设。点「新建角色」手动创建，或用右上角「从世界书 / 数据库提取」批量提取。'}</div></section>`}`;
+                    <div class="cps-character-list cps-gallery-grid" id="cps-character-list">${this.characterListHtml()}</div>
+                </section>
+                ${activeCharacter ? '' : `<section class="cps-card cps-wardrobe-empty-card"><div class="cps-inline-empty"><i class="fa-solid fa-user-check"></i>${this.characters.length ? '点击上方角色卡片进入角色详情：角色资料、推荐服装、衣柜混搭、角色图库与一键出图。' : '还没有角色预设。点「新建角色」手动创建，或用右上角「从世界书 / 数据库提取」批量提取。'}</div></section>`}
+            </div>
+            ${activeCharacter ? this.characterDetailHtml(activeCharacter) : ''}`;
     }
 
     characterListHtml() {
@@ -7732,23 +8364,28 @@ export class PromptStudioApp {
         return list.map((character) => {
             const recommended = recommendedOutfitsFor(character, this.outfits);
             const active = character.id === ui.activeCharacterId;
-            const sourceLabel = sourceTypeLabel(character.sourceType);
+            const cover = this.characterCoverInfo(character);
+            const coverUrl = cover?.blob ? this.trackUrl(cover.blob, this.wardrobeRenderUrls) : '';
+            const imageCount = this.historyRecordsForCharacter(character.id).length;
+            const summary = truncateText(character.summary || character.appearance || '（暂无简介）', 42);
+            const initial = (character.name || '?').trim().slice(0, 1) || '?';
             return `
-                <article class="cps-character-card ${active ? 'is-active' : ''}" data-character-id="${htmlValue(character.id)}">
-                    <button type="button" class="cps-character-main" data-action="character-select" data-id="${htmlValue(character.id)}" aria-expanded="${active ? 'true' : 'false'}" title="点击展开 / 收起角色详情">
-                        <span class="cps-character-avatar" aria-hidden="true">${htmlValue((character.name || '?').slice(0, 1))}</span>
-                        <span class="cps-character-info">
+                <article class="cps-character-card cps-gallery-card ${active ? 'is-active' : ''}" data-character-id="${htmlValue(character.id)}">
+                    <button type="button" class="cps-gallery-cover" data-action="character-select" data-id="${htmlValue(character.id)}" aria-expanded="${active ? 'true' : 'false'}" title="点击进入角色详情">
+                        ${coverUrl
+        ? `<img class="cps-gallery-img" src="${htmlValue(coverUrl)}" alt="${htmlValue(character.name)} 封面" loading="lazy">`
+        : `<span class="cps-gallery-placeholder cps-gallery-placeholder-char"><span class="cps-gallery-initial">${htmlValue(initial)}</span><span class="cps-gallery-summary">${htmlValue(summary)}</span></span>`}
+                        <span class="cps-gallery-overlay">
                             <span class="cps-character-title">
                                 <b>${htmlValue(character.name)}</b>
                                 <span class="cps-badge cps-badge-gender">${htmlValue(genderLabel(character.gender))}</span>
                                 <span class="cps-badge cps-badge-style">${htmlValue(styleLabel(character.style))}</span>
-                                ${character.sourceType !== 'manual' ? `<span class="cps-badge">${htmlValue(sourceLabel)}</span>` : ''}
                             </span>
-                            <span class="cps-meta">${htmlValue(truncateText(character.summary || character.appearance || '（暂无外貌描述）', 64))}</span>
-                            <span class="cps-meta">推荐服装 ${recommended.length} 件 · 来源：${htmlValue(character.sourceName || sourceLabel)}</span>
+                            <span class="cps-gallery-stats"><span>👕 ${recommended.length}</span><span>·</span><span>🖼️ ${imageCount}</span></span>
+                            <span class="cps-gallery-sub">${htmlValue(summary)}</span>
                         </span>
                     </button>
-                    <div class="cps-character-actions">
+                    <div class="cps-character-actions cps-gallery-actions">
                         <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="character-edit" data-id="${htmlValue(character.id)}" title="编辑角色"><i class="fa-solid fa-pen"></i></button>
                         <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="character-delete" data-id="${htmlValue(character.id)}" title="删除角色"><i class="fa-solid fa-xmark"></i></button>
                     </div>
@@ -7761,17 +8398,47 @@ export class PromptStudioApp {
         if (el) el.innerHTML = this.characterListHtml();
     }
 
+    characterBoundLorasHtml(character) {
+        const rows = (character?.boundLoras || []).map((lora, index) => `
+            <div class="cps-bound-lora-row" data-index="${index}">
+                <input class="cps-input cps-input-sm cps-bound-name" data-bound-field="name" value="${htmlValue(lora.name)}" placeholder="LoRA 文件名（如 style/xxx.safetensors）" aria-label="绑定 LoRA 文件名">
+                <input class="cps-input cps-input-sm cps-bound-strength" type="number" step="0.05" min="0" max="10" data-bound-field="strengthModel" value="${htmlValue(lora.strengthModel)}" title="模型强度" aria-label="模型强度">
+                <input class="cps-input cps-input-sm cps-bound-strength" type="number" step="0.05" min="0" max="10" data-bound-field="strengthClip" value="${htmlValue(lora.strengthClip)}" title="CLIP 强度" aria-label="CLIP 强度">
+                <input class="cps-input cps-input-sm cps-bound-trigger" data-bound-field="triggerWords" value="${htmlValue(lora.triggerWords)}" placeholder="触发词（可选）" aria-label="触发词">
+                <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="character-bound-lora-remove" title="移除绑定 LoRA"><i class="fa-solid fa-xmark"></i></button>
+            </div>`).join('');
+        return `<div class="cps-bound-lora-list" id="cps-bound-lora-list">${rows || '<div class="cps-meta cps-bound-empty" id="cps-bound-lora-empty">还没有绑定专属 LoRA。可添加角色专属 LoRA 与触发词，生成时自动启用。</div>'}</div>`;
+    }
+
+    characterGalleryHtml(character) {
+        const records = this.historyRecordsForCharacter(character.id);
+        if (!records.length) {
+            return '<div class="cps-inline-empty cps-inline-empty-sm"><i class="fa-solid fa-images"></i>这个角色还没有归类的生图。在页面底部快捷工作台生成，或从总历史里把旧图「归类到角色」。</div>';
+        }
+        return `<div class="cps-role-gallery-grid">${records.map((record) => {
+            const image = record.images?.[0];
+            const url = image ? this.trackUrl(image.thumbBlob || image.blob, this.wardrobeRenderUrls) : '';
+            return `<button type="button" class="cps-role-gallery-item" data-action="character-gallery-open" data-history-id="${htmlValue(record.id)}" data-character-id="${htmlValue(character.id)}" title="点击查看大图与操作">
+                ${url ? `<img src="${htmlValue(url)}" alt="角色图库图片" loading="lazy">` : '<span class="cps-role-gallery-missing"><i class="fa-solid fa-image-slash"></i></span>'}
+                <span class="cps-role-gallery-meta">seed ${htmlValue(record.seed)}</span>
+            </button>`;
+        }).join('')}</div>`;
+    }
+
     characterDetailHtml(character) {
         const ui = this.uiState();
         const recommended = recommendedOutfitsFor(character, this.outfits);
         const partFilter = ui.activeOutfitPart || 'all';
         const selected = this.selectedMixOutfits();
+        const cover = this.characterCoverInfo(character);
+        const coverUrl = cover?.blob ? this.trackUrl(cover.blob, this.wardrobeRenderUrls) : '';
+        const galleryCount = this.historyRecordsForCharacter(character.id).length;
         const recommendedHtml = recommended.length
             ? `<div class="cps-outfit-mini-list">${recommended.map((outfit) => {
                 const badge = buildOutfitSourceBadge(outfit, this.characters);
                 return `<div class="cps-outfit-mini">
                     <span class="cps-outfit-mini-name"><b>${htmlValue(outfit.name)}</b><span class="cps-badge cps-badge-part">${htmlValue(outfitPartLabel(outfit.category))}</span>${badge ? `<span class="cps-outfit-source">${htmlValue(badge)}</span>` : ''}</span>
-                    <span class="cps-meta">${htmlValue(truncateText(outfitPromptText(outfit), 90))}</span>
+                    <span class="cps-meta cps-outfit-prompt">${htmlValue(truncateText(outfitPromptText(outfit), 90))}</span>
                     <span class="cps-outfit-mini-actions">
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">追加</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">替换</button>
@@ -7779,9 +8446,16 @@ export class PromptStudioApp {
                 </div>`;
             }).join('')}</div>`
             : '<div class="cps-inline-empty cps-inline-empty-sm">这个角色还没有推荐服装，可在下方衣柜勾选服装混搭，或到「服装预设」里新建 / 提取。</div>';
+        const coverButtons = `
+            <div class="cps-detail-cover-actions">
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="character-cover-zoom" data-id="${htmlValue(character.id)}" ${coverUrl ? '' : 'disabled'}><i class="fa-solid fa-expand"></i>点击放大</button>
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="character-cover-upload" data-id="${htmlValue(character.id)}"><i class="fa-solid fa-upload"></i>本地上传封面</button>
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="character-cover-latest" data-id="${htmlValue(character.id)}"><i class="fa-solid fa-rotate-left"></i>恢复最新生图封面</button>
+            </div>`;
         return `
-            <section class="cps-card cps-character-detail" id="cps-character-detail" data-character-id="${htmlValue(character.id)}">
-                <div class="cps-card-head">
+            <section class="cps-character-detail-page" id="cps-character-detail" data-character-id="${htmlValue(character.id)}">
+                <div class="cps-detail-page-head">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-detail-back" data-action="character-back"><i class="fa-solid fa-arrow-left"></i>返回全部角色</button>
                     <div class="cps-card-heading">
                         <b>${htmlValue(character.name)}</b>
                         <span class="cps-badge cps-badge-gender">${htmlValue(genderLabel(character.gender))}</span>
@@ -7794,18 +8468,59 @@ export class PromptStudioApp {
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-delete" data-id="${htmlValue(character.id)}"><i class="fa-solid fa-trash-can"></i>删除</button>
                     </div>
                 </div>
-                <div class="cps-character-detail-body">
-                    <div class="cps-detail-block">
-                        <div class="cps-detail-block-head">
-                            <b>外貌与身材</b><span class="cps-meta">仅五官 / 发型 / 瞳色 / 体型 / 肤色，不含服装</span>
-                            <span class="cps-detail-actions">
-                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-write-appearance" data-id="${htmlValue(character.id)}" data-mode="append">仅写入外貌（追加）</button>
-                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-write-appearance" data-id="${htmlValue(character.id)}" data-mode="replace">仅写入外貌（替换）</button>
-                            </span>
+                <div class="cps-detail-subnav" role="tablist" aria-label="角色详情分区">
+                    <button type="button" class="cps-detail-subnav-btn is-active" data-action="character-detail-tab" data-tab="profile">① 角色资料与外观</button>
+                    <button type="button" class="cps-detail-subnav-btn" data-action="character-detail-tab" data-tab="wardrobe">② 角色与衣柜</button>
+                    <button type="button" class="cps-detail-subnav-btn" data-action="character-detail-tab" data-tab="gallery">③ 角色图库 <span class="cps-filter-count">${galleryCount}</span></button>
+                </div>
+
+                <section class="cps-card cps-detail-section" data-detail-section="profile" id="cps-detail-profile">
+                    <div class="cps-detail-profile-grid">
+                        <div class="cps-detail-cover-col">
+                            <div class="cps-detail-cover-frame" id="cps-character-cover-frame">
+                                ${coverUrl ? `<img src="${htmlValue(coverUrl)}" alt="${htmlValue(character.name)} 封面" class="cps-detail-cover-img">` : `<div class="cps-gallery-placeholder cps-gallery-placeholder-char"><span class="cps-gallery-initial">${htmlValue((character.name || '?').slice(0, 1))}</span><span class="cps-gallery-summary">${htmlValue(truncateText(character.summary || character.appearance || '暂无封面', 60))}</span></div>`}
+                            </div>
+                            ${coverButtons}
+                            <span class="cps-meta">${cover?.kind === 'manual' ? '当前：手动设置封面' : cover?.kind === 'history' ? '当前：图库选定封面' : cover?.kind === 'latest' ? '当前：自动取最新生图' : '当前：无图占位卡面'}</span>
                         </div>
-                        <p class="cps-appearance-text">${htmlValue(character.appearance || '（还没有外貌描述）')}</p>
-                        ${character.summary ? `<p class="cps-meta">简介：${htmlValue(character.summary)}</p>` : ''}
+                        <div class="cps-detail-profile-fields">
+                            <div class="cps-settings-grid cps-settings-grid-2">
+                                <label class="cps-field"><span>角色名</span><input id="cps-char-detail-name" class="cps-input" type="text" value="${htmlValue(character.name)}" placeholder="例如 顾采薇"></label>
+                                <label class="cps-field"><span>性别</span><select id="cps-char-detail-gender" class="cps-input cps-select">${CHARACTER_GENDERS.map((item) => `<option value="${item.id}" ${selectedValue(character.gender, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
+                                <label class="cps-field"><span>默认风格</span><select id="cps-char-detail-style" class="cps-input cps-select">${CHARACTER_STYLES.map((item) => `<option value="${item.id}" ${selectedValue(character.style, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
+                                <label class="cps-field"><span>来源</span><input class="cps-input" type="text" value="${htmlValue(character.sourceName || sourceTypeLabel(character.sourceType))}" readonly></label>
+                                <label class="cps-field cps-field-wide"><span>一句话简介</span><input id="cps-char-detail-summary" class="cps-input" type="text" value="${htmlValue(character.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
+                                <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）</span><textarea id="cps-char-detail-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(character.appearance)}</textarea></label>
+                            </div>
+                            <div class="cps-detail-block cps-detail-bound-loras">
+                                <div class="cps-detail-block-head">
+                                    <b>绑定专属 LoRA / 触发词</b>
+                                    <span class="cps-detail-actions">
+                                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-bound-lora-add"><i class="fa-solid fa-plus"></i>添加 LoRA</button>
+                                    </span>
+                                </div>
+                                <label class="cps-check"><input type="checkbox" id="cps-char-auto-lora" ${checkbox(character.autoApplyBoundLoras)}><span>写入该角色时自动启用绑定 LoRA</span></label>
+                                ${this.characterBoundLorasHtml(character)}
+                            </div>
+                            <div class="cps-detail-block">
+                                <div class="cps-detail-block-head">
+                                    <b>外貌与身材</b><span class="cps-meta">仅五官 / 发型 / 瞳色 / 体型 / 肤色，不含服装</span>
+                                    <span class="cps-detail-actions">
+                                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-write-appearance" data-id="${htmlValue(character.id)}" data-mode="append">仅写入外貌（追加）</button>
+                                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-write-appearance" data-id="${htmlValue(character.id)}" data-mode="replace">仅写入外貌（替换）</button>
+                                    </span>
+                                </div>
+                                <p class="cps-appearance-text">${htmlValue(character.appearance || '（还没有外貌描述）')}</p>
+                                ${character.summary ? `<p class="cps-meta">简介：${htmlValue(character.summary)}</p>` : ''}
+                                <div class="cps-form-actions cps-form-actions-left">
+                                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-profile-save" data-id="${htmlValue(character.id)}"><i class="fa-solid fa-floppy-disk"></i>保存角色资料</button>
+                                </div>
+                            </div>
+                        </div>
                     </div>
+                </section>
+
+                <section class="cps-card cps-detail-section" data-detail-section="wardrobe" id="cps-detail-wardrobe">
                     <div class="cps-detail-block cps-detail-recommended">
                         <div class="cps-detail-block-head">
                             <b>推荐服装（角色自带）</b><span class="cps-meta">${recommended.length} 件</span>
@@ -7827,9 +8542,16 @@ export class PromptStudioApp {
                         </div>
                         <div class="cps-part-chips">${this.partChipsHtml(partFilter, 'outfit-part-filter', this.outfits)}</div>
                         <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-outfit-search" class="cps-input" type="search" placeholder="搜索服装名称 / 描述 / 来源角色" value="${htmlValue(this.outfitQuery)}" autocomplete="off"></div>
-                        <div class="cps-outfit-list" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filterOutfits(this.outfits, { category: partFilter, query: this.outfitQuery }) })}</div>
+                        <div class="cps-outfit-list cps-gallery-grid cps-gallery-grid-sm" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filterOutfits(this.outfits, { category: partFilter, query: this.outfitQuery }) })}</div>
                     </div>
-                </div>
+                </section>
+
+                <section class="cps-card cps-detail-section" data-detail-section="gallery" id="cps-detail-gallery">
+                    <div class="cps-detail-block-head">
+                        <b>角色图库（历史相册）</b><span class="cps-meta">${galleryCount} 张 · 与总图库共享同一张原图，点击查看大图与操作</span>
+                    </div>
+                    ${this.characterGalleryHtml(character)}
+                </section>
             </section>`;
     }
 
@@ -7863,7 +8585,7 @@ export class PromptStudioApp {
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-mix-clear">清空</button>
                     </span>
                 </div>`
-            : '<div class="cps-mix-hint cps-meta"><i class="fa-solid fa-circle-info"></i>点服装卡片左侧勾选框可跨部位多选（上装 + 下装 + 鞋袜 + 配饰），再「合成写入编辑区」或「另存为新套装」。</div>';
+            : '<div class="cps-mix-hint cps-meta"><i class="fa-solid fa-circle-info"></i>点服装卡片右上角勾选框可跨部位多选（上装 + 下装 + 鞋袜 + 配饰），再「合成写入编辑区」或「另存为新套装」。</div>';
         return `
             <div class="cps-wardrobe-filters cps-outfit-part-filters">
                 <span class="cps-filter-label">部位</span>
@@ -7874,7 +8596,53 @@ export class PromptStudioApp {
                 <span class="cps-meta">${filtered.length} / ${this.outfits.length} 件</span>
             </div>
             ${tray}
-            <div class="cps-outfit-list" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filtered })}</div>`;
+            <div class="cps-outfit-list cps-gallery-grid" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filtered })}</div>`;
+    }
+
+    outfitPartIcon(partId) {
+        const icons = {
+            set: 'fa-layer-group',
+            top: 'fa-shirt',
+            bottom: 'fa-socks',
+            dress: 'fa-person-dress',
+            outerwear: 'fa-vest',
+            underwear: 'fa-heart',
+            footwear: 'fa-shoe-prints',
+            accessory: 'fa-hat-cowboy',
+            other: 'fa-shirt',
+        };
+        return icons[partId] || 'fa-shirt';
+    }
+
+    outfitCardHtml(outfit) {
+        const selected = this.mixOutfitIds.has(outfit.id);
+        const badge = buildOutfitSourceBadge(outfit, this.characters);
+        const preview = this.outfitPreviewInfo(outfit);
+        const url = preview?.blob ? this.trackUrl(preview.blob, this.wardrobeRenderUrls) : '';
+        const partLabel = outfitPartLabel(outfit.category);
+        const promptText = truncateText(outfitPromptText(outfit), 64);
+        return `
+            <article class="cps-outfit-card cps-gallery-card ${selected ? 'is-selected' : ''}" data-outfit-id="${htmlValue(outfit.id)}">
+                <div class="cps-gallery-cover-wrap">
+                    <button type="button" class="cps-gallery-cover" data-action="outfit-detail-open" data-id="${htmlValue(outfit.id)}" title="查看 / 编辑服装详情与预览图">
+                        ${url
+        ? `<img class="cps-gallery-img" src="${htmlValue(url)}" alt="${htmlValue(outfit.name)} 预览" loading="lazy">`
+        : `<span class="cps-gallery-placeholder cps-gallery-placeholder-outfit"><i class="fa-solid ${this.outfitPartIcon(outfit.category)}"></i><span>${htmlValue(partLabel)}</span></span>`}
+                        <span class="cps-gallery-overlay">
+                            <span class="cps-outfit-card-head"><b>${htmlValue(outfit.name)}</b><span class="cps-badge cps-badge-part">${htmlValue(partLabel)}</span></span>
+                            ${badge ? `<span class="cps-outfit-source">${htmlValue(badge)}</span>` : ''}
+                            <span class="cps-outfit-prompt">${htmlValue(promptText)}</span>
+                        </span>
+                    </button>
+                    <button type="button" class="cps-outfit-select" data-action="outfit-mix-toggle" data-id="${htmlValue(outfit.id)}" aria-pressed="${selected ? 'true' : 'false'}" title="${selected ? '移出混搭槽' : '加入混搭槽'}"><i class="fa-solid ${selected ? 'fa-square-check' : 'fa-square'}"></i></button>
+                </div>
+                <div class="cps-outfit-card-actions">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">写入</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">替换</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-edit" data-id="${htmlValue(outfit.id)}" title="编辑服装"><i class="fa-solid fa-pen"></i>编辑</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-delete" data-id="${htmlValue(outfit.id)}" title="删除服装"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+            </article>`;
     }
 
     outfitClosetListHtml({ outfits = [] } = {}) {
@@ -7884,29 +8652,7 @@ export class PromptStudioApp {
         if (!outfits.length) {
             return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有符合筛选条件的服装。</div>';
         }
-        return outfits.map((outfit) => {
-            const selected = this.mixOutfitIds.has(outfit.id);
-            const badge = buildOutfitSourceBadge(outfit, this.characters);
-            return `
-                <article class="cps-outfit-card ${selected ? 'is-selected' : ''}" data-outfit-id="${htmlValue(outfit.id)}">
-                    <button type="button" class="cps-outfit-select" data-action="outfit-mix-toggle" data-id="${htmlValue(outfit.id)}" aria-pressed="${selected ? 'true' : 'false'}" title="${selected ? '移出混搭槽' : '加入混搭槽'}"><i class="fa-solid ${selected ? 'fa-square-check' : 'fa-square'}"></i></button>
-                    <div class="cps-outfit-card-body">
-                        <div class="cps-outfit-card-head">
-                            <b>${htmlValue(outfit.name)}</b>
-                            <span class="cps-badge cps-badge-part">${htmlValue(outfitPartLabel(outfit.category))}</span>
-                            ${badge ? `<span class="cps-outfit-source">${htmlValue(badge)}</span>` : ''}
-                            ${outfit.sourceName ? `<span class="cps-meta">${htmlValue(outfit.sourceName)}</span>` : ''}
-                        </div>
-                        <p class="cps-outfit-prompt">${htmlValue(truncateText(outfitPromptText(outfit), 160))}</p>
-                        <div class="cps-outfit-card-actions">
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">写入（追加）</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">写入（替换）</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-edit" data-id="${htmlValue(outfit.id)}"><i class="fa-solid fa-pen"></i>编辑</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-delete" data-id="${htmlValue(outfit.id)}"><i class="fa-solid fa-xmark"></i>删除</button>
-                        </div>
-                    </div>
-                </article>`;
-        }).join('');
+        return outfits.map((outfit) => this.outfitCardHtml(outfit)).join('');
     }
 
     renderOutfitClosetList() {
@@ -8006,16 +8752,624 @@ export class PromptStudioApp {
         }
     }
 
+    /* ----------------------- outfit detail dialog ----------------------- */
+
+    outfitPreviewFrameHtml(outfit, bucket) {
+        const preview = this.outfitPreviewInfo(outfit);
+        const url = preview?.blob ? this.trackUrl(preview.blob, bucket) : '';
+        if (!url) {
+            return `<div class="cps-gallery-placeholder cps-gallery-placeholder-outfit cps-outfit-preview-placeholder"><i class="fa-solid ${this.outfitPartIcon(outfit?.category || 'set')}"></i><span>${htmlValue(outfitPartLabel(outfit?.category || 'set'))} · 暂无预览图</span></div>`;
+        }
+        return `<img src="${htmlValue(url)}" alt="${htmlValue(outfit?.name || '服装预览')}" class="cps-outfit-preview-img">`;
+    }
+
+    openOutfitDialog(id = '') {
+        const existing = id ? this.outfits.find((outfit) => outfit.id === id) : null;
+        const draft = existing || normalizeOutfit({ name: '', category: 'set', style: 'moss', prompt: '', sourceType: 'manual', sourceName: '手动' });
+        const modalUrls = [];
+        const state = {
+            record: existing ? normalizeOutfit(existing) : null,
+            draft: { ...draft, previewHistoryId: draft.previewHistoryId || '' },
+            pickerSource: existing?.sourceCharacterId ? 'character' : 'all',
+            generatedResult: null,
+            urls: modalUrls,
+        };
+        const modal = this.openAppDialog({
+            title: existing ? `编辑服装 · ${existing.name}` : '新建服装预设',
+            subtitle: '服装只记录服装本身；可设置预览图，或一键生成无人物纯服装预览图。',
+            wide: true,
+            extraClass: 'cps-outfit-dialog',
+            onClose: () => {
+                this.revokeUrls(modalUrls);
+            },
+            body: `
+                <div class="cps-outfit-detail" id="cps-outfit-detail">
+                    <div class="cps-outfit-detail-layout">
+                        <div class="cps-outfit-detail-preview">
+                            <div class="cps-outfit-preview-frame" id="cps-outfit-preview-frame">${this.outfitPreviewFrameHtml(state.record || state.draft, modalUrls)}</div>
+                            <div class="cps-outfit-preview-actions">
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-outfit-action="pick-toggle"><i class="fa-solid fa-images"></i>从图库选择预览图</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-outfit-action="upload"><i class="fa-solid fa-upload"></i>本地上传预览图</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-outfit-action="generate"><i class="fa-solid fa-wand-magic-sparkles"></i>生成纯服装预览图（无人物）</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-outfit-action="generate" data-regenerate="1"><i class="fa-solid fa-rotate-right"></i>不满意，换种子重生成</button>
+                            </div>
+                            <div class="cps-outfit-gallery-picker" id="cps-outfit-gallery-picker" hidden>
+                                <div class="cps-outfit-picker-head">
+                                    <div class="cps-segmented" role="group" aria-label="图库来源">
+                                        <button type="button" data-outfit-action="picker-source" data-source="character">当前角色图库</button>
+                                        <button type="button" data-outfit-action="picker-source" data-source="all">全部历史图库</button>
+                                    </div>
+                                    <span class="cps-meta">点选任意一张即设为服装预览图</span>
+                                </div>
+                                <div class="cps-outfit-picker-grid" id="cps-outfit-picker-grid"></div>
+                            </div>
+                            <div class="cps-outfit-generate-result" id="cps-outfit-generate-result"></div>
+                        </div>
+                        <div class="cps-outfit-detail-fields">
+                            <label class="cps-field"><span>服装名称</span><input id="cps-outfit-name" class="cps-input" type="text" value="${htmlValue(draft.name)}" placeholder="例如 顾采薇·月白汉服"></label>
+                            <div class="cps-settings-grid cps-settings-grid-2">
+                                <label class="cps-field"><span>部位分类</span><select id="cps-outfit-category" class="cps-input cps-select">${OUTFIT_PARTS.map((part) => `<option value="${part.id}" ${selectedValue(draft.category, part.id)}>${htmlValue(part.label)}</option>`).join('')}</select></label>
+                                <label class="cps-field"><span>风格</span><select id="cps-outfit-style" class="cps-input cps-select">${CHARACTER_STYLES.map((style) => `<option value="${style.id}" ${selectedValue(draft.style, style.id)}>${htmlValue(style.label)}</option>`).join('')}</select></label>
+                            </div>
+                            <label class="cps-field"><span>来源角色</span><input id="cps-outfit-source-input" class="cps-input" type="text" value="${htmlValue(draft.sourceCharacterName || '')}" readonly placeholder="无（独立服装）"></label>
+                            <label class="cps-field"><span>服装描述 / 提示词</span><textarea id="cps-outfit-prompt" class="cps-input" rows="5" placeholder="例如：月白色交领汉服，宽袖长裙，腰间系淡青色丝带。">${htmlValue(draft.prompt)}</textarea></label>
+                            <div class="cps-meta" id="cps-outfit-detail-meta">${state.record ? `上次更新：${htmlValue(formatDateTime(state.record.updatedAt))}` : '新建后会自动保存到衣柜数据库'}</div>
+                        </div>
+                    </div>
+                </div>`,
+        });
+
+        const saveFromForm = async ({ silent = false, closeAfter = false } = {}) => {
+            const name = String(modal.body.querySelector('#cps-outfit-name').value || '').trim();
+            const prompt = String(modal.body.querySelector('#cps-outfit-prompt').value || '').trim();
+            const category = normalizeOutfitPart(modal.body.querySelector('#cps-outfit-category').value, 'set');
+            const style = normalizeCharacterStyle(modal.body.querySelector('#cps-outfit-style').value, 'moss');
+            if (!name) {
+                toast('服装名称不能为空。', 'error');
+                return null;
+            }
+            if (!prompt) {
+                toast('服装描述不能为空。', 'error');
+                return null;
+            }
+            const base = state.record || {};
+            const record = normalizeOutfit({
+                ...base,
+                id: base.id || makeWardrobeId('outfit'),
+                name,
+                category,
+                style,
+                prompt,
+                sourceType: base.sourceType || 'manual',
+                sourceName: base.sourceName || '手动',
+                sourceCharacterId: base.sourceCharacterId || '',
+                sourceCharacterName: base.sourceCharacterName || '',
+                previewHistoryId: state.draft.previewHistoryId || '',
+                previewBlob: state.draft.previewBlob || null,
+                previewThumbBlob: state.draft.previewThumbBlob || null,
+                updatedAt: new Date().toISOString(),
+            });
+            await saveOutfit(record);
+            state.record = record;
+            await this.reloadWardrobeData();
+            this.renderWardrobe();
+            const metaEl = modal.body.querySelector('#cps-outfit-detail-meta');
+            if (metaEl) metaEl.textContent = `上次更新：${formatDateTime(record.updatedAt)}`;
+            if (!silent) toast(base.id ? '服装已更新。' : `服装「${record.name}」已保存。`, 'success');
+            if (closeAfter) modal.close();
+            return record;
+        };
+
+        const refreshPreview = () => {
+            const frame = modal.body.querySelector('#cps-outfit-preview-frame');
+            if (frame) frame.innerHTML = this.outfitPreviewFrameHtml(state.record || state.draft, modalUrls);
+        };
+
+        const renderPickerGrid = () => {
+            const grid = modal.body.querySelector('#cps-outfit-picker-grid');
+            if (!grid) return;
+            modal.body.querySelectorAll('[data-outfit-action="picker-source"]').forEach((btn) => {
+                btn.classList.toggle('is-active', btn.dataset.source === state.pickerSource);
+            });
+            const targetCharacterId = state.record?.sourceCharacterId || this.uiState().activeCharacterId;
+            const records = (this.historyRecords || []).filter((record) => record.images?.[0] && (state.pickerSource === 'all' || (record.characterIds || []).includes(targetCharacterId)));
+            if (!records.length) {
+                grid.innerHTML = `<div class="cps-inline-empty cps-inline-empty-sm"><i class="fa-solid fa-images"></i>${state.pickerSource === 'character' ? '当前角色图库还没有图片，可切到「全部历史图库」选择。' : '总历史里还没有图片。'}</div>`;
+                return;
+            }
+            grid.innerHTML = records.map((record) => {
+                const image = record.images[0];
+                const url = this.trackUrl(image.thumbBlob || image.blob, modalUrls);
+                return `<button type="button" class="cps-outfit-picker-item" data-outfit-action="pick-history" data-history-id="${htmlValue(record.id)}" title="设为服装预览图">${url ? `<img src="${htmlValue(url)}" alt="图库图片" loading="lazy">` : '<span class="cps-meta">无图</span>'}</button>`;
+            }).join('');
+        };
+
+        const showGenerated = (result) => {
+            const box = modal.body.querySelector('#cps-outfit-generate-result');
+            if (!box) return;
+            const image = result?.images?.[0];
+            const url = image?.blob ? this.trackUrl(image.blob, modalUrls) : '';
+            box.innerHTML = url
+                ? `<div class="cps-outfit-generated"><img src="${htmlValue(url)}" alt="纯服装生成结果"><span class="cps-meta">已自动设为该服装预览图并写入总历史（服装静物，seed ${htmlValue(result.seed)}）</span></div>`
+                : '';
+        };
+
+        modal.body.addEventListener('click', async (event) => {
+            const btn = event.target.closest?.('[data-outfit-action]');
+            if (!btn) return;
+            event.preventDefault();
+            const action = btn.dataset.outfitAction;
+            try {
+                if (action === 'pick-toggle') {
+                    const picker = modal.body.querySelector('#cps-outfit-gallery-picker');
+                    if (!picker) return;
+                    picker.hidden = !picker.hidden;
+                    if (!picker.hidden) renderPickerGrid();
+                    return;
+                }
+                if (action === 'picker-source') {
+                    state.pickerSource = btn.dataset.source === 'character' ? 'character' : 'all';
+                    renderPickerGrid();
+                    return;
+                }
+                if (action === 'pick-history') {
+                    const record = (this.historyRecords || []).find((item) => item.id === btn.dataset.historyId);
+                    const image = record?.images?.[0];
+                    if (!record || !image) return;
+                    if (state.record) {
+                        const updated = normalizeOutfit({ ...state.record, previewHistoryId: record.id, previewBlob: null, previewThumbBlob: null, updatedAt: new Date().toISOString() });
+                        await saveOutfit(updated);
+                        state.record = updated;
+                        await this.reloadWardrobeData();
+                        this.renderWardrobe();
+                    } else {
+                        state.draft.previewHistoryId = record.id;
+                        state.draft.previewBlob = null;
+                        state.draft.previewThumbBlob = null;
+                    }
+                    refreshPreview();
+                    toast('已设为服装预览图。', 'success');
+                    return;
+                }
+                if (action === 'upload') {
+                    const file = await pickFile({ accept: 'image/*' });
+                    if (!file) return;
+                    const blob = file;
+                    const thumb = await createImageThumbnail(blob).catch(() => null);
+                    if (state.record) {
+                        const updated = normalizeOutfit({ ...state.record, previewBlob: blob, previewThumbBlob: thumb, previewHistoryId: '', updatedAt: new Date().toISOString() });
+                        await saveOutfit(updated);
+                        state.record = updated;
+                        await this.reloadWardrobeData();
+                        this.renderWardrobe();
+                    } else {
+                        state.draft.previewBlob = blob;
+                        state.draft.previewThumbBlob = thumb;
+                        state.draft.previewHistoryId = '';
+                    }
+                    refreshPreview();
+                    toast('已上传服装预览图。', 'success');
+                    return;
+                }
+                if (action === 'generate') {
+                    const saved = await saveFromForm({ silent: true });
+                    if (!saved) return;
+                    const regenerate = btn.dataset.regenerate === '1';
+                    await this.generatePureOutfitPreview(saved.id, {
+                        regenerate,
+                        onResult: (result) => {
+                            const updated = this.outfits.find((item) => item.id === saved.id) || saved;
+                            state.record = normalizeOutfit(updated);
+                            refreshPreview();
+                            showGenerated(result);
+                        },
+                    });
+                    return;
+                }
+            } catch (error) {
+                this.reportError(error, '服装详情操作失败');
+            }
+        });
+
+        const actions = document.createElement('div');
+        actions.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'cps-btn cps-btn-primary';
+        save.textContent = existing ? '保存修改' : '保存服装';
+        save.addEventListener('click', async () => {
+            const saved = await saveFromForm({ closeAfter: true });
+            if (!saved) return;
+        });
+        actions.append(cancel, save);
+        modal.footer.appendChild(actions);
+        modal.footer.hidden = false;
+    }
+
+    /* ---------------------- pure outfit generation ---------------------- */
+
+    async generatePureOutfitPreview(outfitId, { regenerate = false, onResult = null } = {}) {
+        const outfit = this.outfits.find((item) => item.id === outfitId);
+        if (!outfit) {
+            toast('找不到要生成预览的服装。', 'error');
+            return;
+        }
+        const built = buildOutfitOnlyPrompt(outfit, { style: outfit.style });
+        await this.generate({
+            mode: 'outfit-only',
+            outfitId,
+            outfit,
+            prompt: built,
+            regenerate,
+            onSuccess: async (result) => {
+                const image = result?.images?.[0];
+                const latest = this.outfits.find((item) => item.id === outfitId) || outfit;
+                const updated = normalizeOutfit({
+                    ...latest,
+                    previewHistoryId: result.record?.id || '',
+                    previewBlob: image?.blob || null,
+                    previewThumbBlob: image?.thumbBlob || image?.thumb || null,
+                    updatedAt: new Date().toISOString(),
+                });
+                await saveOutfit(updated);
+                await this.reloadWardrobeData();
+                this.renderWardrobe();
+                toast('纯服装预览图已生成并设为服装封面。', 'success', { hint: `seed ${result.seed}` });
+                if (typeof onResult === 'function') onResult(result);
+            },
+            onError: (error) => {
+                if (typeof onResult === 'function') onResult(null);
+                this.reportError(error, '生成纯服装预览图失败');
+            },
+        });
+    }
+
+    /* --------------------------- quick workbench --------------------------- */
+
+    quickClassifyHtml() {
+        const chars = (this.pendingClassifyCharacterIds || []).map((id) => this.activeCharacter(id)).filter(Boolean);
+        const loraLinked = chars.some((character) => character.autoApplyBoundLoras && (character.boundLoras || []).length);
+        return `<span class="cps-quick-classify-label">归类到：</span>
+            ${chars.length
+        ? chars.map((character) => `<span class="cps-classify-chip" data-character-id="${htmlValue(character.id)}">${htmlValue(character.name)}<button type="button" data-action="quick-remove-character" data-id="${htmlValue(character.id)}" aria-label="取消归类 ${htmlValue(character.name)}">×</button></span>`).join('')
+        : '<span class="cps-meta">未指定（仅进总图库）</span>'}
+            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="quick-add-character"><i class="fa-solid fa-plus"></i>添加</button>
+            ${loraLinked ? '<span class="cps-quick-lora-note"><i class="fa-solid fa-link"></i>已联动角色绑定 LoRA</span>' : ''}`;
+    }
+
+    quickWorkbenchHtml() {
+        const ui = this.uiState();
+        const collapsed = Boolean(ui.wardrobeQuickCollapsed);
+        const result = this.previewResult;
+        const url = this.previewUrls?.[0] || '';
+        const activeChar = this.activeCharacter(ui.activeCharacterId);
+        return `
+            <section class="cps-card cps-quick-workbench ${collapsed ? 'is-collapsed' : ''}" id="cps-quick-workbench">
+                <div class="cps-card-head">
+                    <div class="cps-card-heading">
+                        <b>快捷出图工作台</b>
+                        <span class="cps-meta">与主「标签工作台」实时同步同一份草稿，可直接在角色与衣柜页微调并出图</span>
+                    </div>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-toggle" aria-expanded="${collapsed ? 'false' : 'true'}"><i class="fa-solid fa-chevron-${collapsed ? 'up' : 'down'}"></i>${collapsed ? '展开' : '折叠'}</button>
+                </div>
+                <div class="cps-quick-body">
+                    <textarea id="cps-quick-editor-text" class="cps-input cps-quick-textarea" rows="4" spellcheck="false" placeholder="当前组合提示词会实时同步到这里，也可以在这里直接微调。">${htmlValue(this.editorText)}</textarea>
+                    <div class="cps-quick-toolbar">
+                        <div class="cps-quick-tool-left">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-clear"><i class="fa-solid fa-eraser"></i>清空</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-open-main"><i class="fa-solid fa-up-right-from-square"></i>切到主工作台细调</button>
+                        </div>
+                        <div class="cps-quick-classify" id="cps-quick-classify">${this.quickClassifyHtml()}</div>
+                    </div>
+                    <div class="cps-quick-run-row">
+                        <div class="cps-quick-run-actions">
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="quick-generate" id="cps-quick-generate"><i class="fa-solid fa-bolt"></i>一键生成</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-abort" id="cps-quick-abort"><i class="fa-solid fa-stop"></i>中止生成</button>
+                        </div>
+                        <button type="button" class="cps-quick-params" data-action="quick-open-settings" id="cps-quick-params" title="点击跳到出图设置修改参数"></button>
+                        <div class="cps-quick-progress" id="cps-quick-progress">
+                            <div class="cps-progress-track"><div class="cps-progress-fill" id="cps-quick-progress-fill" style="width:0%"></div></div>
+                            <span class="cps-meta" id="cps-quick-status">队列空闲</span>
+                        </div>
+                    </div>
+                    <div class="cps-quick-preview" id="cps-quick-preview">
+                        ${url ? `<div class="cps-quick-preview-card">
+                            <button type="button" class="cps-quick-preview-img" data-action="quick-preview-zoom" title="点击放大"><img src="${htmlValue(url)}" alt="本次生成预览"></button>
+                            <div class="cps-quick-preview-side">
+                                <div class="cps-result-meta">
+                                    <span class="cps-pill cps-pill-accent">seed ${htmlValue(result.record?.seed)}</span>
+                                    <span class="cps-pill">${htmlValue(result.record?.gen?.width)}×${htmlValue(result.record?.gen?.height)}</span>
+                                    ${result.record?.characterIds?.length ? `<span class="cps-pill">已归类 ${result.record.characterIds.length} 个角色</span>` : ''}
+                                    ${result.record?.outfitIds?.length ? '<span class="cps-pill">服装静物</span>' : ''}
+                                </div>
+                                <div class="cps-quick-preview-actions">
+                                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-send-chat"><i class="fa-solid fa-comment"></i>发送到当前聊天</button>
+                                    ${activeChar ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-set-character-cover"><i class="fa-solid fa-image"></i>设为「${htmlValue(activeChar.name)}」封面</button>` : ''}
+                                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-regenerate"><i class="fa-solid fa-rotate-right"></i>重新生成</button>
+                                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-download"><i class="fa-solid fa-download"></i>下载</button>
+                                </div>
+                            </div>
+                        </div>` : `<div class="cps-quick-preview-empty cps-meta"><i class="fa-solid fa-image"></i>还没有出图。写好后点「一键生成」，结果会在这里显示并自动进入角色图库与总图库。</div>`}
+                    </div>
+                </div>
+            </section>`;
+    }
+
+    renderQuickWorkbench() {
+        const el = this.root?.querySelector('#cps-quick-workbench');
+        if (!el) return;
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = this.quickWorkbenchHtml().trim();
+        const next = wrapper.firstElementChild;
+        if (!next) return;
+        el.replaceWith(next);
+        this.updateQuickWorkbenchStatus();
+    }
+
+    renderQuickClassify() {
+        const el = this.root?.querySelector('#cps-quick-classify');
+        if (el) el.innerHTML = this.quickClassifyHtml();
+    }
+
+    syncQuickEditorText() {
+        const quick = this.root?.querySelector('#cps-quick-editor-text');
+        if (quick && quick !== document.activeElement) quick.value = this.editorText;
+    }
+
+    updateQuickWorkbenchStatus() {
+        const params = this.root?.querySelector('#cps-quick-params');
+        const fill = this.root?.querySelector('#cps-quick-progress-fill');
+        const status = this.root?.querySelector('#cps-quick-status');
+        if (!params && !fill && !status) return;
+        const profile = this.currentProfile();
+        const gen = profile?.gen || {};
+        const stats = this.queue?.stats?.() || { active: 0, pending: 0, concurrency: 2 };
+        const progress = this.liveProgress || { stage: '', percent: 0, active: false, error: false };
+        if (params) {
+            params.textContent = `${profile?.name || '无档案'} · ${gen.width || '?'}×${gen.height || '?'} · ${gen.steps || '?'} 步 · CFG ${gen.cfg ?? '?'}`;
+        }
+        if (fill) {
+            const percent = progress.active ? Math.max(0, Math.min(100, Number(progress.percent) || 0)) : (stats.active || stats.pending ? 4 : 0);
+            fill.style.width = `${percent.toFixed(1)}%`;
+        }
+        if (status) {
+            status.textContent = progress.active || stats.active || stats.pending
+                ? `${progress.stage || '生成中'} · 队列 ${stats.active}/${stats.pending}`
+                : progress.error ? (progress.stage || '生成失败') : progress.aborted ? '已中止' : '队列空闲';
+        }
+    }
+
+    addPendingClassifyCharacter(characterId) {
+        const id = String(characterId || '').trim();
+        if (!id || !this.activeCharacter(id)) return;
+        if (!Array.isArray(this.pendingClassifyCharacterIds)) this.pendingClassifyCharacterIds = [];
+        if (!this.pendingClassifyCharacterIds.includes(id)) this.pendingClassifyCharacterIds.push(id);
+        this.renderQuickClassify();
+    }
+
+    removePendingClassifyCharacter(characterId) {
+        this.pendingClassifyCharacterIds = (this.pendingClassifyCharacterIds || []).filter((id) => id !== characterId);
+        this.renderQuickClassify();
+    }
+
+    openQuickClassifyDialog() {
+        if (!this.characters.length) {
+            toast('还没有角色预设，先新建或提取角色。', 'info');
+            return;
+        }
+        const selected = new Set(this.pendingClassifyCharacterIds || []);
+        const modal = this.openAppDialog({
+            title: '选择本次出图自动归类的角色',
+            subtitle: '可多选（多人合照会同时进入多位角色的角色图库，总图库只保留一条记录）。',
+            body: `<div class="cps-quick-classify-picker">${this.characters.map((character) => `<label class="cps-check"><input type="checkbox" class="cps-quick-classify-check" value="${htmlValue(character.id)}" ${selected.has(character.id) ? 'checked' : ''}><span><b>${htmlValue(character.name)}</b> · ${htmlValue(genderLabel(character.gender))}${character.autoApplyBoundLoras && (character.boundLoras || []).length ? ' · 已绑定 LoRA' : ''}</span></label>`).join('')}</div>`,
+        });
+        const actions = document.createElement('div');
+        actions.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const confirm = document.createElement('button');
+        confirm.type = 'button';
+        confirm.className = 'cps-btn cps-btn-primary';
+        confirm.textContent = '保存归类';
+        confirm.addEventListener('click', () => {
+            this.pendingClassifyCharacterIds = Array.from(modal.body.querySelectorAll('.cps-quick-classify-check:checked')).map((input) => input.value);
+            modal.close();
+            this.renderQuickClassify();
+        });
+        actions.append(cancel, confirm);
+        modal.footer.appendChild(actions);
+        modal.footer.hidden = false;
+    }
+
+    async quickSetCharacterCover() {
+        const character = this.activeCharacter(this.uiState().activeCharacterId);
+        if (!character) {
+            toast('当前没有打开的角色详情页。', 'info');
+            return;
+        }
+        const record = this.previewResult?.record;
+        if (!record) {
+            toast('还没有可设为封面的出图结果。', 'info');
+            return;
+        }
+        const image = this.previewImage(0);
+        const updated = normalizeCharacter({
+            ...character,
+            coverHistoryId: record.id,
+            coverBlob: null,
+            coverThumbBlob: null,
+            updatedAt: new Date().toISOString(),
+        });
+        await saveCharacter(updated);
+        if (!Array.isArray(record.characterIds)) record.characterIds = [];
+        if (!record.characterIds.includes(character.id)) {
+            record.characterIds = [...record.characterIds, character.id];
+            await addHistory(record);
+            await this.refreshHistoryCache();
+        }
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast(`已设为「${character.name}」的封面${image ? '' : ''}。`, 'success');
+    }
+
+    /* ----------------------- character cover / profile ----------------------- */
+
+    async characterCoverUploadFlow(characterId) {
+        const character = this.activeCharacter(characterId);
+        if (!character) return;
+        const file = await pickFile({ accept: 'image/*' });
+        if (!file) return;
+        const blob = file;
+        const thumb = await createImageThumbnail(blob).catch(() => null);
+        const updated = normalizeCharacter({
+            ...character,
+            coverBlob: blob,
+            coverThumbBlob: thumb,
+            coverHistoryId: '',
+            updatedAt: new Date().toISOString(),
+        });
+        await saveCharacter(updated);
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast(`已上传「${character.name}」的封面。`, 'success');
+    }
+
+    async characterCoverLatestFlow(characterId) {
+        const character = this.activeCharacter(characterId);
+        if (!character) return;
+        const updated = normalizeCharacter({
+            ...character,
+            coverBlob: null,
+            coverThumbBlob: null,
+            coverHistoryId: '',
+            updatedAt: new Date().toISOString(),
+        });
+        await saveCharacter(updated);
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast('已恢复为自动取最新生图封面。', 'success');
+    }
+
+    characterCoverZoom(characterId) {
+        const character = this.activeCharacter(characterId);
+        if (!character) return;
+        const cover = this.characterCoverInfo(character);
+        if (!cover?.blob) {
+            toast('这个角色还没有封面图。', 'info');
+            return;
+        }
+        this.openImageLightbox(cover.originalBlob || cover.blob, `${character.name} · 角色封面`);
+    }
+
+    openImageLightbox(blob, title = '图片预览') {
+        if (!blob) {
+            toast('图片不可用。', 'info');
+            return;
+        }
+        const url = URL.createObjectURL(blob);
+        const modal = this.openAppDialog({
+            title,
+            wide: true,
+            extraClass: 'cps-lightbox-dialog',
+            onClose: () => {
+                try {
+                    URL.revokeObjectURL(url);
+                } catch {
+                    // ignore
+                }
+            },
+            body: `<div class="cps-lightbox"><img src="${htmlValue(url)}" alt="${htmlValue(title)}"></div>`,
+        });
+        const actions = document.createElement('div');
+        actions.className = 'cps-form-actions';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'cps-btn cps-btn-primary';
+        close.textContent = '关闭';
+        close.addEventListener('click', () => modal.close());
+        actions.appendChild(close);
+        modal.footer.appendChild(actions);
+        modal.footer.hidden = false;
+    }
+
+    async characterProfileSaveFlow(characterId) {
+        const character = this.activeCharacter(characterId);
+        if (!character) return;
+        const modalBody = this.root;
+        const name = String(modalBody?.querySelector('#cps-char-detail-name')?.value || '').trim();
+        const appearance = String(modalBody?.querySelector('#cps-char-detail-appearance')?.value || '').trim();
+        if (!name) {
+            toast('角色名不能为空。', 'error');
+            return;
+        }
+        if (appearance && appearanceHasClothing(appearance)) {
+            toast('角色外貌里不要写服装描述（裙/衣/裤/鞋/袜/帽/外套/内衣/配饰等），请把服装放进服装预设。', 'error', { title: '人衣分离校验未通过' });
+            return;
+        }
+        const duplicate = this.characters.find((item) => item.id !== character.id && item.name.trim().toLowerCase() === name.toLowerCase());
+        if (duplicate) {
+            toast(`已经存在同名角色「${duplicate.name}」，请改名或直接编辑已有角色。`, 'error');
+            return;
+        }
+        const boundLoras = [];
+        for (const row of this.root?.querySelectorAll('#cps-bound-lora-list .cps-bound-lora-row') || []) {
+            const get = (field) => row.querySelector(`[data-bound-field="${field}"]`)?.value || '';
+            const lora = normalizeBoundLora({
+                name: get('name'),
+                strengthModel: Number(get('strengthModel')),
+                strengthClip: Number(get('strengthClip')),
+                triggerWords: get('triggerWords'),
+            });
+            if (lora) boundLoras.push(lora);
+        }
+        const updated = normalizeCharacter({
+            ...character,
+            name,
+            gender: normalizeGender(this.root?.querySelector('#cps-char-detail-gender')?.value),
+            style: normalizeCharacterStyle(this.root?.querySelector('#cps-char-detail-style')?.value),
+            summary: String(this.root?.querySelector('#cps-char-detail-summary')?.value || '').trim(),
+            appearance,
+            boundLoras,
+            autoApplyBoundLoras: Boolean(this.root?.querySelector('#cps-char-auto-lora')?.checked),
+            updatedAt: new Date().toISOString(),
+        });
+        await saveCharacter(updated);
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast(`角色「${updated.name}」资料已保存。`, 'success');
+    }
+
+    /* --------------------------- history lightbox --------------------------- */
+
+    async afterHistoryMutated() {
+        await this.refreshHistoryCache();
+        await this.reloadWardrobeData();
+        if (this.uiState().activeTab === 'wardrobe') this.renderWardrobe();
+    }
+
+
     /* ------------------------------------------------------------------ */
     /* Extraction wizard                                                   */
     /* ------------------------------------------------------------------ */
 
     openExtractWizard() {
         const namesInfo = collectWorldInfoNames(getSTContext());
+        const prefs = getExtractPrefs();
+        const savedWorld = prefs.worldbook.selectedWorld && namesInfo.names.some((item) => item.name === prefs.worldbook.selectedWorld)
+            ? prefs.worldbook.selectedWorld
+            : (namesInfo.names[0]?.name || '');
         const state = {
             source: 'worldbook',
             wiNames: namesInfo.names,
-            wiSelectedWorld: namesInfo.names[0]?.name || '',
+            wiSelectedWorld: savedWorld,
             wiEntries: [],
             wiSelectedUids: new Set(),
             wiQuery: '',
@@ -8030,15 +9384,16 @@ export class PromptStudioApp {
             selectedTableIds: new Set(),
             selectedRows: null,
             fileName: '',
-            genderFilter: 'all',
-            style: 'moss',
-            splitSetParts: false,
-            excludeLongText: true,
+            genderFilter: prefs.genderFilter,
+            style: prefs.style,
+            splitSetParts: prefs.splitSetParts,
+            excludeLongText: prefs.excludeLongText,
             advancedOpen: false,
             systemPromptOverride: '',
             preview: null,
             running: false,
             error: '',
+            prefs,
         };
         const modal = this.openAppDialog({
             title: '提取人物与服装',
@@ -8119,9 +9474,108 @@ export class PromptStudioApp {
         }
     }
 
+    captureExtractScroll(state) {
+        const modal = state?.modal;
+        if (!modal) return null;
+        const tables = modal.body.querySelector('#cps-x-shujuku-tables');
+        const world = modal.body.querySelector('#cps-x-wi-list');
+        return {
+            tables: tables ? tables.scrollTop : null,
+            world: world ? world.scrollTop : null,
+            body: modal.body.scrollTop,
+        };
+    }
+
+    restoreExtractScroll(state, snapshot) {
+        const modal = state?.modal;
+        if (!modal || !snapshot) return;
+        const tables = modal.body.querySelector('#cps-x-shujuku-tables');
+        if (tables && snapshot.tables !== null && snapshot.tables !== undefined) tables.scrollTop = snapshot.tables;
+        const world = modal.body.querySelector('#cps-x-wi-list');
+        if (world && snapshot.world !== null && snapshot.world !== undefined) world.scrollTop = snapshot.world;
+        if (snapshot.body !== null && snapshot.body !== undefined) modal.body.scrollTop = snapshot.body;
+    }
+
+    persistExtractPrefs(state) {
+        if (!state) return;
+        const prefs = {
+            source: state.source,
+            genderFilter: state.genderFilter,
+            style: state.style,
+            splitSetParts: Boolean(state.splitSetParts),
+            excludeLongText: state.excludeLongText !== false,
+        };
+        if (state.wiEntries.length || state.wiSelectedWorld) {
+            prefs.worldbook = {
+                selectedWorld: state.wiSelectedWorld || '',
+                selectedUids: Array.from(state.wiSelectedUids || []).map(String),
+                hasSelection: state.wiEntries.length > 0,
+            };
+        }
+        if (state.tables.length) {
+            const selectedTables = [];
+            for (const table of state.tables) {
+                if (state.selectedTableIds.has(table.id)) selectedTables.push(String(table.name || table.id));
+            }
+            const uncheckedRows = [];
+            if (state.selectedRows instanceof Set) {
+                for (const table of state.tables) {
+                    if (!state.selectedTableIds.has(table.id)) continue;
+                    const count = tableRowCount(table);
+                    const tableName = String(table.name || table.id);
+                    for (let index = 0; index < count; index += 1) {
+                        if (!state.selectedRows.has(`${table.id}::${index}`)) uncheckedRows.push(`${tableName}::${index}`);
+                    }
+                }
+            }
+            prefs.shujuku = {
+                selectedTables,
+                uncheckedRows,
+                hasSelection: true,
+            };
+        }
+        try {
+            state.prefs = saveExtractPrefs(prefs);
+        } catch {
+            // settings persistence must never break the wizard
+        }
+    }
+
+    applyShujukuPrefs(state) {
+        const saved = state.prefs?.shujuku;
+        if (!saved || saved.hasSelection !== true) return false;
+        const byName = new Map(state.tables.map((table) => [String(table.name || table.id), table]));
+        const selected = [];
+        for (const name of saved.selectedTables || []) {
+            const table = byName.get(String(name));
+            if (table) selected.push(table.id);
+        }
+        if (!selected.length && (saved.selectedTables || []).length) return false;
+        state.selectedTableIds = new Set(selected);
+        const unchecked = new Set((saved.uncheckedRows || []).map(String));
+        if (unchecked.size) {
+            const rows = new Set();
+            for (const table of state.tables) {
+                if (!state.selectedTableIds.has(table.id)) continue;
+                const count = tableRowCount(table);
+                const tableName = String(table.name || table.id);
+                for (let index = 0; index < count; index += 1) {
+                    if (!unchecked.has(`${tableName}::${index}`)) rows.add(`${table.id}::${index}`);
+                }
+            }
+            state.selectedRows = rows;
+        } else {
+            state.selectedRows = null;
+        }
+        state.expandedTableIds = new Set(selected.length ? [selected[0]] : []);
+        return true;
+    }
+
     renderExtractModal(state) {
         const modal = state.modal;
         if (!modal || !modal.overlay.isConnected) return;
+        const sameSource = state._renderedSource === state.source;
+        const scrollSnapshot = sameSource ? this.captureExtractScroll(state) : null;
         modal.body.querySelectorAll('.cps-extract-source-tabs .cps-source-tab').forEach((btn) => {
             const active = btn.dataset.source === state.source;
             btn.classList.toggle('is-active', active);
@@ -8133,6 +9587,8 @@ export class PromptStudioApp {
         if (configEl) configEl.innerHTML = this.extractConfigHtml(state);
         const previewEl = modal.body.querySelector('#cps-x-preview');
         if (previewEl) previewEl.innerHTML = this.extractPreviewHtml(state);
+        state._renderedSource = state.source;
+        if (scrollSnapshot) this.restoreExtractScroll(state, scrollSnapshot);
         this.updateExtractFooter(state);
         this.updateAiRouteBadges();
     }
@@ -8197,7 +9653,9 @@ export class PromptStudioApp {
         const modal = state.modal;
         if (!modal) return;
         const listEl = modal.body.querySelector('#cps-x-wi-list');
+        const scrollTop = listEl ? listEl.scrollTop : 0;
         if (listEl) listEl.innerHTML = this.extractWorldListHtml(state);
+        if (listEl) listEl.scrollTop = scrollTop;
         const countEl = modal.body.querySelector('#cps-x-wi-count');
         if (countEl) countEl.textContent = state.wiLoading ? '读取中…' : `已选 ${state.wiSelectedUids.size} / ${state.wiEntries.length} 条`;
     }
@@ -8300,7 +9758,9 @@ export class PromptStudioApp {
         const modal = state.modal;
         if (!modal) return;
         const listEl = modal.body.querySelector('#cps-x-shujuku-tables');
+        const scrollTop = listEl ? listEl.scrollTop : 0;
         if (listEl) listEl.innerHTML = this.extractTableListHtml(state);
+        if (listEl) listEl.scrollTop = scrollTop;
         const countEl = modal.body.querySelector('#cps-x-table-count');
         if (countEl) countEl.textContent = `已选 ${state.selectedTableIds.size} 张表`;
     }
@@ -8459,6 +9919,7 @@ export class PromptStudioApp {
             if (target.checked) state.wiSelectedUids.add(uid);
             else state.wiSelectedUids.delete(uid);
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
@@ -8475,6 +9936,7 @@ export class PromptStudioApp {
                 }
             }
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
@@ -8497,24 +9959,28 @@ export class PromptStudioApp {
                 state.selectedRows.delete(`${tableId}::${rowIndex}`);
             }
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
         if (kind === 'style') {
             state.style = getExtractStyle(target.value).id;
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
         if (kind === 'split-parts') {
             state.splitSetParts = Boolean(target.checked);
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
         if (kind === 'exclude-long') {
             state.excludeLongText = Boolean(target.checked);
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
@@ -8564,8 +10030,18 @@ export class PromptStudioApp {
             const result = await loadWorldInfoEntries(name, { ctx: getSTContext() });
             if (this.extractState !== state || state.wiSelectedWorld !== name) return;
             state.wiEntries = result.entries || [];
-            state.wiSelectedUids = new Set(state.wiEntries.filter((entry) => entry.enabled !== false).map((entry) => String(entry.uid)));
+            const saved = state.prefs?.worldbook;
+            const enabledUids = state.wiEntries.filter((entry) => entry.enabled !== false).map((entry) => String(entry.uid));
+            if (saved?.hasSelection && saved.selectedWorld === name) {
+                const valid = new Set(state.wiEntries.map((entry) => String(entry.uid)));
+                const picked = (saved.selectedUids || []).filter((uid) => valid.has(String(uid)));
+                if (picked.length || (saved.selectedUids || []).length === 0) state.wiSelectedUids = new Set(picked);
+                else state.wiSelectedUids = new Set(enabledUids);
+            } else {
+                state.wiSelectedUids = new Set(enabledUids);
+            }
             state.wiMessage = state.wiEntries.length ? '' : '这本世界书没有可读取的条目。';
+            this.persistExtractPrefs(state);
         } catch (error) {
             if (this.extractState !== state) return;
             state.wiEntries = [];
@@ -8589,10 +10065,14 @@ export class PromptStudioApp {
             state.tables = result.tables || [];
             state.shujukuInfo = result.message || '';
             if (state.tables.length) {
-                const smart = selectTablesSmart(state.tables);
-                state.selectedTableIds = new Set(smart.selected);
-                state.selectedRows = null;
-                state.expandedTableIds = new Set(smart.selected.length ? [smart.selected[0]] : []);
+                const restored = this.applyShujukuPrefs(state);
+                if (!restored) {
+                    const smart = selectTablesSmart(state.tables);
+                    state.selectedTableIds = new Set(smart.selected);
+                    state.selectedRows = null;
+                    state.expandedTableIds = new Set(smart.selected.length ? [smart.selected[0]] : []);
+                }
+                this.persistExtractPrefs(state);
             } else {
                 state.selectedTableIds = new Set();
                 state.selectedRows = null;
@@ -8623,10 +10103,14 @@ export class PromptStudioApp {
             state.shujukuInfo = `已从文件 ${file.name || ''} 读取 ${state.tables.length} 张表。`;
             state.error = '';
             state.preview = null;
-            const smart = selectTablesSmart(state.tables);
-            state.selectedTableIds = new Set(smart.selected);
-            state.selectedRows = null;
-            state.expandedTableIds = new Set(smart.selected.length ? [smart.selected[0]] : []);
+            const restored = this.applyShujukuPrefs(state);
+            if (!restored) {
+                const smart = selectTablesSmart(state.tables);
+                state.selectedTableIds = new Set(smart.selected);
+                state.selectedRows = null;
+                state.expandedTableIds = new Set(smart.selected.length ? [smart.selected[0]] : []);
+            }
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             toast(`已读取 ${state.tables.length} 张表。`, 'success');
         } catch (error) {
@@ -8656,12 +10140,14 @@ export class PromptStudioApp {
             const list = this.filteredWorldEntries(state);
             for (const entry of list) state.wiSelectedUids.add(String(entry.uid));
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
         if (action === 'wi-select-none') {
             state.wiSelectedUids.clear();
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
@@ -8681,7 +10167,9 @@ export class PromptStudioApp {
             const smart = selectTablesSmart(state.tables);
             state.selectedTableIds = new Set(smart.selected);
             state.selectedRows = null;
+            state.expandedTableIds = new Set(smart.selected.length ? [smart.selected[0]] : []);
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
@@ -8693,6 +10181,7 @@ export class PromptStudioApp {
             const value = ['all', 'female', 'male'].includes(btn.dataset.value) ? btn.dataset.value : 'all';
             state.genderFilter = value;
             state.preview = null;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }

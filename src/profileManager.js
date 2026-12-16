@@ -145,6 +145,7 @@ function normalizeProfile(input, fallbackName = '新配置档案') {
         loras: [],
         fixLoraSyntax: true,
         fallbackPromptLoras: true,
+        updatedAt: '',
     };
     if (!isPlainObject(input)) {
         return profile;
@@ -152,6 +153,7 @@ function normalizeProfile(input, fallbackName = '新配置档案') {
     const source = input;
     profile.id = typeof source.id === 'string' && source.id ? source.id : profile.id;
     profile.name = String(source.name || fallbackName).trim() || fallbackName;
+    profile.updatedAt = typeof source.updatedAt === 'string' ? source.updatedAt : '';
     profile.workflowId = typeof source.workflowId === 'string' ? source.workflowId : '';
     profile.fixedPresetId = typeof source.fixedPresetId === 'string' ? source.fixedPresetId : '';
     if (isPlainObject(source.gen)) {
@@ -214,6 +216,67 @@ function normalizeWorkflowPreset(input, fallbackName = '新工作流') {
         preset.json = null;
     }
     return preset;
+}
+
+/**
+ * Extraction wizard preferences persisted in extensionSettings so the wizard
+ * reopens with the user's last selections (per data source).
+ */
+export function normalizeExtractPrefs(input) {
+    const source = isPlainObject(input) ? input : {};
+    const shujuku = isPlainObject(source.shujuku) ? source.shujuku : {};
+    const worldbook = isPlainObject(source.worldbook) ? source.worldbook : {};
+    const cleanList = (value) => (Array.isArray(value) ? Array.from(new Set(value.map((item) => String(item || '')).filter(Boolean))) : []);
+    const allowedGender = ['all', 'female', 'male'];
+    const allowedStyle = ['moss', 'tag', 'anima', 'nai'];
+    const allowedSource = ['worldbook', 'shujuku', 'file'];
+    return {
+        source: allowedSource.includes(source.source) ? source.source : 'worldbook',
+        shujuku: {
+            selectedTables: cleanList(shujuku.selectedTables),
+            uncheckedRows: cleanList(shujuku.uncheckedRows),
+            hasSelection: shujuku.hasSelection === true,
+        },
+        worldbook: {
+            selectedWorld: String(worldbook.selectedWorld || ''),
+            selectedUids: cleanList(worldbook.selectedUids),
+            hasSelection: worldbook.hasSelection === true,
+        },
+        genderFilter: allowedGender.includes(source.genderFilter) ? source.genderFilter : 'all',
+        style: allowedStyle.includes(source.style) ? source.style : 'moss',
+        splitSetParts: source.splitSetParts === true,
+        excludeLongText: source.excludeLongText !== false,
+    };
+}
+
+export function getExtractPrefs() {
+    return normalizeExtractPrefs(getSettings().extractPrefs);
+}
+
+export function saveExtractPrefs(patch = {}) {
+    const settings = getSettings();
+    const current = normalizeExtractPrefs(settings.extractPrefs);
+    const next = normalizeExtractPrefs({
+        ...current,
+        ...patch,
+        shujuku: { ...current.shujuku, ...(isPlainObject(patch.shujuku) ? patch.shujuku : {}) },
+        worldbook: { ...current.worldbook, ...(isPlainObject(patch.worldbook) ? patch.worldbook : {}) },
+    });
+    settings.extractPrefs = next;
+    saveSettingsSoon();
+    return next;
+}
+
+/**
+ * Explicitly marks the active profile as saved (timestamp + immediate write).
+ */
+export function saveActiveProfileNow() {
+    const profile = getActiveProfile();
+    if (!profile) throw new Error('当前没有可用配置档案。');
+    profile.updatedAt = nowIso();
+    saveSettingsSoon();
+    notifySettingsChange('profile-save');
+    return profile;
 }
 
 function buildDefaultSettings() {
@@ -290,7 +353,13 @@ function buildDefaultSettings() {
             characterGenderFilter: 'all',
             characterStyleFilter: 'all',
             activeOutfitPart: 'all',
+            globalServiceCollapsed: false,
+            globalServiceTab: 'ai',
+            wardrobeQuickCollapsed: false,
+            historyCharacterFilter: 'all',
+            activeCharacterTab: 'profile',
         },
+        extractPrefs: normalizeExtractPrefs(null),
         draft: {
             text: '',
         },
@@ -414,6 +483,7 @@ export function initSettings({ force = false } = {}) {
     ensureApiProfiles(merged, current, {
         seedFromTranslation: !isPlainObject(current?.apiProfiles) || !Object.keys(current.apiProfiles).length,
     });
+    merged.extractPrefs = normalizeExtractPrefs(current?.extractPrefs ?? merged.extractPrefs);
     const settings = ensureActiveReferences(merged);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ctx.extensionSettings[MODULE_NAME] = settings;
@@ -1317,6 +1387,14 @@ export function replaceSettings(nextSettings) {
     const settings = mergeDefaults(buildDefaultSettings(), nextSettings);
     settings.randomRules = normalizeRandomRules(nextSettings?.randomRules || settings.randomRules);
     settings.translation = normalizeTranslationSettings(settings.translation);
+    settings.extractPrefs = normalizeExtractPrefs(nextSettings?.extractPrefs ?? settings.extractPrefs);
+    if (isPlainObject(settings.profiles)) {
+        const normalizedProfiles = {};
+        for (const [id, profile] of Object.entries(settings.profiles)) {
+            normalizedProfiles[id] = normalizeProfile({ ...profile, id }, profile?.name || '新配置档案');
+        }
+        settings.profiles = normalizedProfiles;
+    }
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ensureActiveReferences(settings);
     ensureApiProfiles(settings, isPlainObject(nextSettings) ? nextSettings : null, {

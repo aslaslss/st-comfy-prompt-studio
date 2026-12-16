@@ -430,3 +430,83 @@ export function progressBar(percent = 0) {
     const width = Math.max(0, Math.min(100, Number(percent) || 0));
     return `<div class="cps-progress-track"><div class="cps-progress-fill" style="width:${width.toFixed(1)}%"></div></div>`;
 }
+
+/**
+ * Creates a lightweight thumbnail blob from an image blob using a native
+ * Canvas (max width 320px, WebP/JPEG quality 0.78 → typically 20~40KB).
+ * Returns `null` when the browser cannot decode the image or canvas is missing.
+ *
+ * @param {Blob} blob
+ * @param {{maxWidth?: number, quality?: number, mime?: string}} options
+ * @returns {Promise<Blob|null>}
+ */
+export async function createImageThumbnail(blob, { maxWidth = 320, quality = 0.78, mime = 'image/webp' } = {}) {
+    if (!blob || typeof document === 'undefined') return null;
+    const limit = Math.max(64, Number(maxWidth) || 320);
+    let source = null;
+    let releaseSource = () => {};
+    try {
+        if (typeof createImageBitmap === 'function') {
+            source = await createImageBitmap(blob);
+            releaseSource = () => {
+                try {
+                    source?.close?.();
+                } catch {
+                    // ignore
+                }
+            };
+        } else {
+            const url = URL.createObjectURL(blob);
+            const img = await new Promise((resolve, reject) => {
+                const element = new Image();
+                element.onload = () => resolve(element);
+                element.onerror = () => reject(new Error('图片解码失败'));
+                element.src = url;
+            });
+            source = img;
+            releaseSource = () => {
+                try {
+                    URL.revokeObjectURL(url);
+                } catch {
+                    // ignore
+                }
+            };
+        }
+        const sourceWidth = Number(source.width || source.naturalWidth) || 0;
+        const sourceHeight = Number(source.height || source.naturalHeight) || 0;
+        if (!sourceWidth || !sourceHeight) return null;
+        const scale = Math.min(1, limit / sourceWidth);
+        const width = Math.max(1, Math.round(sourceWidth * scale));
+        const height = Math.max(1, Math.round(sourceHeight * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        if (!context) return null;
+        context.drawImage(source, 0, 0, width, height);
+        const toBlob = (type) => new Promise((resolve) => {
+            try {
+                canvas.toBlob((result) => resolve(result || null), type, quality);
+            } catch {
+                resolve(null);
+            }
+        });
+        let output = await toBlob(mime);
+        if (!output) output = await toBlob('image/jpeg');
+        return output || null;
+    } catch {
+        return null;
+    } finally {
+        releaseSource();
+    }
+}
+
+export async function blobToDataUrl(blob) {
+    if (!blob) return null;
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('文件读取失败。'));
+        reader.readAsDataURL(blob);
+    });
+}

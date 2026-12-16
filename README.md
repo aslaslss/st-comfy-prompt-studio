@@ -123,6 +123,18 @@ SillyTavern 里打开工作台 →「出图设置」→「工作流」→ 点「
 
 「生成参数」设置尺寸、步数、CFG、种子。种子为 `-1` 时每次生成随机 15 位正整数；否则锁定。
 
+### 4b. 全局服务与配置档案（保存当前档案）
+
+「出图设置」页分成上下两大区域：
+
+- **顶部「全局服务（全档案共用）」聚合区**（可折叠）：标注「以下连接配置所有配置档案共用」，内含：
+  - `ComfyUI 连接`：API 地址、连接刷新数据、并发上限、超时时间、已缓存能力统计；
+  - `全局 AI / 副 API`：AI 服务模式、副 API 地址/路径模式/模型/Key、多套 API 配置档案与 `.json` 导出/导入。
+  - 折叠后标题栏仍显示实时状态摘要，例如 `ComfyUI 已连 · 28模型 | 副 API 就绪`。
+- **其下「配置档案」分组**：标注「以下模块均随当前配置档案独立保存与切换」——工作流预设及 JSON 编辑框、模型/采样方法/调度器/VAE/CLIP、宽高/预设尺寸/步数/CFG/种子、固定提示词预设及前置/后置/负面词与触发器、LoRA 堆叠列表与两个 LoRA 兼容开关全部按档案独立保存，切换档案立即刷新。
+- 「当前配置档案」操作行新增显式 **`保存当前档案`** 按钮：修改任意档案专属字段后旁边会出现「有未保存修改」红点（仍会自动防抖暂存），点击后立即写入 `extensionSettings`、弹出成功 Toast 并刷新「上次保存：时间」。
+- 切换配置档案不会改变顶部全局服务里的 ComfyUI 地址与全局 AI 配置。
+
 ### 5. 出图
 
 - 点标签库 Tag 加入编辑区；也可在胶囊上单击禁用、滚轮/`+`/`-` 调权重、拖拽排序、点 `×` 删除。
@@ -282,25 +294,48 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 
 ## 角色预设与服装预设（衣柜）
 
-主弹窗顶栏新增第三个主标签页「角色与衣柜」，内含「角色预设」与「服装预设」两个子页签；数据保存在 IndexedDB 的 `characters` / `outfits` 两个 objectStore（数据库版本 v3），并纳入全量 JSON 备份导出/导入与 `onClean` 清理。
+主弹窗顶栏第三个主标签页「角色与衣柜」，内含「角色预设」与「服装预设」两个子页签；数据保存在 IndexedDB 的 `characters` / `outfits` 两个 objectStore（数据库版本 v4），并纳入全量 JSON 备份导出/导入与 `onClean` 清理。
+
+### 3:4 视觉画廊与缩略图
+
+- 角色页与服装页外层列表均为响应式 `aspect-ratio: 3 / 4` 卡片网格（桌面每行 3~5 张自适应，手机端每行 2 张）。
+- **角色卡片**：封面 `object-fit: cover; object-position: top center` + 底部半透明深色渐变信息栏（角色名、性别徽章、风格标签、统计角标如 `👕 5 · 🖼️ 12`）；封面三级自动兜底：手动设置的封面（图库选定或本地上传）→ 该角色最新归类生图 → 柔和渐变卡面 + 首字与简介摘要。
+- **服装卡片**：3:4 预览卡片，底部叠服装名、部位徽章（`套装/上装/下装/…`）与来源角色名徽章（套装必显），无图时显示部位图标与占位卡面。
+- **轻量缩略图**：写入历史图片或设置角色/服装封面时用原生 Canvas 生成轻量缩略图（宽约 320px、WebP/JPEG 质量 0.78）存入 `thumbBlob` / `coverThumbBlob` / `previewThumbBlob`；外层卡片一律加载缩略图，灯箱、下载、发送聊天、复现使用原图高清 `blob`。
 
 ### 角色预设
 
-- 字段：角色名、性别（女性 / 男性 / 其他）、默认风格（MOSS / Tag / Anima / NAI）、来源类型（世界书 / 龙血玄黄数据库 / 手动）、来源名称、一句话介绍、外貌与身材、推荐服装（角色自带，可多选）、时间戳；
+- 字段：角色名、性别（女性 / 男性 / 其他）、默认风格（MOSS / Tag / Anima / NAI）、来源类型（世界书 / 龙血玄黄数据库 / 手动）、来源名称、一句话介绍、外貌与身材、推荐服装（角色自带，可多选）、专属绑定 LoRA `boundLoras: [{ name, strengthModel, strengthClip, triggerWords }]` 与「写入该角色时自动启用绑定 LoRA」开关、时间戳；
 - **人衣严格分离**：外貌字段只写五官、脸型、发型发色、瞳色、年龄感、身高体型、身材曲线、肤色、身体特征；保存时若检测到裙 / 衣 / 裤 / 鞋 / 袜 / 帽 / 外套 / 内衣 / 配饰等服装词会拒绝保存并提示；
 - 支持按性别（全部 / 女性 / 男性）、风格标签、关键词搜索筛选；手动新建、编辑、删除；
-- 选中或展开角色卡片后，下方显示：
-  - **推荐服装（角色自带）**：置顶展示，可一键 `角色 + 推荐装写入编辑区`（追加 / 替换）；
-  - **所有服装（衣柜混搭）**：列出衣柜里全部服装，支持部位筛选与搜索，可多选混搭，把「当前角色外貌 + 所选服装」拼接写入编辑区；
-  - `仅写入角色外貌`（追加 / 替换）；
-  - `转换风格`：调用当前配置的 LLM 在 MOSS / Tag / Anima / NAI 之间互转外貌描述，结果可微调后保存，同样带服装词校验。
+- **点进角色卡片 → 角色专属详情页**（顶部 `← 返回全部角色`，三个子页签）：
+  1. **角色资料与外观**：左侧 3:4 大图预览（点击放大、本地上传封面、恢复最新生图封面）；右侧编辑角色名、性别、简介、外貌与身材、风格一键转换（MOSS / Tag / Anima / NAI）、绑定专属 LoRA / 触发词与自动启用开关；
+  2. **角色与衣柜**：置顶「推荐服装（角色自带）」，下方「所有服装（衣柜混搭）」（搜索框、部位筛选、多选混搭、小图预览），可把「当前角色外貌 + 所选服装」拼接写入编辑区（追加 / 替换）；
+  3. **角色图库（历史相册）**：网格展示所有归类到该角色的历史生图，点击进入大图灯箱，支持设为该角色封面、设为某件服装的预览图、查看当时提示词/种子/参数、复现参数、发送到当前酒馆聊天、下载原图、从此角色移出归类（不删总图库原图）。
+- **多人合照归类**：把角色外貌写入编辑区时自动加入「待归类角色」徽章（如 `归类到：顾采薇 × 何曦恩 × + 添加`）；生图完成后该图片自动同时出现在两位角色各自的角色图库中，总图库只保留一条记录（`history.characterIds` 数组 + `multiEntry` 索引，图片 `blob` / `thumbBlob` 只存一份）。
 
 ### 服装预设（衣柜）
 
 服装子页顶部有两个严格分离的页签：
 
 - **页签 A「提取与自建衣柜」**：读写 IndexedDB 的 `outfits`。精细部位包括 `套装 set`（卡片醒目显示来源角色徽章，如 `来源：顾采薇`）、`上装 top`、`下装 bottom`、`连衣裙/全身装 dress`、`外套 outerwear`、`内衣/贴身 underwear`、`鞋袜/腿饰 footwear`、`配饰/头饰 accessory`；支持单选整套写入，也支持跨部位多选拼装后「合成写入编辑区」或「另存为新套装」。
+  - **点进服装卡片 → 服装详情弹窗**：查看/编辑服装名称、精细部位、来源角色、风格与描述文本；预览图三合一：
+    1. 从图库选择上身预览图（可切换「当前角色图库 / 全部历史图库」，点选即设为预览图）；
+    2. 本地上传预览图；
+    3. **一键生成纯服装预览图（无人物）**：直接调用当前 ComfyUI 连接与当前工作流提交一次生图，只使用纯服装专用提示词（按服装当前风格自动拼装：`moss` 使用 `Commercial studio product photography of clothing only, strictly no person, no human, no model, no mannequin, no face, no hands, no skin. … full outfit visible: {outfit.prompt}` 并在负面追加 `person, human, woman, man, girl, boy, model, mannequin, face, head, body, hands, arms, legs, skin, wearing`；`tag/anima/nai` 使用 `no humans, clothes only, outfit showcase, flat lay, garment product photography, clean simple white background, centered, high detail fabric, {outfit.prompt}` 并在负面追加 `1girl, 1boy, solo, person, human, mannequin, face, body, hands, legs, skin`），**临时跳过**角色外貌、角色绑定 LoRA 与可能含人物的固定前置提示词，保留当前档案的模型/采样/步数/CFG/尺寸参数；出图完成后在弹窗内展示结果并自动设为该服装预览图（含轻量缩略图），同时写入总历史（`outfitIds: [outfit.id]`、`characterIds: []`、`mode: 'outfit-only'`，不误归类为角色人像），并提供「不满意，换种子重生成」。
 - **页签 B「标签库服饰（只读映射）」**：只读扫描本地标签库中名称含「服饰 / 服装 / 汉服 / 鞋 / 配饰 / 内衣 / 穿搭」等分类的标签，按部位关键词分桶（未命中归「其他服饰」），可加入穿搭槽或直接写入编辑区；**不会把标签复制进 `outfits` 数据库**。
+
+### 快捷出图工作台（衣柜页底部）
+
+「角色与衣柜」页面底部内嵌可折叠的「快捷出图工作台」，与主「标签工作台」编辑区完全双向同步同一份草稿：
+
+- 提示词快捷编辑框实时显示当前组合好的提示词，可直接微调并同步主工作台；下方精简操作条：`清空`、`切到主工作台细调`、待归类角色徽章栏（`×` 取消 / `+` 添加，绑定 LoRA 时显示已联动提示）；
+- 提供 `一键生成`、`中止生成` 与精简参数摘要（当前档案名、尺寸、步数、CFG、队列进度条，点击可跳去设置修改）；
+- 生图完成后在下方直接展示微型预览（点击放大），附带 `发送到当前聊天`、`设为当前角色封面`、`重新生成`、`下载`，图片自动进入该角色图库与总图库。
+
+### 总历史图库（按角色筛选与补分类）
+
+「历史」弹窗顶部新增「按角色筛选」胶囊条：`全部 | 各角色名 | 服装静物 | 未归类`；每张历史详情新增 `归类到角色`、`设为角色封面`、`设为服装预览图` 按钮，方便给旧图补分类。
 
 ---
 
@@ -314,6 +349,7 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 - **配置**：性别过滤（全部 / 仅女性 / 仅男性）；目标风格 4 选 1（MOSS 自然语言英文段落、Danbooru Tag、Anima、NovelAI NAI）；`同时将套装拆分为散件（上装/下装/鞋袜/配饰）`（默认关）；`排除超长纯剧情字段`（默认勾选）；「高级 / 查看提示词」折叠区可临时微调系统提示词（不写入设置）。
 - **核心规则**：强制严格 JSON；宁缺毋滥不脑补；人衣严格分离；套装 `category: "set"` + `sourceCharacterName`；勾选拆散件时再拆出各部位。
 - **预览与入库**：解析后在弹窗预览里可勾选角色/服装、微调字段、删除拆件；同名角色可选择「覆盖更新外貌」或「保留原外貌、仅追加新套装到推荐服装」；点击「确认入库」后写入 IndexedDB 并显示「新增 X 个角色、更新 Y 个角色、新增 Z 件服装」。预览中若角色外貌混入服装词会阻止入库并提示。
+- **滚动位置与选择记忆**：勾选/取消表、展开/收起人物行时列表滚动条保持原位不跳回顶部；提取选择（按数据源分别记录数据库表名集合、取消勾选的人物行 `表名::行号`、世界书勾选条目、性别过滤、目标风格、拆散件、跳过超长字段）持久化到 `extensionSettings.extractPrefs`，关闭再打开自动恢复上次勾选与配置；只有首次无记录或主动点击「智能预选」时才重新按启发式预选。
 
 ### 与 `AlbusKen/shujuku` 的只读对接说明
 
@@ -331,8 +367,8 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 
 | 数据                                                 | 位置                                                                                                 | 说明                             |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------ |
-| 当前档案、多套档案结构、工作流预设、固定提示词与触发器、连接/生成参数、尺寸预设、随机规则（含模板）、全局 AI / 副 API 设置（`translation`：服务模式、Base URL、路径模式与自动探测记忆规则、模型列表缓存、Key、系统提示词、max_tokens / 温度 / 超时、回退开关）与 **API 配置档案**（`apiProfiles` / `activeApiProfileId`，每套含 15 个字段，旧 `translation` 自动迁移为首套「默认 API 配置」）、界面偏好（含 `ui.autoMatch`、`ui.glossaryCollapsed`、衣柜子页签/筛选/当前角色）、词库包下载源 | `SillyTavern.getContext().extensionSettings['st-comfy-prompt-studio']` + `saveSettingsDebounced()` | 随酒馆设置保存，跨设备取决于酒馆设置同步 |
-| 分类、标签、编辑区提示词预设、角色预设（`characters`）、服装预设（`outfits`）、生图历史、图片 Blob | 当前浏览器 IndexedDB（库名 `st-comfy-prompt-studio`，v2 起标签与分类带 `packId` 索引；v3 新增 `characters` / `outfits`，`onupgradeneeded` 幂等升级旧库不丢数据） | 支持全量 JSON 导出/恢复（含角色与服装）；历史最多自动保留 200 条；词库包按 `packId` 卸载 |
+| 当前档案、多套档案结构、工作流预设、固定提示词与触发器、连接/生成参数、尺寸预设、随机规则（含模板）、全局 AI / 副 API 设置（`translation`：服务模式、Base URL、路径模式与自动探测记忆规则、模型列表缓存、Key、系统提示词、max_tokens / 温度 / 超时、回退开关）与 **API 配置档案**（`apiProfiles` / `activeApiProfileId`，每套含 15 个字段，旧 `translation` 自动迁移为首套「默认 API 配置」）、**提取向导偏好**（`extractPrefs`：按数据源的选中表名 / 未勾选人物行 / 世界书勾选条目 / 性别过滤 / 风格 / 拆散件 / 排除超长字段）、界面偏好（含 `ui.autoMatch`、`ui.glossaryCollapsed`、`ui.globalServiceCollapsed`、`ui.wardrobeQuickCollapsed`、`ui.historyCharacterFilter`、`ui.activeCharacterTab`、衣柜子页签/筛选/当前角色）、各档案 `updatedAt`、词库包下载源 | `SillyTavern.getContext().extensionSettings['st-comfy-prompt-studio']` + `saveSettingsDebounced()` | 随酒馆设置保存，跨设备取决于酒馆设置同步 |
+| 分类、标签、编辑区提示词预设、角色预设（`characters`，含 `boundLoras` / `autoApplyBoundLoras` / 封面与缩略图）、服装预设（`outfits`，含 `style` / 预览图与缩略图）、生图历史（含 `characterIds` / `outfitIds` 归类、`mode` / `outfitId`、原图 `blob` 与缩略图 `thumbBlob`）、图片 Blob | 当前浏览器 IndexedDB（库名 `st-comfy-prompt-studio`，v2 起标签与分类带 `packId` 索引；v3 新增 `characters` / `outfits`；v4 新增 `history.characterIds` / `history.outfitIds` multiEntry 索引与缩略图字段，`onupgradeneeded` 幂等升级旧库不丢数据） | 支持全量 JSON 导出/恢复（含角色与服装及缩略图）；历史最多自动保留 200 条；词库包按 `packId` 卸载 |
 
 - 「导出数据」默认包含历史与图片 Base64，可能很大；可取消勾选。
 - 导入全量备份会覆盖当前扩展设置和 IndexedDB 数据（分类/标签/预设/角色/服装/历史）。若备份刻意不含历史，导入时保留现有本地历史；旧版备份没有 `characters` / `outfits` 字段时按空数组处理。
@@ -344,7 +380,7 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 
 ## 全局 AI / 副 API 设置（统一 AI 服务）
 
-设置页（「出图设置」）最顶部的第一个面板就是「**全局 AI / 副 API 设置**」，它是插件内所有 AI 功能的统一入口：**AI 辅助组词、快捷中文翻译、编辑区 Tag 一键翻译、固定提示词一键翻译、世界书 / 龙血玄黄·数据库提取、角色风格转换、测试连接、测试翻译**全部使用这里的配置，不再各走各的接口。主弹窗顶栏仍只有「标签工作台 / 角色与衣柜 / 出图设置」三个主标签页，副 API 没有独立成主标签。
+设置页（「出图设置」）顶部第一个区域是「**全局服务（全档案共用）**」聚合区，其中的「**全局 AI / 副 API 设置**」卡片是插件内所有 AI 功能的统一入口：**AI 辅助组词、快捷中文翻译、编辑区 Tag 一键翻译、固定提示词一键翻译、世界书 / 龙血玄黄·数据库提取、角色风格转换、测试连接、测试翻译**全部使用这里的配置，不再各走各的接口。主弹窗顶栏仍只有「标签工作台 / 角色与衣柜 / 出图设置」三个主标签页，副 API 没有独立成主标签。
 
 ### AI 服务模式
 
@@ -401,6 +437,8 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 - **移动端视口**：屏幕宽度 `<= 768px` 时工作台固定全屏 `100vw × 100dvh`（保留 `100vh` 兜底），自动适配刘海/底部安全区（`env(safe-area-inset-*)`），滚动限制在弹窗内部（`overscroll-behavior: contain`）。
 - **列表不再被压扁**：模型下拉（几十个模型）、提取向导的数据库表格卡片（十几张表）、自动匹配结果、预设/服装/词库包/角色等纵向滚动列表的子项都固定了最小高度（模型项 `34px`、表格卡片与表头 `42px`）且不参与 Flex 压缩，内容超出时正常滚动而不是被压成细条。
 - 亮色主题下浮层（包括已挂到 `body` 的自动匹配弹窗与 API 配置操作条）仍保持浅底深字，高对比度可读。
+- **3:4 画廊移动端**：屏幕宽度 `<= 768px` 时角色与服装画廊固定每行 2 张 3:4 卡片，角色详情与服装详情改为单列，绑定 LoRA 行重排为两行；快捷出图工作台与微型预览自适应窄屏。
+- **搜索框图标内嵌**：角色搜索框与「所有服装（衣柜混搭）」搜索框统一使用 `.cps-searchbox`（放大镜绝对定位在输入框左侧内部，`padding-left` 预留位置），不再出现图标独占空白行。
 
 ---
 
@@ -419,7 +457,7 @@ st-comfy-prompt-studio/
 │   └── weilin_NSFW词库_2025_04_01_001.sql
 └── src/
     ├── defaultData.js         # 仅默认脚手架，不含标签库/工作流
-    ├── db.js                  # IndexedDB（分类/标签/预设/角色/服装/历史/备份，v3，分批写入）
+    ├── db.js                  # IndexedDB（分类/标签/预设/角色/服装/历史/备份，v4，分批写入，缩略图与归类索引）
     ├── profileManager.js      # extensionSettings 中的档案/工作流/固定词/词库包下载源/全局 AI 配置与 API 配置档案（含旧设置迁移）CRUD
     ├── comfyApi.js            # REST/WS、/object_info、队列、超时、中断、轮询
     ├── workflowEngine.js      # 占位符、触发词、LoRA 注入、映射与校验
@@ -428,13 +466,13 @@ st-comfy-prompt-studio/
     ├── randomRules.js         # 随机规则语义识别、内置模板、模板 CRUD、旧配置迁移、NSFW 联动
     ├── tagAutocomplete.js     # 输入自动匹配：内存索引、词段分析、匹配排序、回填计算
     ├── editorGlossary.js      # 编辑区中文匹配对照：内存索引反查、权重/禁用/LoRA 识别、摘要
-    ├── wardrobe.js            # 角色/服装纯逻辑：部位分类、人衣校验、混搭拼接、合并、标签库只读映射
+    ├── wardrobe.js            # 角色/服装纯逻辑：部位分类、人衣校验、混搭拼接、合并、绑定 LoRA 规范化、纯服装提示词、缩略图规格、标签库只读映射
     ├── extractPrompts.js      # 内置人物与服装提取 / 风格转换提示词、JSON 解析与归一化
     ├── loreDatabaseAdapter.js # 双数据源适配：世界书探测/回退、shujuku 三层只读、智能选表/选行
     ├── tagImport.js           # 文本/CSV/JSON/WeiLin JSON/SQL 词库解析与格式识别
     ├── packManager.js         # 词库包清单、镜像 URL、GitHub 树拉取与错误提示
     ├── stIntegration.js       # 聊天读取、generateQuietPrompt、插图、统一 AI 调度（requestAiCompletion）、副 API URL 规范化 / 拉取模型 / 错误分类 / 测试连接
-    ├── uiKit.js               # 对话框/Toast/文件下载等原生 DOM 小工具
+    ├── uiKit.js               # 对话框/Toast/文件下载/Canvas 缩略图（createImageThumbnail）等原生 DOM 小工具
     └── ui.js                  # 主弹窗、三个主标签页（工作台 / 角色与衣柜 / 出图设置）、全部事件与生成流程
 ```
 
@@ -465,6 +503,10 @@ st-comfy-prompt-studio/
 - 手机端防遮挡与 `100dvh`/安全区适配已在 390×844 视口 + 桩内高 z-index `#sheld`（30000）/ `#top-bar` / `#extensionsMenu` 下验证，但**尚未在真实 SillyTavern 1.19.0 手机浏览器上实测**；若真实设备上仍有更高层级或 `top-layer` 悬浮层，请按实际截图反馈调整 `style.css` 末尾的层级常量。
 - 导出的 API 配置文件（单配置 / 全部配置 `.json`）包含明文 `apiKey`，导入时按新 id 合并、不覆盖现有配置；分享或上传前请自行脱敏。
 - 列表防压扁通过 CSS 最小高度与 `flex-shrink: 0` 保证；若未来新增滚动列表，请沿用 `style.css` 末尾的守卫写法（见 `HANDOFF.md` 4.1 第 32 条）。
+- 3:4 画廊缩略图用浏览器原生 Canvas 生成（优先 WebP，失败回退 JPEG/原图）；已在 Chromium 桩环境验证生成与体积小于原图，其他浏览器/移动端的 WebP 编码质量与耗时未逐一实测。IndexedDB 配额不足时 `addHistory` 会先丢弃 `thumbBlob` 再丢弃原图。
+- 纯服装预览图在桩环境断言了提交给 mock ComfyUI 的正面/负面提示词含无人物关键词且不含角色外貌与角色绑定 LoRA；真实工作流若在节点里硬编码了人物词或固定 LoRA，需要自行调整工作流，扩展只能保证不改写你工作流里的其它节点。
+- 提取向导偏好 `extractPrefs` 以表名（`selectedTables`）和 `表名::行号`（`uncheckedRows`）为键持久化；若同名表结构发生大幅变化，旧的行号取消记录可能不再对应，可点「智能预选」重置。
+- 快捷出图工作台与主工作台共享同一份草稿，但生图参数仍取当前配置档案；在衣柜页切档后参数摘要会同步刷新。
 
 ---
 
@@ -495,9 +537,12 @@ st-comfy-prompt-studio/
 以下结果均为实际运行记录；联调脚本放在工作区 `.research/`（不属于扩展仓库，不会随 GitHub 安装下发）。
 
 - **语法检查**：`index.js` 与 `src/*.js` 共 19 个 ES Module 全部通过 `node --check`。
-- **纯逻辑单测**：`node .research/cps-core.test.mjs` → `CORE TESTS PASS`（提示词解析/权重/禁用/序列化、工作流校验与自动绑定、占位符类型保持、触发器、LoRA 计划、`/object_info` 解析、`TaskQueue` 并发上限、`profileManager` 空工作流起点；`tagImport` 格式识别与解析：真实 WeiLin `tags_2025_03_31.sql` 3926 行 / 10 分类、NSFW 词库 161 行、Danbooru 分卷 2000 行，多行 `INSERT` / 反引号 / 转义 / 注释 / 中英文写反保护 / 通用表与位置插入，WeiLin JSON 包装、嵌套分类树、字典、DB dump；`packManager` 的三种镜像 URL 拼接、GitHub 树解析、本地优先合并与清单校验；`randomRules` 分类语义识别（含 `bulk` 名称与 >3000 条判定、`nsfw` 名称正则）、4 个内置模板配比、同名语义分类均分、无对应分类跳过、NSFW 开关分配 1~2 个、旧配置迁移 `legacy_custom`、模板 CRUD / 重命名 / 复制 / 删除内置抛错、`prepareRandomRules` 自动填充与定制保留、NSFW 剥离、常用防雷词去重；`randomPickTags` 的 NSFW 门控与 `avoidTags`；`profileManager` 的随机规则迁移与 `ui.autoMatch === true`；`tagAutocomplete` 的索引 bulk 判定、词段分析与前导括号、空格/下划线/单词边界/子串/中文/bulk 排序、`limit 40`、回填替换/自动补逗号/保留括号与换行；以及本轮新增的 `editorGlossary` 反查（权重/禁用/未收录/LoRA 识别与摘要）、`wardrobe`（8 部位分类、人衣校验词表、混搭拼接、推荐服装、筛选、同名合并 append/overwrite、标签库只读映射不修改原数组）、`extractPrompts`（4 种风格提示词特征、拆散件开关、JSON 容错解析与归一化、风格转换提示词与解析）、`loreDatabaseAdapter`（世界书名称收集/条目归一化/host 与 `/api/worldinfo/get` 回退、shujuku 三层只读与错误回退、`sheet_*` 多形态解析、智能选表与跳过原因、行预览、性别过滤/长剧情列排除/行子集/字数预算截断）；以及全局 AI / 副 API 调度：URL 规范化（带/不带 `/v1`、完整 `/v1/chat/completions`、`/models`、`/v1beta/openai`、`none`/`v1` 模式、`preferredStyle` 候选顺序、非法输入）、接口预览文案、模型列表多形态解析与去重排序、路由描述 `describeAiRoute`、`normalizeTranslationSettings` 与 `mergeDefaults` 旧设置迁移不丢 Key、fake fetch 验证副 API 模式不调用 `generateQuietPrompt` 且请求体/鉴权正确、LLM 模式只调用 `generateQuietPrompt`、401 关闭回退抛错 / 开启回退调 ST 并触发 `onFallback`、自动探测 404 回退并触发 `onPathResolved('none')`、`fetchModelList` 404 回退与 `autoResolved`、401 与 CORS 错误分类、`testAiConnection` 的 `label`；以及 API 配置档案：默认 `api_default` 与 15 字段、`normalizeApiProfile` 别名映射与 clamp、旧设置迁移保留旧 Key/模型/缓存、保存同步、新建/切换/重命名/同名报错、单配置与全部配置导出、导入生成新 id 与名称去重并写入 live translation、缺 profile 抛错、删除 active 回退、`replaceSettings` 保留 profiles 与旧备份迁移）。
+- **纯逻辑单测**：`node .research/cps-core.test.mjs` → `CORE TESTS PASS`（提示词解析/权重/禁用/序列化、工作流校验与自动绑定、占位符类型保持、触发器、LoRA 计划、`/object_info` 解析、`TaskQueue` 并发上限、`profileManager` 空工作流起点；`tagImport` 格式识别与解析：真实 WeiLin `tags_2025_03_31.sql` 3926 行 / 10 分类、NSFW 词库 161 行、Danbooru 分卷 2000 行，多行 `INSERT` / 反引号 / 转义 / 注释 / 中英文写反保护 / 通用表与位置插入，WeiLin JSON 包装、嵌套分类树、字典、DB dump；`packManager` 的三种镜像 URL 拼接、GitHub 树解析、本地优先合并与清单校验；`randomRules` 分类语义识别（含 `bulk` 名称与 >3000 条判定、`nsfw` 名称正则）、4 个内置模板配比、同名语义分类均分、无对应分类跳过、NSFW 开关分配 1~2 个、旧配置迁移 `legacy_custom`、模板 CRUD / 重命名 / 复制 / 删除内置抛错、`prepareRandomRules` 自动填充与定制保留、NSFW 剥离、常用防雷词去重；`randomPickTags` 的 NSFW 门控与 `avoidTags`；`profileManager` 的随机规则迁移与 `ui.autoMatch === true`；`tagAutocomplete` 的索引 bulk 判定、词段分析与前导括号、空格/下划线/单词边界/子串/中文/bulk 排序、`limit 40`、回填替换/自动补逗号/保留括号与换行；以及本轮新增的 `editorGlossary` 反查（权重/禁用/未收录/LoRA 识别与摘要）、`wardrobe`（8 部位分类、人衣校验词表、混搭拼接、推荐服装、筛选、同名合并 append/overwrite、标签库只读映射不修改原数组）、`extractPrompts`（4 种风格提示词特征、拆散件开关、JSON 容错解析与归一化、风格转换提示词与解析）、`loreDatabaseAdapter`（世界书名称收集/条目归一化/host 与 `/api/worldinfo/get` 回退、shujuku 三层只读与错误回退、`sheet_*` 多形态解析、智能选表与跳过原因、行预览、性别过滤/长剧情列排除/行子集/字数预算截断）；以及全局 AI / 副 API 调度：URL 规范化（带/不带 `/v1`、完整 `/v1/chat/completions`、`/models`、`/v1beta/openai`、`none`/`v1` 模式、`preferredStyle` 候选顺序、非法输入）、接口预览文案、模型列表多形态解析与去重排序、路由描述 `describeAiRoute`、`normalizeTranslationSettings` 与 `mergeDefaults` 旧设置迁移不丢 Key、fake fetch 验证副 API 模式不调用 `generateQuietPrompt` 且请求体/鉴权正确、LLM 模式只调用 `generateQuietPrompt`、401 关闭回退抛错 / 开启回退调 ST 并触发 `onFallback`、自动探测 404 回退并触发 `onPathResolved('none')`、`fetchModelList` 404 回退与 `autoResolved`、401 与 CORS 错误分类、`testAiConnection` 的 `label`；以及 API 配置档案：默认 `api_default` 与 15 字段、`normalizeApiProfile` 别名映射与 clamp、旧设置迁移保留旧 Key/模型/缓存、保存同步、新建/切换/重命名/同名报错、单配置与全部配置导出、导入生成新 id 与名称去重并写入 live translation、缺 profile 抛错、删除 active 回退、`replaceSettings` 保留 profiles 与旧备份迁移；第九次更新新增纯服装提示词 `buildOutfitOnlyPrompt`（`moss` 与 `tag/anima/nai` 两套精确正负面）、`THUMBNAIL_SPEC`、`normalizeBoundLora(s)` 去重与字段规范化、`normalizeCharacter` / `normalizeOutfit` 新字段保留、`normalizeExtractPrefs` 默认值与 `saveExtractPrefs` 深合并读写、`saveActiveProfileNow()` 写入 `updatedAt`、档案 A/B 的模型/采样/调度器/VAE/CLIP/宽高/步数/CFG/种子与两个 LoRA 兼容开关隔离、`replaceSettings` 迁移 `extractPrefs` 并保留 `profiles[].gen/updatedAt`）。
 - **manifest 校验**：`validate-extension-manifest.mjs` → `pass: true`，0 错误 / 0 警告。
-- **浏览器 UI 联调（SillyTavern 桩 + mock ComfyUI + mock OpenAI 兼容端点）**：`node .research/cps-browser-test.mjs` 驱动 headless Chrome 跑完 62 个步骤，全部通过（截图在 `.research/shots/`）：
+- **浏览器 UI 联调（SillyTavern 桩 + mock ComfyUI + mock OpenAI 兼容端点）**：`node .research/cps-browser-test.mjs` 驱动 headless Chrome 跑完 65 个步骤，全部通过（截图在 `.research/shots/`）：
+  - **出图设置分区 + 配置档案显式保存**：断言出图设置第一个分区为可折叠的 `global-services`（含嵌套 `connection` 与 `ai`、标题、共享说明、`#cps-global-summary` 实时摘要，折叠后摘要仍可见）；用 `profileManager` 建 `专项档案A/B`、`专项固定词A/B`、`专项工作流A/B` 后经 UI 切档，分别绑定工作流与固定词、修改模型/采样/调度器/VAE/CLIP/宽高/步数/CFG/种子、添加 LoRA 并改强度、切换两个兼容开关，断言「有未保存修改」红点出现，点击「保存当前档案」后 Toast、红点清除、`updatedAt` 与「上次保存：」出现；切到 B 配置后再切回 A/B，逐项断言工作流 JSON、固定词前置/后置/负面、触发器徽章 `1/1` / `0/0`、全部生成参数、LoRA 列表与强度、兼容开关、`#cps-api-url` 与 `settings.connection.apiUrl` 均准确隔离刷新且 `dirty=false`，并直接断言 `extensionSettings.profiles[id]` 存储；
+  - **提取向导滚动保持 + 选择持久化 + 搜索框布局**：mock 19 张 shujuku 表，滚到底部勾选/展开最后一张表并取消首行，断言 `#cps-x-shujuku-tables` 的 `scrollTop` 保持原位不跳 0；切换性别过滤/目标风格/拆散件后关闭再打开，断言勾选数量、最后表选中、首行仍未勾选、风格/性别/拆散件与页脚提示完整恢复；点击「智能预选」后断言 `uncheckedRows` 清空；断言衣柜混搭 `.cps-searchbox` 图标 `position: absolute` 且位于框内、行高与输入框高度正常、无多余空白行；
+  - **3:4 画廊 + 角色/服装详情 + 纯服装生成 + 快捷工作台双人归类 + 历史筛选**：断言角色与服装网格桌面 3–5 列、卡片 3:4 比例、性别/风格/部位/来源徽章与统计角标；进入角色详情断言三分区、子页签、封面操作与绑定 LoRA 保存；打开服装详情断言三合一预览，点击「生成纯服装预览图（无人物）」后断言 mock ComfyUI 收到的正面含 `Commercial studio product photography of clothing only` / `strictly no person, no human, no model, no mannequin`、负面含 `person, human, woman`，不含角色外貌与角色绑定 LoRA，自动写入 `previewBlob/previewThumbBlob/previewHistoryId`，历史 `characterIds: []` / `outfitIds: [outfitId]` / `mode: 'outfit-only'`；「换种子重生成」断言两次 seed 不同；写入双人角色后快捷工作台徽章显示两人与 LoRA 联动提示，一键生成后同一条历史 `characterIds` 含两人、两位角色图库均出现、总历史仅 1 条；总历史筛选胶囊 `全部 / 各角色 / 服装静物 / 未归类` 数量与标签正确，历史详情含归类/设封面/设服装预览图按钮；亮色画廊 overlay 对比度 ≥ 4.5，截图 `43-wardrobe-gallery-dark.png`、`44-wardrobe-gallery-light.png`，390px 移动端 2 列截图 `45-wardrobe-gallery-mobile-390.png`；
   - **手机端 Portal 顶层 / 防遮挡**：390×844 视口下动态插入高 z-index 宿主 `#sheld`（30000）/ `#top-bar`（30001）/ `#host-decoy`（30002）/ `#extensionsMenu`，并故意把 `#cps-root` 塞进 `#sheld`；点击菜单入口后断言工作台被重新挂到 `document.body` 末尾、`z-index: 99990` + `position: fixed` + `isolation: isolate`、外壳贴合视口且 `overscroll-behavior: contain`、`elementFromPoint(195,100)` 命中工作台、宿主扩展菜单已收起、Toast 与 `#cps-ac-popup` 父为 `body` 且 `z-index: 99999`；打开 AI 弹窗断言 `.cps-dialog-overlay` 父为 `body`、`z-index: 99995`、fixed 且命中、不超视口；截图 `39-mobile-occlusion-fixed.png`、`39b-mobile-dialog-fixed.png`；
   - **全局 AI 设置置顶 + API 配置档案**：断言出图设置第一个面板是 `ai`（第二个是 `profile`）、操作条位于 AI 卡片最上方且 7 个按钮齐全、含「导出配置文件 (.json)」「导入配置文件 (.json)」与明文 Key 提醒；配置 A（自动探测路径并记住 `detectedPathMode: 'v1'`、缓存 3 个模型、修改高级参数与聊天条数、开启回退）保存 → 另存为「Gemini 备用」并修改保存 → 切回「默认 API 配置」断言地址/Key/模型/路径模式/高级参数/聊天条数/回退开关/模型缓存全部恢复；导出单配置（写出 `shots/api-profile-export.json`，校验类型与全部字段）与全部配置（2 项、激活 id）；通过真实文件选择导入单配置 → 总数 3、名称去重「默认 API 配置 2」、字段与界面全部恢复；重命名、删除并回退激活项；亮色对比度 ≥ 4.5；截图 `40-api-profiles-light.png`；
   - **列表防压扁**：临时把 mock 模型改为 36 个并拉取，断言 36 项、每项高度 ≥ 32px、菜单可滚动（`scrollHeight > clientHeight`）、`elementFromPoint` 命中、菜单 `z-index: 99999`，亮色截图 `41-model-combo-36-light.png`；用 mock 的 `AutoCardUpdaterAPI.exportTableAsJson` 返回 19 张表，断言提取向导中 19 张表卡片与表头高度均 ≥ 36px、列表可滚动、卡片可命中，展开最后一张表后卡片高度 ≥ 60px、行高 ≥ 24px 且仍可滚动，亮色截图 `42-shujuku-tables-19-light.png`；
@@ -531,7 +576,7 @@ st-comfy-prompt-studio/
   - **词库包**：27 条内置清单（2 本地 + 25 远程）、本地安装 WeiLin 通用词库（3926 行 → 3632 条新标签、跳过重复 293、创建分类 9、无效 1）、标签网格增量渲染（120 → 加载更多 → 240，`已显示 240 / 3653 个`）、重新安装确认与不重复计数、按 `packId` 卸载只删本包数据；GitHub API mock 刷新云端列表（本地同名优先合并、发现新分卷）、jsDelivr 安装 Danbooru 分卷（校验 CDN URL 与 `Danbooru` 分类归属）、自定义镜像成功与 HTTP 502 失败提示、GitHub Raw 404 时建议切换 jsDelivr、API 403 时回退内置清单；
   - **全量备份端到端**：导出（捕获 Blob，校验类型/设置/3653 标签/14 分类/预设/历史图片 Base64）→ 修改模型并清空历史 → 通过真实文件选择与确认框导入恢复（数据、模型、工作流绑定、历史图片 Blob 全部还原）；
   - 明暗主题、侧栏折叠、390px 移动端布局（头部无横向滚动，右侧 AI / 历史 / 主题 / 侧栏 / 关闭按钮均在视口内且 `elementFromPoint` 命中测试可点）、刷新后设置与 IndexedDB 持久化、`onDisable/onActivate/onClean` 生命周期。
-- **仍然未验证（需真实环境验收）**：真实 SillyTavern 1.18.0 / 1.19.0 的 GitHub URL 安装、扩展启用/禁用/清理行为、**真实 SillyTavern 1.19.0 手机端（真实 `#sheld` / `#top-bar` / 侧边抽屉 / 第三方悬浮球层级、软键盘弹出时的 `100dvh` 与安全区表现）**、设置跨刷新持久化到 `settings.json`、真实 LLM 的 `generateQuietPrompt` 返回格式与提取 JSON 稳定性、真实第三方副 API 的模型列表形态 / 鉴权方式 / 限流超时 / 浏览器 CORS 行为、真实 `/api/images/upload` 与聊天媒体消息渲染/保存、真实 ComfyUI 的 WebSocket 时序与多任务并发、真实图片 `/view` 跨域读取、真实外网访问 GitHub API / raw.githubusercontent.com / jsDelivr 下载词库包、真实 SillyTavern 下 `packs/` 静态资源路径、真实 `AlbusKen/shujuku` 的 `AutoCardUpdaterAPI` / `TavernDB_ACU_*` 快照字段、真实世界书 `/api/worldinfo/get` 响应结构。**mock ComfyUI、酒馆桩、mock 副 API 与 CDP 网络拦截不等于真实宿主验收。**
+- **仍然未验证（需真实环境验收）**：真实 SillyTavern 1.18.0 / 1.19.0 的 GitHub URL 安装、扩展启用/禁用/清理行为、**真实 SillyTavern 1.19.0 手机端（真实 `#sheld` / `#top-bar` / 侧边抽屉 / 第三方悬浮球层级、软键盘弹出时的 `100dvh` 与安全区表现）**、设置跨刷新持久化到 `settings.json`、真实 LLM 的 `generateQuietPrompt` 返回格式与提取 JSON 稳定性、真实第三方副 API 的模型列表形态 / 鉴权方式 / 限流超时 / 浏览器 CORS 行为、真实 `/api/images/upload` 与聊天媒体消息渲染/保存、真实 ComfyUI 的 WebSocket 时序与多任务并发、真实图片 `/view` 跨域读取、真实外网访问 GitHub API / raw.githubusercontent.com / jsDelivr 下载词库包、真实 SillyTavern 下 `packs/` 静态资源路径、真实 `AlbusKen/shujuku` 的 `AutoCardUpdaterAPI` / `TavernDB_ACU_*` 快照字段、真实世界书 `/api/worldinfo/get` 响应结构；第九次更新后另需真实验收：真实酒馆设置面板里嵌套折叠分区与亮/暗主题表现、真实工作流下纯服装预览图提示词与固定负面词、真实浏览器/移动端的 Canvas 缩略图编码质量与 3:4 画廊长列表滚动性能、真实 IndexedDB 配额下的缩略图降级、真实手机端快捷出图工作台与软键盘交互。**mock ComfyUI、酒馆桩、mock 副 API 与 CDP 网络拦截不等于真实宿主验收。**
 
 ### 本地复跑联调（开发用）
 
@@ -541,4 +586,4 @@ node .research/cps-browser-test.mjs          # 启动桩页面 + mock ComfyUI + 
 node .research/cps-harness-server.mjs        # 仅启动服务，手动在浏览器打开 http://127.0.0.1:18080/cps-harness.html
 ```
 
-联调脚本：`cps-harness.html`（最小酒馆 DOM + 上下文桩，含离线 Font Awesome 字形占位以便图标按钮在截图中可见）、`cps-mock-comfy.mjs`（REST + WebSocket mock）、`cps-harness-server.mjs`（静态服务 + `/api/images/upload` 桩 + `/__mock/weilin/*` 自定义镜像样例与 `/fail` 故障路径 + mock OpenAI 兼容端点 `/v1/models`、`/models`、`/v1/chat/completions`、`/chat/completions` 及控制路由 `/__harness/openai/config`、`/__harness/openai/log`、`/__harness/openai/reset` + 无 CORS 服务器 18189）、`cps-browser-test.mjs`（CDP 驱动，使用 `Fetch` 域拦截 `api.github.com` / `raw.githubusercontent.com` / `cdn.jsdelivr.net` 以离线模拟云端词库包）。关键截图：`06-visualizer.png`、`06d-visualizer-enhancements.png`、`06e-visualizer-applied.png`、`06f-visualizer-empty-caps.png`、`15-light-import-dialog.png`、`16-light-simple-map.png`、`17-light-visualizer.png`、`18-sql-import.png`、`19-packs-dialog.png`、`20-tags-incremental.png`、`21-packs-remote-list.png`、`22-packs-remote-installed.png`、`23-backup-restored.png`、`24-random-rules-dialog.png`、`25-autocomplete-dark.png`、`26-autocomplete-light.png`、`27-glossary-text-mode.png`、`28-glossary-dark.png`、`29-glossary-light.png`、`30-wardrobe-outfits-dark.png`、`31-wardrobe-dark.png`、`32-extract-dark.png`、`33-wardrobe-light.png`、`34-extract-light.png`、`35-ai-settings-dark.png`、`36-ai-settings-light.png`、`37-ai-route-badge-dark.png`、`38-ai-route-badge-light.png`、`39-mobile-occlusion-fixed.png`、`39b-mobile-dialog-fixed.png`、`40-api-profiles-light.png`、`41-model-combo-36-light.png`、`42-shujuku-tables-19-light.png`、`13-mobile.png`。
+联调脚本：`cps-harness.html`（最小酒馆 DOM + 上下文桩，含离线 Font Awesome 字形占位以便图标按钮在截图中可见）、`cps-mock-comfy.mjs`（REST + WebSocket mock）、`cps-harness-server.mjs`（静态服务 + `/api/images/upload` 桩 + `/__mock/weilin/*` 自定义镜像样例与 `/fail` 故障路径 + mock OpenAI 兼容端点 `/v1/models`、`/models`、`/v1/chat/completions`、`/chat/completions` 及控制路由 `/__harness/openai/config`、`/__harness/openai/log`、`/__harness/openai/reset` + 无 CORS 服务器 18189）、`cps-browser-test.mjs`（CDP 驱动，使用 `Fetch` 域拦截 `api.github.com` / `raw.githubusercontent.com` / `cdn.jsdelivr.net` 以离线模拟云端词库包）。关键截图：`06-visualizer.png`、`06d-visualizer-enhancements.png`、`06e-visualizer-applied.png`、`06f-visualizer-empty-caps.png`、`15-light-import-dialog.png`、`16-light-simple-map.png`、`17-light-visualizer.png`、`18-sql-import.png`、`19-packs-dialog.png`、`20-tags-incremental.png`、`21-packs-remote-list.png`、`22-packs-remote-installed.png`、`23-backup-restored.png`、`24-random-rules-dialog.png`、`25-autocomplete-dark.png`、`26-autocomplete-light.png`、`27-glossary-text-mode.png`、`28-glossary-dark.png`、`29-glossary-light.png`、`30-wardrobe-outfits-dark.png`、`31-wardrobe-dark.png`、`32-extract-dark.png`、`33-wardrobe-light.png`、`34-extract-light.png`、`35-ai-settings-dark.png`、`36-ai-settings-light.png`、`37-ai-route-badge-dark.png`、`38-ai-route-badge-light.png`、`39-mobile-occlusion-fixed.png`、`39b-mobile-dialog-fixed.png`、`40-api-profiles-light.png`、`41-model-combo-36-light.png`、`42-shujuku-tables-19-light.png`、`43-wardrobe-gallery-dark.png`、`44-wardrobe-gallery-light.png`、`45-wardrobe-gallery-mobile-390.png`、`13-mobile.png`。

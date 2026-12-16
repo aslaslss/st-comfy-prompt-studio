@@ -87,6 +87,73 @@ export function normalizeCharacterSourceType(sourceType, fallback = 'manual') {
     return CHARACTER_SOURCE_TYPES.some((item) => item.id === id) ? id : fallback;
 }
 
+export function normalizeOutfitStyle(style, fallback = 'moss') {
+    return normalizeCharacterStyle(style, fallback);
+}
+
+/**
+ * Normalizes a character-bound LoRA entry.
+ * `boundLoras: [{ name, strengthModel, strengthClip, triggerWords }]`
+ */
+export function normalizeBoundLora(input) {
+    if (!input || typeof input !== 'object') return null;
+    const name = String(input.name || '').trim();
+    if (!name) return null;
+    const rawWords = input.triggerWords ?? input.trigger ?? '';
+    const triggerWords = Array.isArray(rawWords)
+        ? rawWords.map((item) => String(item || '').trim()).filter(Boolean).join(', ')
+        : String(rawWords || '').trim();
+    const clamp = (value, fallback) => {
+        const number = Number(value);
+        if (!Number.isFinite(number)) return fallback;
+        return Math.min(10, Math.max(0, number));
+    };
+    return {
+        name,
+        strengthModel: clamp(input.strengthModel ?? input.strength_model, 1),
+        strengthClip: clamp(input.strengthClip ?? input.strength_clip, 1),
+        triggerWords,
+    };
+}
+
+export function normalizeBoundLoras(list) {
+    const result = [];
+    const seen = new Set();
+    for (const item of Array.isArray(list) ? list : []) {
+        const lora = normalizeBoundLora(item);
+        if (!lora) continue;
+        const key = lora.name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push(lora);
+    }
+    return result;
+}
+
+/**
+ * Pure-outfit ("clothing only, no humans") prompt builder used by the outfit
+ * detail dialog's one-click preview generator. It must never include character
+ * appearance, bound LoRAs or fixed prompt pre/post text.
+ */
+export function buildOutfitOnlyPrompt(outfit, { style = '' } = {}) {
+    const prompt = String(outfit?.prompt || outfit?.name || '').trim();
+    const resolvedStyle = normalizeOutfitStyle(style || outfit?.style, 'moss');
+    if (resolvedStyle === 'moss') {
+        return {
+            style: resolvedStyle,
+            positive: `Commercial studio product photography of clothing only, strictly no person, no human, no model, no mannequin, no face, no hands, no skin. Neat flat-lay or invisible ghost-mannequin garment display centered on a clean soft warm-white studio background, even diffused lighting, crisp fabric texture, full outfit visible: ${prompt}`,
+            negative: 'person, human, woman, man, girl, boy, model, mannequin, face, head, body, hands, arms, legs, skin, wearing',
+        };
+    }
+    return {
+        style: resolvedStyle,
+        positive: `no humans, clothes only, outfit showcase, flat lay, garment product photography, clean simple white background, centered, high detail fabric, ${prompt}`,
+        negative: '1girl, 1boy, solo, person, human, mannequin, face, body, hands, legs, skin',
+    };
+}
+
+export const THUMBNAIL_SPEC = Object.freeze({ maxWidth: 320, quality: 0.78 });
+
 /* -------------------------------------------------------------------------- */
 /* Outfit part classification (keyword heuristics)                             */
 /* -------------------------------------------------------------------------- */
@@ -158,6 +225,11 @@ export function normalizeCharacter(raw = {}) {
         sourceType: normalizeCharacterSourceType(source.sourceType),
         sourceName: String(source.sourceName || '').trim(),
         recommendedOutfitIds: Array.from(new Set(recommended.map((id) => String(id || '').trim()).filter(Boolean))),
+        boundLoras: normalizeBoundLoras(source.boundLoras),
+        autoApplyBoundLoras: source.autoApplyBoundLoras === true,
+        coverBlob: source.coverBlob || null,
+        coverThumbBlob: source.coverThumbBlob || null,
+        coverHistoryId: String(source.coverHistoryId || '').trim(),
         createdAt: source.createdAt || now,
         updatedAt: source.updatedAt || now,
     };
@@ -173,11 +245,15 @@ export function normalizeOutfit(raw = {}) {
         name: String(source.name || '未命名服装').trim() || '未命名服装',
         category: OUTFIT_PART_IDS.includes(category) ? category : (category === 'other' ? 'other' : classifyOutfitPart(`${source.name || ''} ${prompt}`)),
         prompt,
+        style: normalizeOutfitStyle(source.style, 'moss'),
         sourceType: normalizeCharacterSourceType(source.sourceType),
         sourceName: String(source.sourceName || '').trim(),
         sourceCharacterId: String(source.sourceCharacterId || '').trim(),
         sourceCharacterName: String(source.sourceCharacterName || '').trim(),
         partIds: Array.isArray(source.partIds) ? source.partIds.map((id) => String(id || '').trim()).filter(Boolean) : [],
+        previewBlob: source.previewBlob || null,
+        previewThumbBlob: source.previewThumbBlob || null,
+        previewHistoryId: String(source.previewHistoryId || '').trim(),
         createdAt: source.createdAt || now,
         updatedAt: source.updatedAt || now,
     };

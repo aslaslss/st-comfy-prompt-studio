@@ -14,6 +14,8 @@
  * connection cache) live in SillyTavern.extensionSettings, not here.
  */
 
+import { normalizeCharacter, normalizeOutfit } from './wardrobe.js';
+
 export const DB_NAME = 'st-comfy-prompt-studio';
 // v2: adds the `packId` index on `tags` and `categories` so wordbook packs can
 // be counted and uninstalled without scanning every record.
@@ -21,7 +23,10 @@ export const DB_NAME = 'st-comfy-prompt-studio';
 // module. Both upgrades are purely additive (existing stores/records are
 // untouched), and `onupgradeneeded` creates missing stores/indexes idempotently
 // so a v1 or v2 database upgrades smoothly in one step.
-export const DB_VERSION = 3;
+// v4: adds `history.characterIds` / `history.outfitIds` multiEntry indexes for
+// the character gallery, plus lightweight `thumbBlob` on history images and
+// cover/preview blobs on characters/outfits (all additive).
+export const DB_VERSION = 4;
 export const STORE_NAMES = Object.freeze({
     categories: 'categories',
     tags: 'tags',
@@ -77,6 +82,16 @@ function openDatabase() {
             if (!db.objectStoreNames.contains(STORE_NAMES.history)) {
                 const store = db.createObjectStore(STORE_NAMES.history, { keyPath: 'id' });
                 store.createIndex('createdAt', 'createdAt', { unique: false });
+                store.createIndex('characterIds', 'characterIds', { unique: false, multiEntry: true });
+                store.createIndex('outfitIds', 'outfitIds', { unique: false, multiEntry: true });
+            } else {
+                const historyStore = upgradeTx.objectStore(STORE_NAMES.history);
+                if (!historyStore.indexNames.contains('characterIds')) {
+                    historyStore.createIndex('characterIds', 'characterIds', { unique: false, multiEntry: true });
+                }
+                if (!historyStore.indexNames.contains('outfitIds')) {
+                    historyStore.createIndex('outfitIds', 'outfitIds', { unique: false, multiEntry: true });
+                }
             }
             if (!db.objectStoreNames.contains(STORE_NAMES.meta)) {
                 db.createObjectStore(STORE_NAMES.meta, { keyPath: 'key' });
@@ -405,18 +420,23 @@ async function pruneHistoryTo(limit = HISTORY_SOFT_LIMIT) {
  * @returns {Promise<{record: object, imagesDropped: boolean}>}
  */
 export async function addHistory(record) {
+    const normalized = {
+        ...record,
+        characterIds: Array.isArray(record?.characterIds) ? record.characterIds.map(String).filter(Boolean) : [],
+        outfitIds: Array.isArray(record?.outfitIds) ? record.outfitIds.map(String).filter(Boolean) : [],
+    };
     try {
-        await putRecord(STORE_NAMES.history, record);
+        await putRecord(STORE_NAMES.history, normalized);
         await pruneHistoryTo(HISTORY_SOFT_LIMIT);
-        return { record, imagesDropped: false };
+        return { record: normalized, imagesDropped: false };
     } catch (error) {
         const isQuota = error && (error.name === 'QuotaExceededError' || error.code === 22);
         if (!isQuota) {
             throw error;
         }
         const fallback = {
-            ...record,
-            images: (record.images || []).map((image) => ({ ...image, blob: null })),
+            ...normalized,
+            images: (normalized.images || []).map((image) => ({ ...image, blob: null, thumbBlob: null })),
             imagesDropped: true,
         };
         await putRecord(STORE_NAMES.history, fallback);
@@ -553,15 +573,33 @@ async function dataUrlToBlob(dataUrl) {
     return response.blob();
 }
 
-function serializeHistoryForBackup(record, includeImages) {
-    const images = Array.isArray(record.images) ? record.images : [];
-    return {
-        ...record,
-        images: includeImages
-            ? images.map((image) => ({ ...image, blob: null }))
-            : images.map((image) => ({ ...image, blob: null })),
-    };
+async function serializeBlobFields(record, fields) {
+    const output = { ...record };
+    for (const [blobField, dataField] of fields) {
+        const value = record?.[blobField];
+        output[blobField] = undefined;
+        output[dataField] = value ? await blobToDataUrl(value) : null;
+    }
+    return output;
 }
+
+async function restoreBlobFields(record, fields) {
+    const output = { ...record };
+    for (const [blobField, dataField] of fields) {
+        output[blobField] = record?.[dataField] ? await dataUrlToBlob(record[dataField]) : (record?.[blobField] || null);
+        delete output[dataField];
+    }
+    return output;
+}
+
+const CHARACTER_BLOB_FIELDS = [
+    ['coverBlob', 'coverDataUrl'],
+    ['coverThumbBlob', 'coverThumbDataUrl'],
+];
+const OUTFIT_BLOB_FIELDS = [
+    ['previewBlob', 'previewDataUrl'],
+    ['previewThumbBlob', 'previewThumbDataUrl'],
+];
 
 /**
  * Builds an exportable, JSON-safe data snapshot.
@@ -571,21 +609,33 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
     const categories = await getAll(STORE_NAMES.categories);
     const tags = await getAll(STORE_NAMES.tags);
     const promptPresets = await getAll(STORE_NAMES.promptPresets);
-    const characters = await getAll(STORE_NAMES.characters);
-    const outfits = await getAll(STORE_NAMES.outfits);
+    const charactersRaw = await getAll(STORE_NAMES.characters);
+    const outfitsRaw = await getAll(STORE_NAMES.outfits);
+    const characters = [];
+    for (const record of charactersRaw) {
+        characters.push(await serializeBlobFields(record, CHARACTER_BLOB_FIELDS));
+    }
+    const outfits = [];
+    for (const record of outfitsRaw) {
+        outfits.push(await serializeBlobFields(record, OUTFIT_BLOB_FIELDS));
+    }
     const historyRaw = includeHistory ? await getAll(STORE_NAMES.history) : [];
     const history = [];
     for (const record of historyRaw) {
-        const item = serializeHistoryForBackup(record, includeHistoryImages);
-        if (includeHistoryImages) {
-            item.images = [];
-            for (const image of record.images || []) {
-                item.images.push({
-                    ...image,
-                    blob: undefined,
-                    dataUrl: image.blob ? await blobToDataUrl(image.blob) : null,
-                });
-            }
+        const item = {
+            ...record,
+            characterIds: Array.isArray(record.characterIds) ? record.characterIds : [],
+            outfitIds: Array.isArray(record.outfitIds) ? record.outfitIds : [],
+            images: [],
+        };
+        for (const image of record.images || []) {
+            item.images.push({
+                ...image,
+                blob: undefined,
+                thumbBlob: undefined,
+                dataUrl: includeHistoryImages && image.blob ? await blobToDataUrl(image.blob) : null,
+                thumbDataUrl: includeHistoryImages && image.thumbBlob ? await blobToDataUrl(image.thumbBlob) : null,
+            });
         }
         history.push(item);
     }
@@ -613,8 +663,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     const categories = normalizeArray(data.categories);
     const tags = normalizeArray(data.tags);
     const promptPresets = normalizeArray(data.promptPresets);
-    const characters = normalizeArray(data.characters);
-    const outfits = normalizeArray(data.outfits);
+    const charactersRaw = normalizeArray(data.characters);
+    const outfitsRaw = normalizeArray(data.outfits);
     const historyRaw = includeHistory ? normalizeArray(data.history) : [];
 
     for (const category of categories) {
@@ -632,15 +682,26 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
             throw new Error('备份中的提示词预设缺少合法 id。');
         }
     }
-    for (const character of characters) {
+    for (const character of charactersRaw) {
         if (!character || typeof character.id !== 'string') {
             throw new Error('备份中的角色预设缺少合法 id。');
         }
     }
-    for (const outfit of outfits) {
+    for (const outfit of outfitsRaw) {
         if (!outfit || typeof outfit.id !== 'string') {
             throw new Error('备份中的服装预设缺少合法 id。');
         }
+    }
+
+    const characters = [];
+    for (const character of charactersRaw) {
+        const restored = await restoreBlobFields(character, CHARACTER_BLOB_FIELDS);
+        characters.push(normalizeCharacter(restored));
+    }
+    const outfits = [];
+    for (const outfit of outfitsRaw) {
+        const restored = await restoreBlobFields(outfit, OUTFIT_BLOB_FIELDS);
+        outfits.push(normalizeOutfit(restored));
     }
 
     const history = [];
@@ -654,10 +715,16 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
                 width: Number(image.width) || null,
                 height: Number(image.height) || null,
                 mime: image.mime || 'image/png',
-                blob: image.dataUrl ? await dataUrlToBlob(image.dataUrl) : null,
+                blob: image.dataUrl ? await dataUrlToBlob(image.dataUrl) : (image.blob || null),
+                thumbBlob: image.thumbDataUrl ? await dataUrlToBlob(image.thumbDataUrl) : (image.thumbBlob || null),
             });
         }
-        history.push({ ...record, images });
+        history.push({
+            ...record,
+            characterIds: Array.isArray(record.characterIds) ? record.characterIds.map(String).filter(Boolean) : [],
+            outfitIds: Array.isArray(record.outfitIds) ? record.outfitIds.map(String).filter(Boolean) : [],
+            images,
+        });
     }
 
     await clearStore(STORE_NAMES.categories);
