@@ -131,23 +131,96 @@ export function normalizeBoundLoras(list) {
 }
 
 /**
+ * MOSS pure-outfit wrapper template. `{outfit_prompt}` is replaced with the
+ * sanitized garment phrase; users may edit the rendered text in the outfit
+ * dialog before generating.
+ */
+export const OUTFIT_ONLY_MOSS_TEMPLATE = 'Commercial e-commerce flat-lay product photography of {outfit_prompt}, neatly laid flat on a clean matte light-beige linen backdrop, empty garment only, strictly no person, no human model, no mannequin, no body parts, soft even overhead studio lighting, sharp fabric texture and stitching details, centered top-down view';
+
+const TRAILING_PROMPT_PUNCT_RE = /[\s.,;，。；、]+$/;
+const WEARING_PREFIX_PATTERNS = [
+    /^(?:she|he|they)\s+(?:is\s+|was\s+|are\s+)?(?:wears?|wore|wearing|dressed\s+in|clad\s+in)\s+/i,
+    /^(?:wearing|dressed\s+in|clad\s+in)\s+/i,
+    /^(?:a|an|the)\s+(?:girl|woman|boy|man|lady|character|person)\s+(?:in|wearing)\s+/i,
+];
+
+/**
+ * Strips pronouns / wearing verbs / body references from a garment phrase so
+ * it stays a pure clothing description.
+ */
+export function stripOutfitWearingText(text) {
+    let value = String(text ?? '').replace(/\s+/g, ' ').trim();
+    value = value.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '');
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const pattern of WEARING_PREFIX_PATTERNS) {
+            if (pattern.test(value)) {
+                value = value.replace(pattern, '').trim();
+                changed = true;
+            }
+        }
+    }
+    value = value.replace(/\s+on\s+(?:her|his|their)\s+body\b/gi, '');
+    return value;
+}
+
+/**
+ * Normalizes one MOSS prompt segment: collapses whitespace, strips quotes,
+ * trailing `.` / `,` / `;`, and lowercases a leading `A ` / `An ` / `The `
+ * article (proper nouns otherwise keep their case).
+ */
+export function normalizeMossSegment(text, { stripWearing = false } = {}) {
+    let value = stripWearing
+        ? stripOutfitWearingText(text)
+        : String(text ?? '').replace(/\s+/g, ' ').trim();
+    value = value.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '');
+    value = value.replace(TRAILING_PROMPT_PUNCT_RE, '');
+    value = value.replace(/^(A|An|The)\b/, (match) => match.toLowerCase());
+    return value.trim();
+}
+
+export function normalizeMossOutfitText(text) {
+    return normalizeMossSegment(text, { stripWearing: true });
+}
+
+export function normalizeMossAppearanceText(text) {
+    return normalizeMossSegment(text, { stripWearing: false });
+}
+
+export function sanitizeOutfitPromptForPure(text) {
+    return normalizeMossOutfitText(text);
+}
+
+export function buildOutfitOnlyMossPrompt(outfitPrompt, { template = '' } = {}) {
+    const clean = sanitizeOutfitPromptForPure(outfitPrompt);
+    const tpl = String(template || '').trim() || OUTFIT_ONLY_MOSS_TEMPLATE;
+    if (tpl.includes('{outfit_prompt}')) return tpl.replace(/\{outfit_prompt\}/g, clean);
+    return tpl;
+}
+
+/**
  * Pure-outfit ("clothing only, no humans") prompt builder used by the outfit
  * detail dialog's one-click preview generator. It must never include character
  * appearance, bound LoRAs or fixed prompt pre/post text.
+ *
+ * `promptOverride` lets the user submit a hand-edited wrapper prompt from the
+ * outfit dialog; when empty the built-in template is used.
  */
-export function buildOutfitOnlyPrompt(outfit, { style = '' } = {}) {
+export function buildOutfitOnlyPrompt(outfit, { style = '', template = '', promptOverride = '' } = {}) {
     const prompt = String(outfit?.prompt || outfit?.name || '').trim();
     const resolvedStyle = normalizeOutfitStyle(style || outfit?.style, 'moss');
+    const override = String(promptOverride || '').trim();
     if (resolvedStyle === 'moss') {
         return {
             style: resolvedStyle,
-            positive: `Commercial studio product photography of clothing only, strictly no person, no human, no model, no mannequin, no face, no hands, no skin. Neat flat-lay or invisible ghost-mannequin garment display centered on a clean soft warm-white studio background, even diffused lighting, crisp fabric texture, full outfit visible: ${prompt}`,
+            positive: override || buildOutfitOnlyMossPrompt(prompt, { template }),
             negative: 'person, human, woman, man, girl, boy, model, mannequin, face, head, body, hands, arms, legs, skin, wearing',
         };
     }
     return {
         style: resolvedStyle,
-        positive: `no humans, clothes only, outfit showcase, flat lay, garment product photography, clean simple white background, centered, high detail fabric, ${prompt}`,
+        positive: override || `no humans, clothes only, outfit showcase, flat lay, garment product photography, clean simple white background, centered, high detail fabric, ${prompt}`,
         negative: '1girl, 1boy, solo, person, human, mannequin, face, body, hands, legs, skin',
     };
 }
@@ -299,6 +372,96 @@ export function composeWardrobePrompt({ character = null, outfits = [], includeA
         fragments.push(outfitPromptText(outfit));
     }
     return joinPromptFragments(fragments);
+}
+
+/** True when text already ends with the word `wearing` (or `, wearing`). */
+export function endsWithWearing(text) {
+    return /(?:^|[\s,])wearing$/i.test(String(text || '').trim());
+}
+
+function mossOutfitTextList(outfits) {
+    return (outfits || [])
+        .map((outfit) => normalizeMossOutfitText(typeof outfit === 'string' ? outfit : outfitPromptText(outfit)))
+        .filter(Boolean);
+}
+
+function joinMossNaturalList(items) {
+    if (!items.length) return '';
+    if (items.length === 1) return items[0];
+    if (items.length === 2) return `${items[0]} and ${items[1]}`;
+    return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+}
+
+/**
+ * Pure garment concatenation used by previews / storage-safe set composition.
+ * `moss: true` normalizes segments and joins with commas without `wearing`.
+ */
+export function composePureOutfitPrompt(outfits, { moss = false } = {}) {
+    const list = Array.isArray(outfits) ? outfits : [];
+    if (!moss) return joinPromptFragments(list.map((outfit) => outfitPromptText(outfit)));
+    return mossOutfitTextList(list).join(', ');
+}
+
+/**
+ * Composes the exact text written into the prompt editor.
+ *
+ * Tag / Anima / NAI mode keeps the legacy comma-separated fragments. MOSS
+ * mode normalizes legacy capitalization / trailing punctuation, strips any
+ * `She wears` prefix from garments, joins outfits naturally and adds the
+ * `, wearing ` connector when appending pure outfits to non-empty editor
+ * content. The original `outfits[].prompt` storage is never modified here.
+ *
+ * @param {{character?: object|null, outfits?: object[], includeAppearance?: boolean, moss?: boolean, existingText?: string, mode?: 'append'|'replace'}} input
+ */
+export function composeWardrobeWritePrompt({
+    character = null,
+    outfits = [],
+    includeAppearance = true,
+    moss = false,
+    existingText = '',
+    mode = 'append',
+} = {}) {
+    const list = Array.isArray(outfits) ? outfits : [];
+    if (!moss) {
+        const fragments = [];
+        if (includeAppearance && character && String(character.appearance || '').trim()) {
+            fragments.push(character.appearance);
+        }
+        for (const outfit of list) fragments.push(outfitPromptText(outfit));
+        return joinPromptFragments(fragments);
+    }
+    const existing = String(existingText || '').trim();
+    const existingLower = existing.toLowerCase();
+    const appearance = includeAppearance && character ? normalizeMossAppearanceText(character.appearance) : '';
+    const outfitTexts = mossOutfitTextList(list);
+    if (!appearance && !outfitTexts.length) return '';
+
+    const appendPureOutfits = (texts) => {
+        const missing = texts.filter((text) => !existingLower.includes(text.toLowerCase()));
+        if (!missing.length) return existing;
+        const base = existing.replace(TRAILING_PROMPT_PUNCT_RE, '');
+        if (endsWithWearing(base)) return `${base} ${missing.join(', ')}`;
+        return `${base}, wearing ${missing.join(', ')}`;
+    };
+
+    if (appearance) {
+        const composed = outfitTexts.length
+            ? `${appearance}, wearing ${joinMossNaturalList(outfitTexts)}`
+            : appearance;
+        if (mode === 'append' && existing) {
+            if (existingLower.includes(composed.toLowerCase())) return existing;
+            if (existingLower.includes(appearance.toLowerCase())) {
+                return appendPureOutfits(outfitTexts);
+            }
+            return `${existing.replace(TRAILING_PROMPT_PUNCT_RE, '')}, ${composed}`;
+        }
+        return composed;
+    }
+
+    if (mode === 'append' && existing) {
+        return appendPureOutfits(outfitTexts);
+    }
+    return outfitTexts.join(', ');
 }
 
 /**

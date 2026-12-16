@@ -17,10 +17,9 @@ export const EXTRACT_STYLES = Object.freeze([
         id: 'moss',
         label: '自然语言 (MOSS)',
         short: 'MOSS',
-        description: '流畅、具体的英文自然语言段落，侧重五官细节、发质、体型与服装材质剪裁，不使用下划线和 (tag:1.2) 权重语法。',
+        description: '流畅、具体的英文自然语言名词短语，侧重五官细节、发质、体型与服装材质剪裁，不使用下划线和 (tag:1.2) 权重语法。',
         rules: [
-            '使用流畅、具体、连贯的英文自然语言段落（1~3 句），不要写成逗号堆叠的 Tag 列表。',
-            '重点描写五官细节、脸型、发质与发色、瞳色、年龄感、身高体型、身材曲线、肤色；服装则侧重材质、剪裁与层次。',
+            '使用流畅、连贯的英文自然语言名词短语（单一短语，首字母小写，专有名词除外），末尾不加句号或任何标点，不要写成逗号堆叠的 Tag 列表。',
             '禁止使用下划线连接单词（写 long black hair 而不是 long_black_hair）。',
             '禁止使用 (tag:1.2) 这类权重括号语法。',
         ],
@@ -67,6 +66,20 @@ export function getExtractStyle(styleId) {
     return EXTRACT_STYLES.find((style) => style.id === styleId) || EXTRACT_STYLES[0];
 }
 
+/**
+ * Extra extraction rules injected only for the natural-language (MOSS) style.
+ * Kept as a separate block so Tag / Anima / NAI prompts stay compact and the
+ * JSON output contract never changes.
+ */
+export const MOSS_EXTRACTION_RULES = Object.freeze([
+    '【单短语无句号格式】characters[].appearance、outfits[].prompt、parts[].prompt 必须全部是「首字母小写开头（专有名词除外）、末尾不带任何句号或标点」的单条流畅英文名词短语；严禁拆成多个以 She is... / She has... / Her body is... 开头的独立句子，也不要使用分号或换行。',
+    '【外貌：去网文虚词转客观视觉词】characters[].appearance 控制在约 30~55 个英文词，统一以不定冠词主体开头（如 a slender teenage girl with ...），只写可见的五官、脸型、发质发色、瞳色、年龄感、身高体型、肤色等客观视觉特征；禁止提取性格、情绪、气质或行为能力词（严禁 vibrant、mischievous、affectionate、flexible、gracefully、cheerful、gentle 等）；把轻小说夸张修辞转成真实视觉英语（例如用 fair smooth skin 替代 translucent fair skin，用 soft creamy-blonde hair 替代 milk-blonde，用 full natural rosy lips 替代 plump rosy pout）。',
+    '【服装：颜色 + 材质纹理 + 版型剪裁 + 关键结构细节】单件服装 outfits[].prompt / parts[].prompt 控制在约 10~25 个英文词，套装（category 为 set）约 20~45 个词；按「颜色 + 材质纹理 + 版型剪裁 + 关键结构细节（领口 / 袖型 / 衣长 / 系带 / 开衩 / 蕾丝边等）」顺序组织；严禁使用 luxurious、glamorous、elegant、delicate、stunning、sexy 等空泛评价词。',
+    '【服装字段绝对纯净可双用】服装字段严禁出现人称代词、穿戴动词或人物身体词，绝对禁止 She wears、wearing、dressed in、a girl in、on her body 等写法；确保同一段服装描述既能直接拼接到人物外貌之后，又能直接用于生成无人物纯服装预览图。',
+    '【禁写画风 / 构图 / 人数 / 背景 / 光影】外貌与服装字段均严禁写入画风词（anime、realistic）、构图或人数词（solo、character sheet、multiple girls）、背景或光影词（white background、studio lighting、sunlight、bokeh）；同时禁用下划线（写 long black hair）和 (tag:1.2) 权重括号。',
+    '【同角色同类服装去重合并】同一角色的 outfits 数组中，如果原文的泛称与具体称呼指向同一件衣服（例如「真丝睡袍」与「酒红真丝睡袍」），必须合并为信息最完整的一条（如 a wine-red silk robe with lace trim），只保留一条，不得拆成两条重复服装；只有确实是不同单品时才分别输出。',
+]);
+
 export const EXTRACTION_MARKER = '[CPS_EXTRACT]';
 export const EXTRACTION_INPUT_MARKER = '[CPS_EXTRACT_INPUT]';
 export const STYLE_CONVERT_MARKER = '[CPS_STYLE_CONVERT]';
@@ -93,6 +106,13 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
         '5. gender 只能是 "female" / "male" / "other"；无法判断时填 "other"。',
         `6. 输出风格：${spec.label} —— ${spec.description}`,
         ...spec.rules.map((rule) => `   - ${rule}`),
+        ...(spec.id === 'moss'
+            ? [
+                '',
+                '## MOSS 自然语言人物与衣柜提取规范（必须逐条遵守）',
+                ...MOSS_EXTRACTION_RULES.map((rule) => `   - ${rule}`),
+            ]
+            : []),
         '',
         '## 输出格式（严格 JSON，不要 markdown 代码块，不要任何解释）',
         '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述"}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":""}]}',

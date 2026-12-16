@@ -224,11 +224,16 @@ import {
     normalizeGender,
     styleLabel,
     normalizeCharacterStyle,
+    normalizeOutfitStyle,
     normalizeCharacterSourceType,
     normalizeCharacter,
     normalizeOutfit,
     normalizeBoundLora,
     buildOutfitOnlyPrompt,
+    normalizeMossOutfitText,
+    normalizeMossAppearanceText,
+    composeWardrobeWritePrompt,
+    composePureOutfitPrompt,
     outfitPromptText,
     joinPromptFragments,
     composeWardrobePrompt,
@@ -460,6 +465,9 @@ export class PromptStudioApp {
         this.profileDirty = false;
         this.historyFilter = 'all';
         this.mixOutfitIds = new Set();
+        this.mixPreviewCollapsed = false;
+        this.mixPreviewForcedOpen = false;
+        this.expandedOutfitPromptIds = new Set();
         this.libraryOutfitSlot = [];
         this.characterQuery = '';
         this.outfitQuery = '';
@@ -2874,6 +2882,15 @@ export class PromptStudioApp {
             return;
         }
         if (event.target.closest?.('[data-batch-tag], .cps-batch-check')) return;
+        const promptPreviewHit = event.target.closest?.('.cps-outfit-card .cps-outfit-prompt');
+        if (promptPreviewHit) {
+            const card = promptPreviewHit.closest('.cps-outfit-card');
+            if (card?.dataset.outfitId) {
+                event.preventDefault();
+                this.toggleOutfitPromptPreview(card.dataset.outfitId);
+                return;
+            }
+        }
         const actionEl = event.target.closest?.('[data-action]');
         if (!actionEl) return;
         if (actionEl.tagName === 'INPUT' || actionEl.tagName === 'SELECT' || actionEl.tagName === 'TEXTAREA') return;
@@ -3350,6 +3367,8 @@ export class PromptStudioApp {
                 const id = el.dataset.id || '';
                 setUiState({ activeCharacterId: this.uiState().activeCharacterId === id ? '' : id });
                 this.mixOutfitIds.clear();
+                this.mixPreviewCollapsed = false;
+                this.mixPreviewForcedOpen = false;
                 this.renderWardrobe();
                 return;
             }
@@ -3376,13 +3395,33 @@ export class PromptStudioApp {
                 if (!id) return;
                 if (this.mixOutfitIds.has(id)) this.mixOutfitIds.delete(id);
                 else this.mixOutfitIds.add(id);
+                if (!this.mixOutfitIds.size) {
+                    this.mixPreviewCollapsed = false;
+                    this.mixPreviewForcedOpen = false;
+                }
                 this.renderWardrobe();
                 return;
             }
             case 'outfit-mix-clear':
                 this.mixOutfitIds.clear();
+                this.mixPreviewCollapsed = false;
+                this.mixPreviewForcedOpen = false;
                 this.renderWardrobe();
                 return;
+            case 'wardrobe-preview-toggle': {
+                const hasSelection = this.mixOutfitIds.size > 0;
+                if (hasSelection) this.mixPreviewCollapsed = !this.mixPreviewCollapsed;
+                else this.mixPreviewForcedOpen = !this.mixPreviewForcedOpen;
+                this.renderWardrobe();
+                return;
+            }
+            case 'wardrobe-preview-copy':
+                return this.copyMixPreview(el.dataset.previewScope === 'pure' ? 'pure' : 'final');
+            case 'outfit-prompt-preview':
+                this.toggleOutfitPromptPreview(el.dataset.id || '');
+                return;
+            case 'outfit-prompt-copy':
+                return this.copyOutfitPromptText(el.dataset.id || '');
             case 'outfit-write':
                 return this.writeOutfitFlow(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
             case 'outfit-combine-write':
@@ -3427,6 +3466,8 @@ export class PromptStudioApp {
             case 'character-back':
                 setUiState({ activeCharacterId: '' });
                 this.mixOutfitIds.clear();
+                this.mixPreviewCollapsed = false;
+                this.mixPreviewForcedOpen = false;
                 this.renderWardrobe();
                 return;
             case 'character-detail-tab': {
@@ -7869,6 +7910,53 @@ export class PromptStudioApp {
         return added;
     }
 
+    isMossComposition(character, outfits = []) {
+        if (character) return normalizeCharacterStyle(character.style, 'tag') === 'moss';
+        const list = (outfits || []).filter(Boolean);
+        return list.length > 0 && list.every((outfit) => normalizeOutfitStyle(outfit.style, 'moss') === 'moss');
+    }
+
+    writeMossWardrobePrompt(text, mode = 'append', label = '') {
+        const clean = String(text || '').trim();
+        if (!clean) {
+            toast('没有可写入的提示词内容。', 'info');
+            return 0;
+        }
+        const suffix = label ? ` ${label}` : '';
+        if (mode === 'replace') {
+            this.setEditorText(clean);
+            const count = this.editorTags.length;
+            toast(`已替换编辑区为${suffix || '新内容'}（${count} 项）。`, 'success');
+            return count;
+        }
+        const existing = String(this.editorText || '').trim();
+        if (existing && clean === existing) {
+            toast('这些内容已经在编辑区里了。', 'info');
+            return 0;
+        }
+        const beforeCount = parsePrompt(existing).length;
+        this.setEditorText(clean);
+        const added = Math.max(1, parsePrompt(clean).length - beforeCount);
+        toast(`已追加 ${added} 项${suffix}到编辑区。`, 'success');
+        return added;
+    }
+
+    writeMossPlainPrompt(segment, mode = 'append', label = '') {
+        const clean = normalizeMossAppearanceText(segment);
+        if (!clean) {
+            toast('没有可写入的提示词内容。', 'info');
+            return 0;
+        }
+        if (mode === 'replace') return this.writeMossWardrobePrompt(clean, 'replace', label);
+        const existing = String(this.editorText || '').trim();
+        if (!existing) return this.writeMossWardrobePrompt(clean, 'append', label);
+        if (existing.toLowerCase().includes(clean.toLowerCase())) {
+            toast('这些内容已经在编辑区里了。', 'info');
+            return 0;
+        }
+        return this.writeMossWardrobePrompt(`${existing.replace(/[\s.,;，。；、]+$/g, '')}, ${clean}`, 'append', label);
+    }
+
     selectedMixOutfits() {
         const result = [];
         for (const id of this.mixOutfitIds) {
@@ -7892,8 +7980,11 @@ export class PromptStudioApp {
         const trigger = character.autoApplyBoundLoras
             ? (character.boundLoras || []).map((lora) => lora.triggerWords).filter(Boolean).join(', ')
             : '';
-        const text = [character.appearance, trigger].filter(Boolean).join(', ');
-        this.writeWardrobePrompt(text, mode, `「${character.name}」外貌`);
+        const moss = normalizeCharacterStyle(character.style, 'tag') === 'moss';
+        const appearance = moss ? normalizeMossAppearanceText(character.appearance) : String(character.appearance || '').trim();
+        const text = [appearance, trigger].filter(Boolean).join(', ');
+        if (moss) this.writeMossPlainPrompt(text, mode, `「${character.name}」外貌`);
+        else this.writeWardrobePrompt(text, mode, `「${character.name}」外貌`);
     }
 
     writeCharacterRecommended(id, mode = 'append') {
@@ -7908,15 +7999,41 @@ export class PromptStudioApp {
         const trigger = character.autoApplyBoundLoras
             ? (character.boundLoras || []).map((lora) => lora.triggerWords).filter(Boolean).join(', ')
             : '';
-        const base = composeWardrobePrompt({ character, outfits: recommended, includeAppearance: true });
-        const text = [base, trigger].filter(Boolean).join(', ');
-        this.writeWardrobePrompt(text, mode, `「${character.name}」+ 推荐服装`);
+        const moss = this.isMossComposition(character, recommended);
+        const base = moss
+            ? composeWardrobeWritePrompt({
+                character,
+                outfits: recommended,
+                includeAppearance: true,
+                moss: true,
+                existingText: mode === 'append' ? this.editorText : '',
+                mode,
+            })
+            : composeWardrobePrompt({ character, outfits: recommended, includeAppearance: true });
+        const text = trigger && base && !base.toLowerCase().includes(trigger.toLowerCase()) ? [base, trigger].join(', ') : base;
+        const label = `「${character.name}」+ 推荐服装`;
+        if (moss) this.writeMossWardrobePrompt(text, mode, label);
+        else this.writeWardrobePrompt(text, mode, label);
     }
 
     writeOutfitFlow(id, mode = 'append') {
         const outfit = this.outfits.find((item) => item.id === id);
         if (!outfit) return;
-        this.writeWardrobePrompt(outfitPromptText(outfit), mode, `服装「${outfit.name}」`);
+        const moss = normalizeOutfitStyle(outfit.style, 'moss') === 'moss';
+        const label = `服装「${outfit.name}」`;
+        if (moss) {
+            const text = composeWardrobeWritePrompt({
+                character: null,
+                outfits: [outfit],
+                includeAppearance: false,
+                moss: true,
+                existingText: mode === 'append' ? this.editorText : '',
+                mode,
+            });
+            this.writeMossWardrobePrompt(text, mode, label);
+            return;
+        }
+        this.writeWardrobePrompt(outfitPromptText(outfit), mode, label);
     }
 
     writeMixedOutfitsFlow(mode = 'append', withCharacter = false) {
@@ -7930,12 +8047,101 @@ export class PromptStudioApp {
         const trigger = character && character.autoApplyBoundLoras
             ? (character.boundLoras || []).map((lora) => lora.triggerWords).filter(Boolean).join(', ')
             : '';
-        const base = composeWardrobePrompt({ character, outfits, includeAppearance: Boolean(character) });
-        const text = [base, trigger].filter(Boolean).join(', ');
+        const moss = this.isMossComposition(character, outfits);
+        const base = moss
+            ? composeWardrobeWritePrompt({
+                character,
+                outfits,
+                includeAppearance: Boolean(character),
+                moss: true,
+                existingText: mode === 'append' ? this.editorText : '',
+                mode,
+            })
+            : composeWardrobePrompt({ character, outfits, includeAppearance: Boolean(character) });
+        const text = trigger && base && !base.toLowerCase().includes(trigger.toLowerCase()) ? [base, trigger].join(', ') : base;
         const label = character
             ? `「${character.name}」+ ${outfits.length} 件混搭服装`
             : `${outfits.length} 件混搭服装`;
-        this.writeWardrobePrompt(text, mode, label);
+        if (moss) this.writeMossWardrobePrompt(text, mode, label);
+        else this.writeWardrobePrompt(text, mode, label);
+    }
+
+    /* ---------------------- wardrobe prompt previews ---------------------- */
+
+    toggleOutfitPromptPreview(id) {
+        if (!id) return;
+        if (this.expandedOutfitPromptIds.has(id)) this.expandedOutfitPromptIds.delete(id);
+        else this.expandedOutfitPromptIds.add(id);
+        this.renderOutfitClosetList();
+    }
+
+    async copyOutfitPromptText(id) {
+        const outfit = this.outfits.find((item) => item.id === id);
+        if (!outfit) return;
+        const ok = await copyText(outfitPromptText(outfit));
+        toast(ok ? `已复制服装「${outfit.name}」的完整提示词。` : '复制失败，请手动选择文本复制。', ok ? 'success' : 'warning');
+    }
+
+    mixPreviewHtml({ character = null } = {}) {
+        const selected = this.selectedMixOutfits();
+        const hasSelection = selected.length > 0;
+        const open = hasSelection ? !this.mixPreviewCollapsed : Boolean(this.mixPreviewForcedOpen);
+        const moss = this.isMossComposition(character, selected);
+        const pureText = composePureOutfitPrompt(selected, { moss });
+        const finalText = composeWardrobeWritePrompt({
+            character,
+            outfits: selected,
+            includeAppearance: Boolean(character),
+            moss,
+            mode: 'replace',
+        });
+        const scope = character ? 'final' : 'pure';
+        const styleTag = moss ? 'MOSS 自然语言拼接' : 'Tag 逗号拼接';
+        return `<div class="cps-prompt-preview ${open ? 'is-open' : 'is-collapsed'}" id="cps-mix-preview">
+            <div class="cps-prompt-preview-head">
+                <button type="button" class="cps-prompt-preview-toggle" data-action="wardrobe-preview-toggle" aria-expanded="${open ? 'true' : 'false'}">
+                    <i class="fa-solid fa-chevron-${open ? 'down' : 'right'}"></i><b>提示词预览</b>
+                    <span class="cps-meta">已选 ${selected.length} 件${hasSelection ? ` · ${styleTag}` : ''}</span>
+                </button>
+                <span class="cps-prompt-preview-actions">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="wardrobe-preview-copy" data-preview-scope="${scope}" ${hasSelection ? '' : 'disabled'}><i class="fa-solid fa-copy"></i>一键复制</button>
+                </span>
+            </div>
+            ${open ? `<div class="cps-prompt-preview-body">
+                ${hasSelection ? `
+                <div class="cps-prompt-preview-row">
+                    <span class="cps-prompt-preview-label">纯服装拼接</span>
+                    <code class="cps-prompt-preview-code" id="cps-mix-preview-pure">${htmlValue(pureText)}</code>
+                </div>
+                ${character ? `<div class="cps-prompt-preview-row">
+                    <span class="cps-prompt-preview-label">外貌 + 服装最终写入</span>
+                    <code class="cps-prompt-preview-code" id="cps-mix-preview-final">${htmlValue(finalText)}</code>
+                </div>` : ''}
+                <span class="cps-meta cps-prompt-preview-note">${character
+        ? '点「外貌 + 混搭写入」时写进编辑区的就是上面的最终写入结果；wearing 仅在写入时动态拼接，不会修改衣柜原始描述。'
+        : '点「合成写入编辑区」时若编辑区已有内容，会自动用 ", wearing " 衔接；wearing 不会写回衣柜原始描述。'}</span>`
+        : '<span class="cps-meta cps-prompt-preview-empty">在下方勾选 1 件或多件服装后，这里会实时显示拼接后的英文提示词。</span>'}
+            </div>` : ''}
+        </div>`;
+    }
+
+    async copyMixPreview(scope = 'final') {
+        const character = scope === 'final' ? this.activeCharacter(this.uiState().activeCharacterId) : null;
+        const selected = this.selectedMixOutfits();
+        if (!selected.length) {
+            toast('先在衣柜里点选至少一件服装。', 'info');
+            return;
+        }
+        const moss = this.isMossComposition(character, selected);
+        const text = composeWardrobeWritePrompt({
+            character,
+            outfits: selected,
+            includeAppearance: Boolean(character),
+            moss,
+            mode: 'replace',
+        });
+        const ok = await copyText(text);
+        toast(ok ? '已复制提示词预览。' : '复制失败，请手动选择文本复制。', ok ? 'success' : 'warning');
     }
 
     async saveMixedAsSetFlow() {
@@ -7955,6 +8161,8 @@ export class PromptStudioApp {
         const record = combineOutfitsToSet(outfits, name, { sourceType: 'manual', sourceName: '衣柜混搭' });
         await saveOutfit(record);
         this.mixOutfitIds.clear();
+        this.mixPreviewCollapsed = false;
+        this.mixPreviewForcedOpen = false;
         await this.reloadWardrobeData();
         this.renderWardrobe();
         toast(`已保存套装「${record.name}」。`, 'success');
@@ -8546,6 +8754,7 @@ export class PromptStudioApp {
                             <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-outfit-search" class="cps-input" type="search" placeholder="搜索服装名称 / 描述 / 来源角色" value="${htmlValue(this.outfitQuery)}" autocomplete="off"></div>
                             <span class="cps-meta" id="cps-detail-outfit-count">${filteredMixOutfits.length} / ${this.outfits.length} 件</span>
                         </div>
+                        ${this.mixPreviewHtml({ character })}
                         <div class="cps-outfit-list cps-gallery-grid cps-gallery-grid-sm" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filteredMixOutfits })}</div>
                     </div>
                 </section>
@@ -8600,6 +8809,7 @@ export class PromptStudioApp {
                 <span class="cps-meta">${filtered.length} / ${this.outfits.length} 件</span>
             </div>
             ${tray}
+            ${this.mixPreviewHtml({ character: null })}
             <div class="cps-outfit-list cps-gallery-grid" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filtered })}</div>`;
     }
 
@@ -8624,9 +8834,11 @@ export class PromptStudioApp {
         const preview = this.outfitPreviewInfo(outfit);
         const url = preview?.blob ? this.trackUrl(preview.blob, this.wardrobeRenderUrls) : '';
         const partLabel = outfitPartLabel(outfit.category);
-        const promptText = truncateText(outfitPromptText(outfit), 64);
+        const fullPrompt = outfitPromptText(outfit);
+        const promptText = truncateText(fullPrompt, 64);
+        const promptOpen = this.expandedOutfitPromptIds.has(outfit.id);
         return `
-            <article class="cps-outfit-card cps-gallery-card ${selected ? 'is-selected' : ''}" data-outfit-id="${htmlValue(outfit.id)}">
+            <article class="cps-outfit-card cps-gallery-card ${selected ? 'is-selected' : ''} ${promptOpen ? 'is-prompt-open' : ''}" data-outfit-id="${htmlValue(outfit.id)}">
                 <div class="cps-gallery-cover-wrap">
                     <button type="button" class="cps-gallery-cover" data-action="outfit-detail-open" data-id="${htmlValue(outfit.id)}" title="查看 / 编辑服装详情与预览图">
                         ${url
@@ -8635,14 +8847,22 @@ export class PromptStudioApp {
                         <span class="cps-gallery-overlay">
                             <span class="cps-outfit-card-head"><b>${htmlValue(outfit.name)}</b><span class="cps-badge cps-badge-part">${htmlValue(partLabel)}</span></span>
                             ${badge ? `<span class="cps-outfit-source">${htmlValue(badge)}</span>` : ''}
-                            <span class="cps-outfit-prompt">${htmlValue(promptText)}</span>
+                            <span class="cps-outfit-prompt" title="${htmlValue(fullPrompt)}">${htmlValue(promptText)}</span>
                         </span>
                     </button>
                     <button type="button" class="cps-outfit-select" data-action="outfit-mix-toggle" data-id="${htmlValue(outfit.id)}" aria-pressed="${selected ? 'true' : 'false'}" title="${selected ? '移出混搭槽' : '加入混搭槽'}"><i class="fa-solid ${selected ? 'fa-square-check' : 'fa-square'}"></i></button>
                 </div>
+                ${promptOpen ? `<div class="cps-outfit-prompt-full" data-prompt-panel="${htmlValue(outfit.id)}">
+                    <div class="cps-outfit-prompt-full-text">${htmlValue(fullPrompt)}</div>
+                    <div class="cps-outfit-prompt-full-actions">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-prompt-copy" data-id="${htmlValue(outfit.id)}"><i class="fa-solid fa-copy"></i>一键复制</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-prompt-preview" data-id="${htmlValue(outfit.id)}">收起</button>
+                    </div>
+                </div>` : ''}
                 <div class="cps-outfit-card-actions">
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">写入</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">替换</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-prompt-preview" data-id="${htmlValue(outfit.id)}" title="预览完整提示词" aria-expanded="${promptOpen ? 'true' : 'false'}"><i class="fa-solid fa-eye"></i>预览</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-edit" data-id="${htmlValue(outfit.id)}" title="编辑服装"><i class="fa-solid fa-pen"></i>编辑</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-delete" data-id="${htmlValue(outfit.id)}" title="删除服装"><i class="fa-solid fa-xmark"></i></button>
                 </div>
@@ -8779,8 +8999,11 @@ export class PromptStudioApp {
             draft: { ...draft, previewHistoryId: draft.previewHistoryId || '' },
             pickerSource: existing?.sourceCharacterId ? 'character' : 'all',
             generatedResult: null,
+            purePromptOpen: true,
+            purePromptDirty: false,
             urls: modalUrls,
         };
+        const initialPurePrompt = buildOutfitOnlyPrompt(draft, { style: draft.style }).positive;
         const modal = this.openAppDialog({
             title: existing ? `编辑服装 · ${existing.name}` : '新建服装预设',
             subtitle: '服装只记录服装本身；可设置预览图，或一键生成无人物纯服装预览图。',
@@ -8799,6 +9022,16 @@ export class PromptStudioApp {
                                 <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-outfit-action="upload"><i class="fa-solid fa-upload"></i>本地上传预览图</button>
                                 <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-outfit-action="generate"><i class="fa-solid fa-wand-magic-sparkles"></i>生成纯服装预览图（无人物）</button>
                                 <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-outfit-action="generate" data-regenerate="1"><i class="fa-solid fa-rotate-right"></i>不满意，换种子重生成</button>
+                            </div>
+                            <div class="cps-outfit-pure-prompt ${state.purePromptOpen ? 'is-open' : 'is-collapsed'}" id="cps-outfit-pure-prompt-panel">
+                                <div class="cps-outfit-pure-prompt-head">
+                                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-outfit-action="pure-prompt-toggle" aria-expanded="${state.purePromptOpen ? 'true' : 'false'}"><i class="fa-solid fa-chevron-${state.purePromptOpen ? 'down' : 'right'}"></i>查看 / 微调纯服装生图提示词</button>
+                                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-outfit-action="pure-prompt-reset"><i class="fa-solid fa-rotate-left"></i>恢复默认模板</button>
+                                </div>
+                                <div class="cps-outfit-pure-prompt-body" id="cps-outfit-pure-prompt-body" ${state.purePromptOpen ? '' : 'hidden'}>
+                                    <textarea id="cps-outfit-pure-prompt" class="cps-input cps-code-editor" rows="5" spellcheck="false" aria-label="纯服装生图提示词">${htmlValue(initialPurePrompt)}</textarea>
+                                    <span class="cps-meta" id="cps-outfit-pure-prompt-note">随「服装描述」与「风格」实时更新；手动修改后优先按上方提示词提交生图，点「恢复默认模板」可重新同步。</span>
+                                </div>
                             </div>
                             <div class="cps-outfit-gallery-picker" id="cps-outfit-gallery-picker" hidden>
                                 <div class="cps-outfit-picker-head">
@@ -8872,6 +9105,37 @@ export class PromptStudioApp {
             if (frame) frame.innerHTML = this.outfitPreviewFrameHtml(state.record || state.draft, modalUrls);
         };
 
+        const purePromptNoteText = () => (state.purePromptDirty
+            ? '已手动修改：生成时优先使用上方提示词，点「恢复默认模板」可重新同步服装描述。'
+            : '随「服装描述」与「风格」实时更新；手动修改后优先按上方提示词提交生图，点「恢复默认模板」可重新同步。');
+
+        const refreshPurePrompt = ({ force = false } = {}) => {
+            const textarea = modal.body.querySelector('#cps-outfit-pure-prompt');
+            const note = modal.body.querySelector('#cps-outfit-pure-prompt-note');
+            if (note) note.textContent = purePromptNoteText();
+            if (!textarea) return;
+            if (!force && state.purePromptDirty) return;
+            const prompt = String(modal.body.querySelector('#cps-outfit-prompt')?.value || '').trim();
+            const style = normalizeCharacterStyle(modal.body.querySelector('#cps-outfit-style')?.value, 'moss');
+            textarea.value = buildOutfitOnlyPrompt({ prompt, style }, { style }).positive;
+        };
+
+        modal.body.addEventListener('input', (event) => {
+            if (event.target.id === 'cps-outfit-prompt') {
+                refreshPurePrompt();
+            } else if (event.target.id === 'cps-outfit-pure-prompt') {
+                state.purePromptDirty = true;
+                const note = modal.body.querySelector('#cps-outfit-pure-prompt-note');
+                if (note) note.textContent = purePromptNoteText();
+            }
+        });
+
+        modal.body.addEventListener('change', (event) => {
+            if (event.target.id === 'cps-outfit-style') {
+                refreshPurePrompt();
+            }
+        });
+
         const renderPickerGrid = () => {
             const grid = modal.body.querySelector('#cps-outfit-picker-grid');
             if (!grid) return;
@@ -8907,6 +9171,21 @@ export class PromptStudioApp {
             event.preventDefault();
             const action = btn.dataset.outfitAction;
             try {
+                if (action === 'pure-prompt-toggle') {
+                    state.purePromptOpen = !state.purePromptOpen;
+                    const bodyEl = modal.body.querySelector('#cps-outfit-pure-prompt-body');
+                    if (bodyEl) bodyEl.hidden = !state.purePromptOpen;
+                    btn.setAttribute('aria-expanded', state.purePromptOpen ? 'true' : 'false');
+                    const chevron = btn.querySelector('i');
+                    if (chevron) chevron.className = `fa-solid fa-chevron-${state.purePromptOpen ? 'down' : 'right'}`;
+                    return;
+                }
+                if (action === 'pure-prompt-reset') {
+                    state.purePromptDirty = false;
+                    refreshPurePrompt({ force: true });
+                    toast('已恢复默认纯服装生图提示词模板。', 'info');
+                    return;
+                }
                 if (action === 'pick-toggle') {
                     const picker = modal.body.querySelector('#cps-outfit-gallery-picker');
                     if (!picker) return;
@@ -8959,11 +9238,13 @@ export class PromptStudioApp {
                     return;
                 }
                 if (action === 'generate') {
+                    const promptOverride = String(modal.body.querySelector('#cps-outfit-pure-prompt')?.value || '').trim();
                     const saved = await saveFromForm({ silent: true });
                     if (!saved) return;
                     const regenerate = btn.dataset.regenerate === '1';
                     await this.generatePureOutfitPreview(saved.id, {
                         regenerate,
+                        promptOverride,
                         onResult: (result) => {
                             const updated = this.outfits.find((item) => item.id === saved.id) || saved;
                             state.record = normalizeOutfit(updated);
@@ -9000,13 +9281,13 @@ export class PromptStudioApp {
 
     /* ---------------------- pure outfit generation ---------------------- */
 
-    async generatePureOutfitPreview(outfitId, { regenerate = false, onResult = null } = {}) {
+    async generatePureOutfitPreview(outfitId, { regenerate = false, onResult = null, promptOverride = '' } = {}) {
         const outfit = this.outfits.find((item) => item.id === outfitId);
         if (!outfit) {
             toast('找不到要生成预览的服装。', 'error');
             return;
         }
-        const built = buildOutfitOnlyPrompt(outfit, { style: outfit.style });
+        const built = buildOutfitOnlyPrompt(outfit, { style: outfit.style, promptOverride });
         await this.generate({
             mode: 'outfit-only',
             outfitId,
@@ -9798,11 +10079,14 @@ export class PromptStudioApp {
                     <label class="cps-check"><input type="checkbox" data-xcheck="split-parts" ${state.splitSetParts ? 'checked' : ''}><span>同时将套装拆分为散件（上装 / 下装 / 鞋袜 / 配饰）</span></label>
                     <label class="cps-check"><input type="checkbox" data-xcheck="exclude-long" ${state.excludeLongText ? 'checked' : ''}><span>排除超长纯剧情字段（过往经历 / 日记 / 纪要 等）</span></label>
                 </div>
-                <div class="cps-extract-advanced">
-                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="toggle-advanced">${state.advancedOpen ? '收起提示词' : '高级 / 查看提示词'}</button>
-                    ${state.advancedOpen ? `<div class="cps-extract-prompt-wrap">
-                        <div class="cps-extract-prompt-head"><span class="cps-meta">临时微调提取系统提示词（仅本次生效，不写入设置）</span><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="reset-prompt">恢复内置提示词</button></div>
-                        <textarea id="cps-x-prompt" class="cps-input cps-code-editor" rows="8" spellcheck="false">${htmlValue(promptValue)}</textarea>
+                <div class="cps-extract-prompt-entry" id="cps-extract-prompt-entry">
+                    <div class="cps-extract-prompt-entry-head">
+                        <span class="cps-extract-prompt-entry-title"><i class="fa-solid fa-file-code"></i><b>查看 / 编辑内置提取提示词（含人物与衣柜规则）</b><span class="cps-meta" id="cps-extract-prompt-meta">当前：${htmlValue(EXTRACT_STYLES.find((style) => style.id === state.style)?.short || 'MOSS')} · ${state.splitSetParts ? '拆分套装为散件' : '不拆分套装'}</span></span>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="toggle-advanced" aria-expanded="${state.advancedOpen ? 'true' : 'false'}">${state.advancedOpen ? '收起内置提取提示词' : '展开预览 / 微调'}</button>
+                    </div>
+                    ${state.advancedOpen ? `<div class="cps-extract-prompt-wrap" id="cps-extract-prompt-wrap">
+                        <div class="cps-extract-prompt-head"><span class="cps-meta">临时微调提取系统提示词（仅本次生效，不写入设置）；切换目标风格或「拆分套装为散件」时会自动同步刷新为对应内置规则</span><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="reset-prompt"><i class="fa-solid fa-rotate-left"></i>恢复内置默认</button></div>
+                        <textarea id="cps-x-prompt" class="cps-input cps-code-editor" rows="10" spellcheck="false">${htmlValue(promptValue)}</textarea>
                     </div>` : ''}
                 </div>
             </div>`;
@@ -9972,6 +10256,7 @@ export class PromptStudioApp {
         }
         if (kind === 'style') {
             state.style = getExtractStyle(target.value).id;
+            state.systemPromptOverride = '';
             state.preview = null;
             this.persistExtractPrefs(state);
             this.renderExtractModal(state);
@@ -9979,6 +10264,7 @@ export class PromptStudioApp {
         }
         if (kind === 'split-parts') {
             state.splitSetParts = Boolean(target.checked);
+            state.systemPromptOverride = '';
             state.preview = null;
             this.persistExtractPrefs(state);
             this.renderExtractModal(state);
