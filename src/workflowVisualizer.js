@@ -7,7 +7,8 @@
  *  - click a node to highlight its upstream (ancestors) and downstream nodes
  *  - edit primitive node inputs in a side inspector
  *  - asset fields (LoRA / checkpoint / UNet / VAE / CLIP / sampler / scheduler)
- *    are searchable datalist combos fed by the cached /object_info capabilities
+ *    are searchable comboboxes (src/combobox.js) fed by the cached
+ *    /object_info capabilities
  *  - prompt & parameter fields offer one-click placeholder binding
  *    (%prompt%, %negative_prompt%, %loras%, %model%, %width%, …) with restore
  *
@@ -19,6 +20,7 @@ import {
     getWorkflowPlaceholderUsage,
     validateWorkflowJson,
 } from './workflowEngine.js';
+import { comboControlHtml, closeGlobalCombobox } from './combobox.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const NODE_WIDTH = 224;
@@ -168,6 +170,14 @@ function safeDomId(value) {
     return String(value ?? '').replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
+function isMobileViewport() {
+    try {
+        return Boolean(window.matchMedia && window.matchMedia('(max-width: 768px)').matches);
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Creates the overlay, SVG, inspector, pan/zoom handlers, and graph renderer.
  * @param {object|string} workflowInput
@@ -213,22 +223,33 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
             <header class="cps-viz-head">
                 <div class="cps-viz-head-main">
                     <b>${escapeHtml(title)}</b>
-                    <span class="cps-meta cps-viz-count"></span>
+                    <div class="cps-viz-head-meta">
+                        <span class="cps-meta cps-viz-count"></span>
+                        <span class="cps-viz-head-status" aria-live="polite"></span>
+                    </div>
                 </div>
                 <div class="cps-viz-tools">
-                    <button type="button" class="cps-icon-btn" data-viz-action="zoom-out" title="缩小"><i class="fa-solid fa-minus"></i></button>
-                    <span class="cps-viz-zoom">100%</span>
-                    <button type="button" class="cps-icon-btn" data-viz-action="zoom-in" title="放大"><i class="fa-solid fa-plus"></i></button>
-                    <button type="button" class="cps-btn cps-btn-ghost" data-viz-action="fit">适配</button>
-                    <button type="button" class="cps-btn cps-btn-ghost" data-viz-action="reset">100%</button>
-                    <button type="button" class="cps-icon-btn" data-viz-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+                    <div class="cps-viz-zoom-tools">
+                        <button type="button" class="cps-icon-btn" data-viz-action="zoom-out" title="缩小"><i class="fa-solid fa-minus"></i></button>
+                        <span class="cps-viz-zoom">100%</span>
+                        <button type="button" class="cps-icon-btn" data-viz-action="zoom-in" title="放大"><i class="fa-solid fa-plus"></i></button>
+                        <button type="button" class="cps-btn cps-btn-ghost" data-viz-action="fit">适配</button>
+                        <button type="button" class="cps-btn cps-btn-ghost" data-viz-action="reset">100%</button>
+                    </div>
+                    <button type="button" class="cps-icon-btn cps-viz-close" data-viz-action="close" title="关闭" aria-label="关闭工作流可视化"><i class="fa-solid fa-xmark"></i></button>
                 </div>
             </header>
-            <div class="cps-viz-body">
+            <div class="cps-viz-mobile-tabs" role="tablist" aria-label="工作流可视化视图">
+                <button type="button" class="cps-viz-mobile-tab" data-viz-mobile-tab="list" role="tab" aria-selected="false"><i class="fa-solid fa-list-ul" aria-hidden="true"></i>节点列表</button>
+                <button type="button" class="cps-viz-mobile-tab" data-viz-mobile-tab="canvas" role="tab" aria-selected="false"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i>画布视图</button>
+                <button type="button" class="cps-viz-mobile-tab" data-viz-mobile-tab="inspector" role="tab" aria-selected="false"><i class="fa-solid fa-sliders" aria-hidden="true"></i>节点属性</button>
+            </div>
+            <div class="cps-viz-body" data-mobile-view="list">
                 <div class="cps-viz-stage">
                     <svg class="cps-viz-svg" xmlns="${SVG_NS}" tabindex="0" aria-label="节点拓扑画布"></svg>
-                    <div class="cps-viz-hint">拖拽画布平移 · 滚轮缩放 · 点击节点查看上下游</div>
+                    <div class="cps-viz-hint">拖拽平移 · 双指/滚轮缩放 · 点击节点查看上下游</div>
                 </div>
+                <div class="cps-viz-nodelist" aria-label="节点列表"></div>
                 <aside class="cps-viz-inspector" aria-label="节点参数"></aside>
             </div>
             <footer class="cps-viz-foot">
@@ -243,9 +264,14 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
     const svg = overlay.querySelector('.cps-viz-svg');
     const stage = overlay.querySelector('.cps-viz-stage');
     const inspector = overlay.querySelector('.cps-viz-inspector');
+    const nodeListEl = overlay.querySelector('.cps-viz-nodelist');
+    const vizEl = overlay.querySelector('.cps-viz');
+    const bodyEl = overlay.querySelector('.cps-viz-body');
     const zoomLabel = overlay.querySelector('.cps-viz-zoom');
     const countLabel = overlay.querySelector('.cps-viz-count');
+    const statusLabel = overlay.querySelector('.cps-viz-head-status');
     const warningBox = overlay.querySelector('.cps-viz-warning');
+    let mobileTab = isMobileViewport() ? 'list' : 'canvas';
     const warningTexts = [...schemaWarnings];
     const graph = svg.appendChild(document.createElementNS(SVG_NS, 'g'));
     graph.classList.add('cps-viz-graph');
@@ -505,11 +531,7 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
     }
 
     function renderLoraSlotField(field, value, initial) {
-        const baseId = `cps-viz-dl-${safeDomId(selectedNodeId)}-${safeDomId(field)}-lora`;
         const current = typeof value.lora === 'string' ? value.lora : '';
-        const options = [];
-        if (current) options.push(current);
-        for (const item of caps.loras) if (!options.includes(item)) options.push(item);
         const numericEntries = Object.entries(value).filter(([prop, item]) => typeof item === 'number' && prop !== 'on');
         const hint = caps.loras.length === 0
             ? `<div class="cps-viz-field-hint" data-viz-empty-caps="1">${escapeHtml(EMPTY_CAPABILITIES_HINT)}</div>`
@@ -522,8 +544,13 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
                     ${Object.prototype.hasOwnProperty.call(value, 'on')
         ? `<label class="cps-switch" title="启用/禁用该槽位"><input type="checkbox" data-rg-on="${escapeHtml(field)}" ${value.on ? 'checked' : ''}><span class="cps-switch-track"></span></label>`
         : ''}
-                    <input type="text" data-rg-lora="${escapeHtml(field)}" list="${baseId}" autocomplete="off" value="${escapeHtml(current)}" placeholder="选择或输入 LoRA…">
-                    <datalist id="${baseId}">${options.map((option) => `<option value="${escapeHtml(option)}"></option>`).join('')}</datalist>
+                    ${comboControlHtml({
+        value: current,
+        placeholder: '选择或输入 LoRA…',
+        list: 'loras',
+        source: 'viz',
+        inputAttrs: `data-rg-lora="${escapeHtml(field)}"`,
+    })}
                     ${numericEntries.map(([prop, item]) => `<label class="cps-viz-mini-num"><span>${escapeHtml(prop)}</span><input type="number" step="any" data-rg-num="${escapeHtml(field)}" data-rg-prop="${escapeHtml(prop)}" value="${escapeHtml(item)}"></label>`).join('')}
                 </div>
                 ${hint}
@@ -539,18 +566,22 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
         const paramToken = FIELD_PLACEHOLDER_MAP[key] || '';
         const promptLike = PROMPT_FIELD_RE.test(key);
         const isLong = promptLike || value.length > 52 || value.includes('\n');
-        let listAttr = '';
-        let datalist = '';
         let displayValue = value;
+        let control;
         if (asset) {
             const rawCurrent = asset.model ? stripModelPrefix(value) : value;
             displayValue = rawCurrent;
-            const options = [];
-            if (rawCurrent && !isPlaceholderToken(rawCurrent)) options.push(rawCurrent);
-            for (const item of asset.list) if (!options.includes(item)) options.push(item);
-            const listId = `cps-viz-dl-${safeDomId(selectedNodeId)}-${safeDomId(key)}`;
-            listAttr = ` list="${listId}" autocomplete="off"`;
-            datalist = `<datalist id="${listId}">${options.map((option) => `<option value="${escapeHtml(option)}"></option>`).join('')}</datalist>`;
+            control = comboControlHtml({
+                value: displayValue,
+                placeholder: `选择或输入 ${asset.label}…`,
+                list: asset.listKey,
+                source: 'viz',
+                inputAttrs: `data-edit-field="${escapeHtml(key)}" data-edit-type="string" data-edit-asset="${escapeHtml(asset.listKey)}"${asset.model ? ' data-edit-model="1"' : ''}`,
+            });
+        } else if (isLong) {
+            control = `<textarea rows="3" data-edit-field="${escapeHtml(key)}" data-edit-type="string">${escapeHtml(value)}</textarea>`;
+        } else {
+            control = `<input type="text" data-edit-field="${escapeHtml(key)}" data-edit-type="string" value="${escapeHtml(value)}">`;
         }
         const assetHint = asset && asset.list.length === 0
             ? `<div class="cps-viz-field-hint" data-viz-empty-caps="1">${escapeHtml(EMPTY_CAPABILITIES_HINT)}</div>`
@@ -564,11 +595,6 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
         const quick = quickButtons.length || promptLike
             ? quickRow(key, quickButtons, initial, value, promptLike ? [{ token: '%loras%', label: '追加 %loras%' }] : [])
             : '';
-        const control = asset
-            ? `<input type="text" data-edit-field="${escapeHtml(key)}" data-edit-type="string" data-edit-asset="${escapeHtml(asset.listKey)}"${asset.model ? ' data-edit-model="1"' : ''} value="${escapeHtml(displayValue)}"${listAttr} placeholder="${escapeHtml(`选择或输入 ${asset.label}…`)}">`
-            : (isLong
-                ? `<textarea rows="3" data-edit-field="${escapeHtml(key)}" data-edit-type="string">${escapeHtml(value)}</textarea>`
-                : `<input type="text" data-edit-field="${escapeHtml(key)}" data-edit-type="string" value="${escapeHtml(value)}">`);
         const tag = asset
             ? `<span class="cps-viz-asset-tag">${escapeHtml(asset.label)} · ${asset.list.length}</span>`
             : (promptLike ? '<span class="cps-viz-asset-tag is-prompt">提示词</span>' : '');
@@ -576,7 +602,6 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
             <div class="cps-viz-field ${placeholder ? 'has-placeholder' : ''}" data-field="${escapeHtml(key)}">
                 <label>${escapeHtml(key)}${placeholder ? `<span class="cps-pill cps-pill-accent">${escapeHtml(placeholder)}</span>` : ''}${tag}</label>
                 ${control}
-                ${datalist}
                 ${assetHint}
                 ${quick}
             </div>`;
@@ -770,11 +795,73 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
         });
     }
 
+    function setMobileTab(tab) {
+        const next = ['list', 'canvas', 'inspector'].includes(tab) ? tab : 'list';
+        mobileTab = next;
+        bodyEl.dataset.mobileView = next;
+        vizEl.dataset.mobileView = next;
+        for (const button of overlay.querySelectorAll('[data-viz-mobile-tab]')) {
+            const active = button.dataset.vizMobileTab === next;
+            button.classList.toggle('is-active', active);
+            button.setAttribute('aria-selected', active ? 'true' : 'false');
+        }
+        if (next === 'canvas') {
+            requestAnimationFrame(() => fitToView());
+        }
+    }
+
+    function updateNodeListSelection() {
+        if (!nodeListEl) return;
+        for (const card of nodeListEl.querySelectorAll('.cps-viz-node-card')) {
+            const active = card.dataset.vizNodeId === selectedNodeId;
+            card.classList.toggle('is-selected', active);
+            card.setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+    }
+
+    function renderNodeList() {
+        if (!nodeListEl) return;
+        const ids = Object.keys(workflow).filter((id) => isPlainObject(workflow[id]));
+        ids.sort((a, b) => {
+            const an = Number(a);
+            const bn = Number(b);
+            if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
+            return String(a).localeCompare(String(b));
+        });
+        nodeListEl.innerHTML = ids.map((id) => {
+            const node = workflow[id];
+            const usage = getWorkflowPlaceholderUsage(node.inputs || {});
+            const params = Object.entries(node.inputs || {})
+                .filter(([key, value]) => !isLink(value) && !/^(clip|model|vae|positive|negative|samples|images|latent_image)$/i.test(key))
+                .slice(0, 2)
+                .map(([key, value]) => `${key}: ${formatValue(value)}`)
+                .join(' · ');
+            return `<button type="button" class="cps-viz-node-card ${id === selectedNodeId ? 'is-selected' : ''}" data-viz-node-id="${escapeHtml(id)}" aria-pressed="${id === selectedNodeId ? 'true' : 'false'}">
+                <span class="cps-viz-node-card-head"><b>#${escapeHtml(id)} · ${escapeHtml(truncate(node._meta?.title || node.class_type, 26))}</b></span>
+                <span class="cps-viz-node-card-class">${escapeHtml(node.class_type)}</span>
+                ${params ? `<span class="cps-viz-node-card-params">${escapeHtml(params)}</span>` : ''}
+                ${usage.tokens.length ? `<span class="cps-viz-node-card-badges">${usage.tokens.slice(0, 4).map((token) => `<span class="cps-pill cps-pill-accent">${escapeHtml(token)}</span>`).join('')}${usage.tokens.length > 4 ? `<span class="cps-pill">+${usage.tokens.length - 4}</span>` : ''}</span>` : ''}
+            </button>`;
+        }).join('') || '<div class="cps-viz-empty"><b>工作流里没有节点</b><p>导入包含节点的 API Format JSON 后再试。</p></div>';
+    }
+
+    nodeListEl?.addEventListener('click', (event) => {
+        const card = event.target.closest?.('.cps-viz-node-card');
+        if (!card) return;
+        selectNode(card.dataset.vizNodeId);
+    });
+
+    overlay.querySelectorAll('[data-viz-mobile-tab]').forEach((button) => {
+        button.addEventListener('click', () => setMobileTab(button.dataset.vizMobileTab));
+    });
+
     function selectNode(nodeId) {
         if (!workflow[nodeId]) return;
         selectedNodeId = String(nodeId);
         highlightNode(selectedNodeId);
         renderInspector();
+        updateNodeListSelection();
+        if (isMobileViewport() && mobileTab !== 'inspector') setMobileTab('inspector');
     }
 
     function renderGraph({ preserveSelection = false } = {}) {
@@ -794,6 +881,13 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
         }
         warningBox.textContent = warningTexts.join(' ');
         warningBox.classList.toggle('is-visible', warningTexts.length > 0);
+        if (statusLabel) {
+            const tokenCount = Array.isArray(usage.tokens) ? usage.tokens.length : 0;
+            const missingPrompt = !usage.has('%prompt%');
+            statusLabel.textContent = tokenCount ? `占位符 ${tokenCount} 项${missingPrompt ? ' · 缺 %prompt%' : ''}` : '未使用占位符';
+            statusLabel.classList.toggle('is-warning', missingPrompt);
+        }
+        renderNodeList();
         if (!selectedNodeId) renderInspector();
     }
 
@@ -801,8 +895,27 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
     let dragging = false;
     let dragStart = null;
     let dragOrigin = null;
+    const activePointers = new Map();
+    let pinchState = null;
 
     function onWindowPointerMove(event) {
+        if (activePointers.has(event.pointerId)) activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (activePointers.size >= 2) {
+            const points = [...activePointers.values()].slice(0, 2);
+            const dist = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+            const mid = { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 };
+            if (pinchState && pinchState.dist > 0 && dist > 0) {
+                const rect = svg.getBoundingClientRect();
+                const factor = dist / pinchState.dist;
+                zoomAt(factor, mid.x - rect.left, mid.y - rect.top);
+                translateX += mid.x - pinchState.mid.x;
+                translateY += mid.y - pinchState.mid.y;
+                applyTransform();
+                wasDragging = true;
+            }
+            pinchState = { dist, mid };
+            return;
+        }
         if (!dragging) return;
         const point = svgPoint(event);
         const dx = point.x - dragStart.x;
@@ -813,7 +926,9 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
         applyTransform();
     }
 
-    function onWindowPointerUp() {
+    function onWindowPointerUp(event) {
+        if (event && event.pointerId !== undefined) activePointers.delete(event.pointerId);
+        if (activePointers.size < 2) pinchState = null;
         if (!dragging) return;
         dragging = false;
         stage.classList.remove('is-panning');
@@ -821,13 +936,23 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
     }
 
     overlay.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0) return;
-        if (event.target.closest('.cps-viz-node') || event.target.closest('.cps-viz-inspector') || event.target.closest('.cps-viz-head') || event.target.closest('.cps-viz-foot')) return;
-        dragging = true;
-        wasDragging = false;
-        dragStart = svgPoint(event);
-        dragOrigin = { x: translateX, y: translateY };
-        stage.classList.add('is-panning');
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (!target.closest('.cps-viz-stage')) return;
+        if (target.closest('.cps-viz-node')) return;
+        activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (activePointers.size === 1) {
+            dragging = true;
+            wasDragging = false;
+            dragStart = svgPoint(event);
+            dragOrigin = { x: translateX, y: translateY };
+            stage.classList.add('is-panning');
+        } else if (activePointers.size === 2) {
+            dragging = false;
+            wasDragging = true;
+            pinchState = null;
+        }
     });
 
     svg.addEventListener('wheel', (event) => {
@@ -845,11 +970,18 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
     };
     document.addEventListener('keydown', keyHandler);
 
+    const resizeHandler = () => {
+        if (mobileTab === 'canvas') fitToView();
+    };
+    window.addEventListener('resize', resizeHandler);
+
     const close = () => {
         if (activeVisualizer === controller) activeVisualizer = null;
+        closeGlobalCombobox();
         document.removeEventListener('keydown', keyHandler);
         window.removeEventListener('pointermove', onWindowPointerMove);
         window.removeEventListener('pointerup', onWindowPointerUp);
+        window.removeEventListener('resize', resizeHandler);
         overlay.remove();
     };
 
@@ -865,6 +997,7 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
                 selectedNodeId = '';
                 clearHighlight();
                 renderInspector();
+                updateNodeListSelection();
             } else if (action === 'apply') {
                 try {
                     // Model dropdown values carry a "Checkpoint: "/"UNet: " prefix in
@@ -894,14 +1027,15 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
         if (event.target === overlay) close();
     });
 
-    const controller = { close, getWorkflow: () => clone(workflow) };
+    const controller = { close, getWorkflow: () => clone(workflow), caps };
     activeVisualizer = controller;
     document.body.appendChild(overlay);
     window.addEventListener('pointermove', onWindowPointerMove);
     window.addEventListener('pointerup', onWindowPointerUp);
+    setMobileTab(mobileTab);
     renderGraph();
     requestAnimationFrame(() => {
-        fitToView();
+        if (mobileTab === 'canvas') fitToView();
         overlay.querySelector('.cps-viz')?.classList.add('is-ready');
     });
     return controller;
@@ -909,4 +1043,13 @@ export function openWorkflowVisualizer(workflowInput, { title = '工作流可视
 
 export function closeWorkflowVisualizer() {
     activeVisualizer?.close();
+}
+
+/**
+ * Capabilities snapshot owned by the currently open visualizer. The shared
+ * combobox manager asks for this when an inspector field has source "viz"
+ * so its options always match the lists the inspector was rendered with.
+ */
+export function getVisualizerCapabilities() {
+    return activeVisualizer?.caps || null;
 }

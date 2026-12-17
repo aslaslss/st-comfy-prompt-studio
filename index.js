@@ -208,6 +208,7 @@ function removeEntryPoints() {
     }
     document.querySelector('.cps-toast-stack')?.remove();
     document.querySelector('.cps-ac-popup')?.remove();
+    document.getElementById('cps-combo-popover')?.remove();
     document.body.classList.remove('cps-body-lock', 'cps-light-theme');
 }
 

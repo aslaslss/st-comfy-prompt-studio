@@ -10,6 +10,7 @@ import {
     classifyOutfitPart,
     normalizeGender,
     normalizeOutfitPart,
+    outfitPromptText,
     stripOutfitWearingText,
 } from './wardrobe.js';
 
@@ -86,18 +87,54 @@ export const EXTRACTION_INPUT_MARKER = '[CPS_EXTRACT_INPUT]';
 export const STYLE_CONVERT_MARKER = '[CPS_STYLE_CONVERT]';
 export const STYLE_CONVERT_INPUT_MARKER = '[CPS_STYLE_CONVERT_INPUT]';
 
+/** Extraction scope modes (single-purpose imports must never touch the other store). */
+export const EXTRACT_MODES = Object.freeze([
+    { id: 'both', label: '人物 + 服装', short: '人物 + 服装' },
+    { id: 'characters', label: '仅提取人物', short: '仅人物' },
+    { id: 'outfits', label: '仅提取服装', short: '仅服装' },
+]);
+
+export function normalizeExtractMode(mode) {
+    return EXTRACT_MODES.some((item) => item.id === mode) ? mode : 'both';
+}
+
+export function extractModeRule(mode) {
+    const normalized = normalizeExtractMode(mode);
+    if (normalized === 'characters') {
+        return '本次为「仅提取人物」模式：只输出 characters 数组（每个角色的 outfits 必须为空数组 []），顶层 outfits 必须为空数组 []；严禁提取、推断或输出任何服装、衣物、配饰。';
+    }
+    if (normalized === 'outfits') {
+        return '本次为「仅提取服装」模式：只输出顶层 outfits 数组（每件服装的 sourceCharacterName 填原文所属角色名，没有归属角色时留空字符串），characters 必须为空数组 []；严禁提取、推断或输出任何人物外貌资料。';
+    }
+    return '本次为「人物 + 服装」模式：同时提取 characters（含角色自带 outfits）与顶层 outfits（无归属角色的独立服装）。';
+}
+
 /**
  * Builds the bundled character + wardrobe extraction system prompt.
- * @param {{style?: string, splitSetParts?: boolean}} options
+ * @param {{style?: string, splitSetParts?: boolean, mode?: string, existingOutfits?: Array<{id?:string,name?:string,category?:string,sourceCharacterName?:string,prompt?:string}>}} options
  */
-export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false } = {}) {
+export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false, mode = 'both', existingOutfits = [] } = {}) {
     const spec = getExtractStyle(style);
+    const extractMode = normalizeExtractMode(mode);
+    const catalog = Array.isArray(existingOutfits) ? existingOutfits.filter((item) => item && (item.id || item.name)) : [];
+    const catalogLines = [];
+    if (extractMode !== 'characters' && catalog.length) {
+        catalog.slice(0, 120).forEach((outfit) => {
+            const id = String(outfit.id || '').trim();
+            const name = String(outfit.name || '').trim();
+            const category = String(outfit.category || '').trim();
+            const source = String(outfit.sourceCharacterName || '').trim();
+            const prompt = String(outfit.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+            catalogLines.push(`- id: ${id} | name: ${name} | category: ${category || 'set'} | source: ${source || '无'} | prompt: ${prompt}`);
+        });
+    }
     const lines = [
         EXTRACTION_MARKER,
         '你是 SillyTavern 提示词工作台的「人物与衣柜提取引擎」。',
         '你的任务：从用户提供的世界书条目或角色数据库表格中，只提取明确写出的人物外貌与服装信息，并输出严格 JSON。',
         '',
         '## 核心规则（必须遵守）',
+        `0. ${extractModeRule(extractMode)}`,
         '1. 宁缺毋滥，没读到就不管：如果输入文本中没有明确的人物外貌或服装信息，直接返回空数组或对应字段留空字符串，严禁自行脑补、推断或虚构。',
         '2. 人衣严格分离：characters[].appearance 只记录五官、脸型、发型发色、瞳色、年龄感、身高体型、身材曲线、肤色与显著身体特征，严禁出现任何衣物词（裙、衣、裤、鞋、袜、帽、外套、内衣、配饰等）；服装字段（outfits[].prompt）只记录服装本身，严禁出现发色、瞳色、身材、年龄等人物身体词。',
         '3. 套装归属明确：人物自带的整套穿搭生成 category 为 "set" 的服装，并填写 sourceCharacterName（与角色名一致）；只描述单件且未要求拆分时归入对应部位分类。',
@@ -114,9 +151,22 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
                 ...MOSS_EXTRACTION_RULES.map((rule) => `   - ${rule}`),
             ]
             : []),
+        ...(catalogLines.length
+            ? [
+                '',
+                `## 现有衣柜目录（防重参考，共 ${catalog.length} 件，已列出 ${catalogLines.length} 件）`,
+                '每行格式：id | 中文名 | 部位 | 来源角色 | 服装描述',
+                ...catalogLines,
+                '',
+                '## 服装防重硬规则（必须遵守）',
+                '- 如果原文中的某件衣服与上面「现有衣柜目录」里的某件本质上是同一件（即便中文名称不同，例如「酒红真丝睡袍」与「酒红色丝绸睡袍」「真丝睡袍」，或英文描述高度相似），必须在返回 JSON 的该服装对象中填写 matchedOutfitId 为该旧服装的 id（原样复制，不要改写），严禁改名作为新服装重复输出。',
+                '- 填写 matchedOutfitId 时，name 与 prompt 仍可保留原文中信息最完整的写法，供用户选择是否覆盖旧服装；matchedOutfitId 只在确实命中旧服装时才填写，确实是不同单品时留空字符串。',
+                '- 同一角色自带的 outfits 与顶层 outfits 之间也不要重复输出同一件服装。',
+            ]
+            : []),
         '',
         '## 输出格式（严格 JSON，不要 markdown 代码块，不要任何解释）',
-        '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述"}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":""}]}',
+        '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
         '',
         '如果没有任何可提取内容，返回 {"characters":[],"outfits":[]}。',
     ];
@@ -124,10 +174,12 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
 }
 
 /**
- * Builds the user prompt from selected worldbook entries / database rows.
- * @param {{rows?: Array<{sourceTable?: string, name?: string, gender?: string, fields?: Record<string,string>}>}} input
+ * Builds the user prompt from selected worldbook entries / database rows and
+ * optionally the most recent chat messages (attached as supplementary context).
+ * @param {{rows?: Array<{sourceTable?: string, name?: string, gender?: string, fields?: Record<string,string>}>, mode?: string, recentMessages?: Array<{speaker?: string, text?: string}>}} input
  */
-export function buildExtractUserPrompt({ rows = [] } = {}) {
+export function buildExtractUserPrompt({ rows = [], mode = 'both', recentMessages = [] } = {}) {
+    const extractMode = normalizeExtractMode(mode);
     const blocks = [];
     (rows || []).forEach((row, index) => {
         const lines = [];
@@ -145,14 +197,37 @@ export function buildExtractUserPrompt({ rows = [] } = {}) {
         const source = row?.sourceTable ? `（来源：${row.sourceTable}）` : '';
         blocks.push(`### 资料 ${index + 1}${source}\n${lines.join('\n')}`);
     });
-    return [
+    const intro = extractMode === 'characters'
+        ? '请从以下资料中只提取人物外貌与资料（不要输出任何服装），严格按系统提示返回 JSON：'
+        : extractMode === 'outfits'
+            ? '请从以下资料中只提取服装（不要输出任何人物资料），严格按系统提示返回 JSON：'
+            : '请从以下资料中提取人物外貌与服装，严格按系统提示返回 JSON：';
+    const lines = [
         EXTRACTION_INPUT_MARKER,
-        '请从以下资料中提取人物外貌与服装，严格按系统提示返回 JSON：',
+        intro,
         '',
-        ...blocks,
-        '',
-        '只输出 JSON。',
-    ].join('\n');
+        '## 设定基准（世界书 / 数据库资料）',
+        ...(blocks.length ? blocks : ['（未选择任何资料）']),
+    ];
+    const recent = Array.isArray(recentMessages)
+        ? recentMessages.filter((item) => item && String(item.text ?? '').trim())
+        : [];
+    if (recent.length) {
+        lines.push(
+            '',
+            '## 附加最近正文（聊天记录，仅作补充参考）',
+            `以下 ${recent.length} 条最近聊天正文只用于补充最新换装、当下外貌细节或尚未写入表格的新角色 / 新服装；与上方设定基准冲突时，以最新正文为准补充。不要把正文里的旁白、系统提示或无关剧情当作人物资料。`,
+            '',
+        );
+        recent.forEach((item, index) => {
+            const speaker = String(item.speaker ?? '').trim();
+            const text = String(item.text ?? '').trim();
+            lines.push(`### 正文 ${index + 1}${speaker ? `（${speaker}）` : ''}`, text, '');
+        });
+        if (lines[lines.length - 1] === '') lines.pop();
+    }
+    lines.push('', '只输出 JSON。');
+    return lines.join('\n');
 }
 
 function cleanText(value) {
@@ -183,20 +258,26 @@ function normalizeExtractedOutfit(raw, defaultSourceName = '', { partOnly = fals
         ? []
         : (Array.isArray(raw.parts) ? raw.parts : []).map((part) => normalizeExtractedPart(part, defaultSourceName)).filter(Boolean);
     const sourceCharacterName = cleanText(raw.sourceCharacterName || raw.source_character_name || defaultSourceName);
+    const matchedOutfitId = cleanText(raw.matchedOutfitId || raw.matched_outfit_id || raw.outfitId || raw.matchedOutfit || '');
     return {
         name: name || prompt.slice(0, 24),
         category,
         prompt: prompt || name,
         sourceCharacterName,
+        matchedOutfitId,
         parts,
     };
 }
 
 /**
  * Normalizes a parsed extraction JSON object into a predictable preview shape.
+ * In "characters" mode all outfits are dropped; in "outfits" mode characters
+ * are dropped and every outfit (including character-owned ones) is flattened
+ * into the top-level outfits array so the wardrobe store is the only target.
  * @returns {{characters: Array<{name:string,gender:string,summary:string,appearance:string,outfits:object[]}>, outfits: object[]}}
  */
-export function normalizeExtractionResult(data) {
+export function normalizeExtractionResult(data, { mode = 'both' } = {}) {
+    const extractMode = normalizeExtractMode(mode);
     const source = data && typeof data === 'object' ? data : {};
     const characters = (Array.isArray(source.characters) ? source.characters : []).map((raw) => {
         if (!raw || typeof raw !== 'object') return null;
@@ -215,6 +296,21 @@ export function normalizeExtractionResult(data) {
         };
     }).filter(Boolean);
     const outfits = (Array.isArray(source.outfits) ? source.outfits : []).map((outfit) => normalizeExtractedOutfit(outfit, '')).filter(Boolean);
+    if (extractMode === 'characters') {
+        return { characters: characters.map((character) => ({ ...character, outfits: [] })), outfits: [] };
+    }
+    if (extractMode === 'outfits') {
+        const flattened = [...outfits];
+        (Array.isArray(source.characters) ? source.characters : []).forEach((raw) => {
+            if (!raw || typeof raw !== 'object') return;
+            const name = cleanText(raw.name || raw.character || raw.characterName || '');
+            (Array.isArray(raw.outfits) ? raw.outfits : []).forEach((outfit) => {
+                const normalized = normalizeExtractedOutfit(outfit, name);
+                if (normalized) flattened.push(normalized);
+            });
+        });
+        return { characters: [], outfits: flattened };
+    }
     return { characters, outfits };
 }
 
@@ -248,9 +344,10 @@ export function extractJsonObject(raw) {
 /**
  * Parses an LLM extraction response into the preview shape.
  * @param {string} raw
+ * @param {{mode?: string}} options
  */
-export function parseExtractionResponse(raw) {
-    return normalizeExtractionResult(extractJsonObject(raw));
+export function parseExtractionResponse(raw, options = {}) {
+    return normalizeExtractionResult(extractJsonObject(raw), options);
 }
 
 /**
@@ -430,4 +527,240 @@ export function normalizeStoryPromptResult(data) {
 
 export function parseStoryPromptResponse(raw) {
     return normalizeStoryPromptResult(extractJsonObject(raw));
+}
+
+/* -------------------------------------------------------------------------- */
+/* Outfit de-duplication (name core + prompt token Jaccard)                    */
+/* -------------------------------------------------------------------------- */
+
+export const OUTFIT_DUP_THRESHOLD = 0.66;
+
+const OUTFIT_COLOR_WORDS = [
+    '酒红色', '酒红', '深红色', '深红', '浅红色', '浅红', '粉红色', '粉红', '玫红色', '玫红', '枚红色', '枚红',
+    '红色', '红', '白色', '白', '黑色', '黑', '深蓝色', '深蓝', '浅蓝色', '浅蓝', '灰蓝色', '灰蓝', '藏青色', '藏青', '藏蓝', '蓝色', '蓝',
+    '深绿色', '深绿', '浅绿色', '浅绿', '墨绿色', '墨绿', '绿色', '绿', '米黄色', '米黄', '米白色', '米白', '奶白色', '奶白',
+    '奶油色', '奶油', '卡其色', '卡其', '棕色', '棕', '咖啡色', '咖啡', '金色', '金', '银色', '银', '紫色', '紫', '淡紫色', '淡紫',
+    '青色', '青', '淡青色', '淡青', '橙色', '橙', '桃红色', '桃红', '素色', '纯色', '浅色', '深色', '亮色', '暗色',
+    '浅', '深', '淡', '亮', '暗', '纯', '素',
+];
+
+const OUTFIT_MATERIAL_WORDS = [
+    '真丝', '丝绸', '丝绒', '纯棉', '棉质', '亚麻', '针织', '羊毛', '羊绒', '毛呢', '蕾丝', '雪纺', '缎面', '缎子', '绸缎',
+    '皮革', '真皮', '牛仔', '涤纶', '尼龙', '网纱', '薄纱', '帆布', '灯芯绒', '丝', '棉', '麻', '毛', '呢', '绒', '缎', '绸', '皮', '纱',
+];
+
+const OUTFIT_PROMPT_STOPWORDS = new Set([
+    'a', 'an', 'the', 'with', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'from', 'by', 'is', 'are', 'was', 'were',
+    'be', 'being', 'been', 'this', 'that', 'these', 'those', 'her', 'his', 'its', 'their', 'she', 'he', 'it', 'its',
+    'over', 'under', 'into', 'as', 'very', 'slightly', 'featuring', 'feature', 'features', 'has', 'have', 'having',
+    'wearing', 'wear', 'wears', 'worn', 'dressed', 'style', 'styled', 'trimmed', 'trim', 'made', 'pair', 'pairs',
+    'which', 'while', 'outfit', 'clothes', 'clothing', 'piece', 'garment',
+]);
+
+function toHalfWidth(value) {
+    return String(value ?? '').normalize('NFKC');
+}
+
+function stripPunctuation(value) {
+    return toHalfWidth(value).toLowerCase().replace(/[\s\u3000·・,，。、;；:：!！?？'"“”‘’()（）\[\]【】<>《》_\-—~～/\\|+*#@&%^]+/g, '');
+}
+
+/** Normalized Chinese/English outfit name used for exact comparison. */
+export function normalizeOutfitName(name) {
+    return stripPunctuation(name);
+}
+
+/**
+ * Core garment word: strips the owning character name, colour words and
+ * material modifiers (e.g. 「酒红色丝绸睡袍」→「睡袍」).
+ */
+export function outfitNameCore(name, sourceCharacterName = '') {
+    let text = stripPunctuation(name);
+    if (!text) return '';
+    const source = stripPunctuation(sourceCharacterName);
+    if (source && source.length >= 2 && text.startsWith(source)) text = text.slice(source.length);
+    const modifiers = [...OUTFIT_COLOR_WORDS, ...OUTFIT_MATERIAL_WORDS].sort((a, b) => b.length - a.length);
+    for (const word of modifiers) {
+        if (!text.includes(word)) continue;
+        text = text.split(word).join('');
+    }
+    text = text.replace(/[色款式的]/g, '');
+    return text || stripPunctuation(name);
+}
+
+function bigramSet(text) {
+    const set = new Set();
+    const chars = Array.from(String(text || ''));
+    if (!chars.length) return set;
+    if (chars.length === 1) {
+        set.add(chars[0]);
+        return set;
+    }
+    for (let i = 0; i < chars.length - 1; i += 1) set.add(chars[i] + chars[i + 1]);
+    return set;
+}
+
+function setJaccard(a, b) {
+    if (!a.size || !b.size) return 0;
+    let intersection = 0;
+    for (const item of a) if (b.has(item)) intersection += 1;
+    return intersection / (a.size + b.size - intersection);
+}
+
+/** Similarity of two outfit names in [0, 1] (1 = identical). */
+export function outfitNameSimilarity(nameA, nameB, sourceA = '', sourceB = '') {
+    const na = normalizeOutfitName(nameA);
+    const nb = normalizeOutfitName(nameB);
+    if (!na || !nb) return 0;
+    if (na === nb) return 1;
+    const ca = outfitNameCore(nameA, sourceA);
+    const cb = outfitNameCore(nameB, sourceB);
+    if (!ca || !cb) return 0;
+    if (ca === cb) return 0.92;
+    const shorter = ca.length <= cb.length ? ca : cb;
+    const longer = ca.length <= cb.length ? cb : ca;
+    if (shorter.length >= 2 && longer.includes(shorter)) return 0.86;
+    const j = setJaccard(bigramSet(ca), bigramSet(cb));
+    if (j >= 0.5) return Math.min(0.84, 0.5 + 0.38 * j);
+    return j * 0.5;
+}
+
+function stemToken(token) {
+    let word = String(token || '').toLowerCase();
+    if (word.length > 4 && word.endsWith('ies')) word = `${word.slice(0, -3)}y`;
+    else if (word.length > 3 && word.endsWith('s') && !word.endsWith('ss')) word = word.slice(0, -1);
+    return word;
+}
+
+/** Meaningful English prompt tokens (stopwords / articles / prepositions removed). */
+export function outfitPromptTokens(prompt) {
+    const tokens = new Set();
+    const text = toHalfWidth(prompt).toLowerCase().replace(/[_/\\\-]+/g, ' ').replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ');
+    for (const raw of text.split(/\s+/)) {
+        if (!raw) continue;
+        if (/^[\u4e00-\u9fff]+$/.test(raw)) {
+            for (const part of raw.split('')) tokens.add(part);
+            continue;
+        }
+        if (OUTFIT_PROMPT_STOPWORDS.has(raw)) continue;
+        const stemmed = stemToken(raw);
+        if (OUTFIT_PROMPT_STOPWORDS.has(stemmed)) continue;
+        tokens.add(stemmed);
+    }
+    return tokens;
+}
+
+function cjkBigrams(text) {
+    const cleaned = toHalfWidth(text).toLowerCase().replace(/[\s\u3000·・,，。、;；:：!！?？'"“”‘’()（）\[\]【】<>《》_\-—~～/\\|+*]+/g, '');
+    return bigramSet(cleaned);
+}
+
+function hasCjk(text) {
+    return /[\u4e00-\u9fff]/.test(String(text || ''));
+}
+
+/** Similarity of two outfit prompts in [0, 1] (token Jaccard, bigram Jaccard for CJK). */
+export function outfitPromptSimilarity(promptA, promptB) {
+    const a = cleanText(promptA);
+    const b = cleanText(promptB);
+    if (!a || !b) return 0;
+    if (hasCjk(a) && hasCjk(b)) return setJaccard(cjkBigrams(a), cjkBigrams(b));
+    return setJaccard(outfitPromptTokens(a), outfitPromptTokens(b));
+}
+
+/**
+ * Scores how likely `candidate` is the same garment as `existing` in [0, 1].
+ * Combines: explicit matchedOutfitId, normalized-name equality, core garment
+ * word containment, and prompt Jaccard; same category / same source character
+ * add a small bonus, different category applies a penalty.
+ * @returns {{ score:number, reason:string, nameScore:number, promptScore:number }}
+ */
+export function outfitSimilarity(candidate, existing, { matchedOutfitId = '' } = {}) {
+    const empty = { score: 0, reason: 'none', nameScore: 0, promptScore: 0 };
+    if (!candidate || !existing) return empty;
+    const explicitId = cleanText(matchedOutfitId || candidate.matchedOutfitId || '');
+    if (explicitId && existing.id && explicitId === existing.id) {
+        return { score: 1, reason: 'matchedId', nameScore: 1, promptScore: 1 };
+    }
+    const nameScore = outfitNameSimilarity(
+        candidate.name,
+        existing.name,
+        candidate.sourceCharacterName || '',
+        existing.sourceCharacterName || '',
+    );
+    const promptScore = outfitPromptSimilarity(candidate.prompt || candidate.name, existing.prompt || existing.name);
+    let score = Math.max(nameScore, promptScore * 0.96);
+    let reason = nameScore >= promptScore ? 'name' : 'prompt';
+    if (nameScore >= 0.7 && promptScore >= 0.45) {
+        score = Math.min(1, score + 0.05);
+        reason = 'name+prompt';
+    }
+    if (promptScore >= 0.9 && String(candidate.prompt || '').trim().length >= 8) {
+        score = Math.min(1, Math.max(score, promptScore));
+        reason = reason === 'name' ? 'name+prompt' : 'prompt';
+    }
+    const sameCategory = String(candidate.category || '') === String(existing.category || '');
+    score += sameCategory ? 0.04 : -0.12;
+    const srcA = cleanText(candidate.sourceCharacterName).toLowerCase();
+    const srcB = cleanText(existing.sourceCharacterName).toLowerCase();
+    if (srcA && srcB && srcA === srcB) score += 0.03;
+    score = Math.max(0, Math.min(1, score));
+    return { score, reason, nameScore, promptScore };
+}
+
+/**
+ * Finds the best matching existing outfit for `candidate`.
+ * @returns {{ outfit: object, score: number, reason: string, matchedOutfitId: string } | null}
+ */
+export function findOutfitDuplicate(candidate, existingOutfits = [], { threshold = OUTFIT_DUP_THRESHOLD } = {}) {
+    if (!candidate) return null;
+    const explicitId = cleanText(candidate.matchedOutfitId || '');
+    if (explicitId) {
+        const direct = (existingOutfits || []).find((outfit) => outfit && outfit.id === explicitId);
+        if (direct) return { outfit: direct, score: 1, reason: 'matchedId', matchedOutfitId: direct.id };
+    }
+    let best = null;
+    for (const existing of existingOutfits || []) {
+        if (!existing) continue;
+        const result = outfitSimilarity(candidate, existing, { matchedOutfitId: explicitId });
+        if (!best || result.score > best.score) {
+            best = { outfit: existing, score: result.score, reason: result.reason, matchedOutfitId: explicitId };
+        }
+    }
+    if (!best || best.score < threshold) return null;
+    return best;
+}
+
+/**
+ * Batch helper used by the preview and unit tests.
+ * @returns {Array<{index:number, outfit:object|null, score:number, reason:string}>}
+ */
+export function matchOutfitsAgainstWardrobe(outfits = [], existingOutfits = [], { threshold = OUTFIT_DUP_THRESHOLD } = {}) {
+    return (outfits || []).map((candidate, index) => {
+        const hit = findOutfitDuplicate(candidate, existingOutfits, { threshold });
+        return {
+            index,
+            outfit: hit ? hit.outfit : null,
+            score: hit ? hit.score : 0,
+            reason: hit ? hit.reason : 'none',
+        };
+    });
+}
+
+/** Compact wardrobe catalog for the extraction system prompt. */
+export function buildOutfitCatalog(outfits = [], { preferredNames = [], limit = 120 } = {}) {
+    const names = new Set((preferredNames || []).map((name) => cleanText(name).toLowerCase()).filter(Boolean));
+    const list = (outfits || []).filter(Boolean).map((outfit) => ({
+        id: cleanText(outfit.id),
+        name: cleanText(outfit.name),
+        category: cleanText(outfit.category) || 'set',
+        sourceCharacterName: cleanText(outfit.sourceCharacterName),
+        prompt: cleanText(outfit.prompt || outfitPromptText(outfit)).slice(0, 160),
+    }));
+    list.sort((a, b) => {
+        const aRel = names.has(a.sourceCharacterName.toLowerCase()) || names.has(a.name.toLowerCase()) ? 1 : 0;
+        const bRel = names.has(b.sourceCharacterName.toLowerCase()) || names.has(b.name.toLowerCase()) ? 1 : 0;
+        return bRel - aRel;
+    });
+    return list.slice(0, limit);
 }

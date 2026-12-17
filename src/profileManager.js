@@ -230,12 +230,23 @@ export function normalizeExtractPrefs(input) {
     const allowedGender = ['all', 'female', 'male'];
     const allowedStyle = ['moss', 'tag', 'anima', 'nai'];
     const allowedSource = ['worldbook', 'shujuku', 'file'];
+    const allowedMode = ['both', 'characters', 'outfits'];
+    const rawCount = Number(source.attachCount);
+    const attachCount = Number.isFinite(rawCount) ? Math.max(0, Math.min(20, Math.round(rawCount))) : 3;
+    const columnOverrides = {};
+    if (isPlainObject(shujuku.columnOverrides)) {
+        for (const [key, value] of Object.entries(shujuku.columnOverrides)) {
+            if (!key || (value !== 'include' && value !== 'exclude')) continue;
+            columnOverrides[String(key)] = value;
+        }
+    }
     return {
         source: allowedSource.includes(source.source) ? source.source : 'worldbook',
         shujuku: {
             selectedTables: cleanList(shujuku.selectedTables),
             uncheckedRows: cleanList(shujuku.uncheckedRows),
             hasSelection: shujuku.hasSelection === true,
+            columnOverrides,
         },
         worldbook: {
             selectedWorld: String(worldbook.selectedWorld || ''),
@@ -246,6 +257,9 @@ export function normalizeExtractPrefs(input) {
         style: allowedStyle.includes(source.style) ? source.style : 'moss',
         splitSetParts: source.splitSetParts === true,
         excludeLongText: source.excludeLongText !== false,
+        mode: allowedMode.includes(source.mode) ? source.mode : 'both',
+        attachRecent: source.attachRecent === true,
+        attachCount,
     };
 }
 

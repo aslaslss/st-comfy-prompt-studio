@@ -213,7 +213,8 @@ import {
     IntegrationError,
     renameDownload,
 } from './stIntegration.js';
-import { openWorkflowVisualizer } from './workflowVisualizer.js';
+import { openWorkflowVisualizer, getVisualizerCapabilities } from './workflowVisualizer.js';
+import { comboControlHtml, createComboboxManager } from './combobox.js';
 import { buildTagLookup, buildGlossaryItems, summarizeGlossary } from './editorGlossary.js';
 import {
     OUTFIT_PARTS,
@@ -254,10 +255,15 @@ import {
 } from './wardrobe.js';
 import {
     EXTRACT_STYLES,
+    EXTRACT_MODES,
     getExtractStyle,
+    normalizeExtractMode,
     buildExtractSystemPrompt,
     buildExtractUserPrompt,
     parseExtractionResponse,
+    buildOutfitCatalog,
+    findOutfitDuplicate,
+    normalizeOutfitName,
     buildStyleConversionSystemPrompt,
     buildStyleConversionUserPrompt,
     parseStyleConversionResponse,
@@ -273,6 +279,8 @@ import {
     rowPreviewInfo,
     buildExtractionRows,
     filterColumnsForExtraction,
+    resolveColumnState,
+    columnOverrideKey,
     tableRowCount,
     getShujukuApi,
 } from './loreDatabaseAdapter.js';
@@ -403,10 +411,6 @@ function optionList(values, current, placeholder = '') {
     return options.join('');
 }
 
-function datalistOptions(values) {
-    return (values || []).map((value) => `<option value="${htmlValue(value)}"></option>`).join('');
-}
-
 function normalizeUrlOrEmpty(url) {
     try {
         return normalizeApiUrl(url);
@@ -475,6 +479,11 @@ export class PromptStudioApp {
         this.activeStCard = { cardKey: '', cardName: '', kind: 'none', avatar: '' };
         this.unbindStCardEvents = null;
         this.storyPromptState = null;
+        this.combobox = null;
+        this.mobileSidebarOpen = false;
+        this.wasMobileViewport = null;
+        this.mobileQuickExpanded = false;
+        this.ruleLoraOptions = [];
         this.profileDirty = false;
         this.historyFilter = 'all';
         this.mixOutfitIds = new Set();
@@ -582,6 +591,10 @@ export class PromptStudioApp {
         // Re-calibrate the active SillyTavern character card every time the
         // workbench opens (covers hosts that miss CHAT_CHANGED).
         this.refreshActiveStCard({ silent: true });
+        // Mobile always starts with the presets sidebar collapsed so the
+        // editor owns the full viewport; desktop keeps its saved preference.
+        this.mobileSidebarOpen = false;
+        this.mobileQuickExpanded = false;
         if (this.root.hidden) {
             this.root.hidden = false;
             this.isOpen = true;
@@ -690,6 +703,8 @@ export class PromptStudioApp {
         this.refreshCapsulesDebounced.cancel();
         this.validateWorkflowDebounced.cancel();
         this.closeAutocomplete();
+        this.combobox?.destroy();
+        this.combobox = null;
         try {
             this.unbindStCardEvents?.();
         } catch {
@@ -760,11 +775,18 @@ export class PromptStudioApp {
             this.closeAutocomplete();
         };
         document.addEventListener('pointerdown', this.onDocumentPointerDown, true);
-        this.onWindowResize = () => this.closeAutocomplete();
+        this.combobox = createComboboxManager({ getList: (key, input) => this.comboListFor(key, input) });
+        this.combobox.attach();
+        this.onWindowResize = () => {
+            this.closeAutocomplete();
+            this.syncMobileViewport();
+            this.combobox?.position?.();
+        };
         window.addEventListener('resize', this.onWindowResize);
         this.activeStCard = getActiveStCardInfo();
         this.unbindStCardEvents = subscribeStCardChanges(() => this.handleStCardChanged());
         this.applyTheme();
+        this.wasMobileViewport = this.isMobileViewport();
         this.applyShellState();
         this.renderAll();
         this.updateBusyIndicator();
@@ -815,12 +837,18 @@ export class PromptStudioApp {
         </div>
     </header>
     <div class="cps-body">
+        <div class="cps-sidebar-scrim" data-action="close-sidebar-drawer" aria-hidden="true"></div>
         <aside class="cps-sidebar" id="cps-sidebar" aria-label="提示词预设栏">
             <div class="cps-side-head">
                 <div><b>提示词预设</b><span class="cps-meta" id="cps-preset-count"></span></div>
-                <button type="button" class="cps-icon-btn" data-action="preset-new" title="把当前编辑区保存为新预设">
-                    <i class="fa-solid fa-plus"></i>
-                </button>
+                <div class="cps-side-head-actions">
+                    <button type="button" class="cps-icon-btn" data-action="preset-new" title="把当前编辑区保存为新预设">
+                        <i class="fa-solid fa-plus"></i>
+                    </button>
+                    <button type="button" class="cps-icon-btn cps-sidebar-close" data-action="close-sidebar-drawer" title="收起预设栏" aria-label="收起预设栏">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
             </div>
             <div class="cps-side-tools">
                 <div class="cps-searchbox">
@@ -853,24 +881,28 @@ export class PromptStudioApp {
                             </div>
                         </div>
                         <div class="cps-editor-toolbar">
-                            <div class="cps-tool-group">
+                            <div class="cps-tool-group cps-tool-group-main">
+                                <button type="button" class="cps-tool cps-tool-story" data-action="story-prompt-open" title="读取最近酒馆剧情，联动角色库生成提示词"><i class="fa-solid fa-book-open"></i>剧情生词</button>
+                                <button type="button" class="cps-tool" data-action="random-tag"><i class="fa-solid fa-shuffle"></i>随机 Tag</button>
+                                <button type="button" class="cps-tool" data-action="translate-tags"><i class="fa-solid fa-language"></i>翻译 Tag</button>
+                                <button type="button" class="cps-mode-pill" data-action="random-mode-toggle" id="cps-random-mode-badge" title="随机写入模式：点击切换 替换编辑区 / 追加到编辑区">替换编辑区</button>
+                                <button type="button" class="cps-tool" data-action="random-rules"><i class="fa-solid fa-sliders"></i>随机规则</button>
+                            </div>
+                            <span class="cps-tool-divider" aria-hidden="true"></span>
+                            <div class="cps-tool-group cps-tool-group-clean">
                                 <button type="button" class="cps-tool" data-action="clear-disabled"><i class="fa-solid fa-eraser"></i>清空禁用</button>
                                 <button type="button" class="cps-tool" data-action="clear-all"><i class="fa-solid fa-trash-can"></i>清空所有</button>
                                 <button type="button" class="cps-tool" data-action="toggle-cap-delete" id="cps-cap-delete-btn"><i class="fa-solid fa-eye-slash"></i><span id="cps-cap-delete-label">隐藏删除</span></button>
-                                <button type="button" class="cps-tool" data-action="random-tag"><i class="fa-solid fa-shuffle"></i>随机 Tag</button>
-                                <button type="button" class="cps-mode-pill" data-action="random-mode-toggle" id="cps-random-mode-badge" title="随机写入模式：点击切换 替换编辑区 / 追加到编辑区">替换编辑区</button>
-                                <button type="button" class="cps-tool" data-action="random-rules"><i class="fa-solid fa-sliders"></i>随机规则</button>
-                                <button type="button" class="cps-tool" data-action="translate-tags"><i class="fa-solid fa-language"></i>翻译 Tag</button>
-                                <button type="button" class="cps-tool cps-tool-story" data-action="story-prompt-open" title="读取最近酒馆剧情，联动角色库生成提示词"><i class="fa-solid fa-book-open"></i>剧情生词</button>
                                 <label class="cps-check cps-check-compact cps-ac-toggle" title="输入提示词时实时联想标签库（可随时关闭）">
                                     <input type="checkbox" data-bind="ui.autoMatch" data-bind-type="boolean" checked>
                                     <span>输入自动匹配</span>
                                 </label>
                             </div>
-                            <div class="cps-quick-translate">
-                                <input id="cps-quick-zh" class="cps-input" type="text" placeholder="输入中文，回车译成英文标签" autocomplete="off">
-                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="translate-quick">译入</button>
-                            </div>
+                        </div>
+                        <div class="cps-quick-translate">
+                            <i class="fa-solid fa-language cps-quick-translate-icon" aria-hidden="true"></i>
+                            <input id="cps-quick-zh" class="cps-input" type="text" placeholder="输入中文，回车译成英文标签" autocomplete="off">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="translate-quick">译入</button>
                         </div>
                         <div class="cps-editor-surface">
                             <div class="cps-capsules" id="cps-editor-capsules" aria-label="标签胶囊"></div>
@@ -915,8 +947,8 @@ export class PromptStudioApp {
                                     <input type="checkbox" data-bind="ui.showTagImages" data-bind-type="boolean">
                                     <span>显示示意图</span>
                                 </label>
-                                <div class="cps-inline-field">
-                                    <span>标签尺寸</span>
+                                <div class="cps-inline-field cps-tag-size-field">
+                                    <span>尺寸</span>
                                     <select class="cps-input cps-select cps-select-sm" data-select-action="tag-size-set" aria-label="标签尺寸">
                                         <option value="sm">小</option>
                                         <option value="md">中</option>
@@ -1076,6 +1108,38 @@ export class PromptStudioApp {
         if (icon) icon.className = theme === 'light' ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
     }
 
+    isMobileViewport() {
+        try {
+            return Boolean(window.matchMedia && window.matchMedia('(max-width: 768px)').matches);
+        } catch {
+            return false;
+        }
+    }
+
+    syncMobileViewport() {
+        if (!this.root) return;
+        const mobile = this.isMobileViewport();
+        if (this.wasMobileViewport !== mobile) {
+            this.wasMobileViewport = mobile;
+            this.mobileSidebarOpen = false;
+            this.applyShellState();
+        }
+    }
+
+    comboListFor(key, input) {
+        if (key === 'rule-loras') return this.ruleLoraOptions || [];
+        if (input?.dataset?.comboSource === 'viz') {
+            const vizCaps = getVisualizerCapabilities();
+            if (vizCaps) {
+                const vizList = vizCaps[key];
+                return Array.isArray(vizList) ? vizList : [];
+            }
+        }
+        const caps = this.capabilities() || {};
+        const list = caps[key];
+        return Array.isArray(list) ? list : [];
+    }
+
     applyShellState() {
         if (!this.root) return;
         const ui = this.uiState();
@@ -1083,12 +1147,22 @@ export class PromptStudioApp {
         if (!shell) return;
         const tab = ui.activeTab === 'settings' ? 'settings' : ui.activeTab === 'wardrobe' ? 'wardrobe' : 'workbench';
         shell.dataset.tab = tab;
-        shell.classList.toggle('is-sidebar-collapsed', Boolean(ui.sidebarCollapsed));
+        const mobile = this.isMobileViewport();
+        const sidebarCollapsed = mobile ? !this.mobileSidebarOpen : Boolean(ui.sidebarCollapsed);
+        shell.classList.toggle('is-mobile-viewport', mobile);
+        shell.classList.toggle('is-sidebar-collapsed', sidebarCollapsed);
+        shell.classList.toggle('is-sidebar-drawer-open', mobile && this.mobileSidebarOpen);
         shell.classList.toggle('is-library-collapsed', Boolean(ui.libraryCollapsed));
         shell.classList.toggle('is-preview-collapsed', Boolean(ui.previewCollapsed));
         const sidebarToggle = shell.querySelector('#cps-sidebar-toggle i');
         if (sidebarToggle) {
-            sidebarToggle.className = ui.sidebarCollapsed ? 'fa-solid fa-angles-right' : 'fa-solid fa-angles-left';
+            sidebarToggle.className = sidebarCollapsed ? 'fa-solid fa-angles-right' : 'fa-solid fa-angles-left';
+        }
+        const sidebarToggleBtn = shell.querySelector('#cps-sidebar-toggle');
+        if (sidebarToggleBtn) {
+            sidebarToggleBtn.title = mobile
+                ? (this.mobileSidebarOpen ? '收起提示词预设抽屉' : '展开提示词预设抽屉')
+                : '收起/展开预设栏';
         }
         for (const tabButton of shell.querySelectorAll('.cps-tab')) {
             tabButton.classList.toggle('is-active', tabButton.dataset.tab === tab);
@@ -1127,10 +1201,16 @@ export class PromptStudioApp {
     switchTab(tab, { persist = true } = {}) {
         const target = tab === 'settings' ? 'settings' : tab === 'wardrobe' ? 'wardrobe' : 'workbench';
         if (persist) setUiState({ activeTab: target });
+        // Switching tabs on a phone always lands with the drawer closed.
+        if (this.isMobileViewport()) this.mobileSidebarOpen = false;
+        this.combobox?.close();
         this.applyShellState();
         if (target === 'settings') {
             this.renderSettings({ preserveScroll: false });
         } else if (target === 'wardrobe') {
+            // Entering the wardrobe on a phone always starts with the quick
+            // workbench collapsed into the slim bottom bar.
+            if (this.isMobileViewport()) this.mobileQuickExpanded = false;
             this.renderWardrobe();
         } else {
             this.renderSidebar();
@@ -1933,6 +2013,7 @@ export class PromptStudioApp {
     renderSettings({ preserveScroll = true } = {}) {
         const root = this.root?.querySelector('#cps-settings-root');
         if (!root) return;
+        this.combobox?.close();
         const previousScroll = preserveScroll ? root.scrollTop : 0;
         const previousWorkflow = this.workflowDirty ? root.querySelector('#cps-workflow-json')?.value : null;
         this.settings = getSettings();
@@ -1957,7 +2038,6 @@ export class PromptStudioApp {
         if (this.uiState().globalServiceCollapsed) this.collapsedSections.add('global-services');
         else this.collapsedSections.delete('global-services');
         root.innerHTML = `
-            ${this.datalistsHtml(caps)}
             <div class="cps-settings-head">
                 <div>
                     <b>出图设置</b>
@@ -1975,24 +2055,24 @@ export class PromptStudioApp {
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
                         <label for="cps-model">模型文件</label>
-                        <input id="cps-model" class="cps-input" list="cps-list-models" data-bind="profile.gen.model" data-bind-type="string" value="${htmlValue(profile.gen.model)}" placeholder="Checkpoint: 或 UNet: ...">
+                        ${comboControlHtml({ inputId: 'cps-model', value: profile.gen.model, placeholder: 'Checkpoint: 或 UNet: ...', list: 'models', inputAttrs: 'data-bind="profile.gen.model" data-bind-type="string"' })}
                         <span class="cps-help">同时兼容 Checkpoint 与 UNetLoader；显示前缀在注入时会自动去掉。</span>
                     </div>
                     <div class="cps-field">
                         <label for="cps-sampler">采样方法</label>
-                        <input id="cps-sampler" class="cps-input" list="cps-list-samplers" data-bind="profile.gen.sampler" data-bind-type="string" value="${htmlValue(profile.gen.sampler)}" placeholder="euler">
+                        ${comboControlHtml({ inputId: 'cps-sampler', value: profile.gen.sampler, placeholder: 'euler', list: 'samplers', inputAttrs: 'data-bind="profile.gen.sampler" data-bind-type="string"' })}
                     </div>
                     <div class="cps-field">
                         <label for="cps-scheduler">调度器</label>
-                        <input id="cps-scheduler" class="cps-input" list="cps-list-schedulers" data-bind="profile.gen.scheduler" data-bind-type="string" value="${htmlValue(profile.gen.scheduler)}" placeholder="normal">
+                        ${comboControlHtml({ inputId: 'cps-scheduler', value: profile.gen.scheduler, placeholder: 'normal', list: 'schedulers', inputAttrs: 'data-bind="profile.gen.scheduler" data-bind-type="string"' })}
                     </div>
                     <div class="cps-field">
                         <label for="cps-vae">VAE</label>
-                        <input id="cps-vae" class="cps-input" list="cps-list-vaes" data-bind="profile.gen.vae" data-bind-type="string" value="${htmlValue(profile.gen.vae)}" placeholder="Automatic 或具体 VAE 文件">
+                        ${comboControlHtml({ inputId: 'cps-vae', value: profile.gen.vae, placeholder: 'Automatic 或具体 VAE 文件', list: 'vaes', inputAttrs: 'data-bind="profile.gen.vae" data-bind-type="string"' })}
                     </div>
                     <div class="cps-field">
                         <label for="cps-clip">CLIP</label>
-                        <input id="cps-clip" class="cps-input" list="cps-list-clips" data-bind="profile.gen.clip" data-bind-type="string" value="${htmlValue(profile.gen.clip)}" placeholder="CLIPLoader.clip_name">
+                        ${comboControlHtml({ inputId: 'cps-clip', value: profile.gen.clip, placeholder: 'CLIPLoader.clip_name', list: 'clips', inputAttrs: 'data-bind="profile.gen.clip" data-bind-type="string"' })}
                         <span class="cps-help">DualCLIPLoader 需要两份不同文件时，建议在工作流里手动填；%clip% 只能给一个值。</span>
                     </div>
                     <div class="cps-field cps-field-note">
@@ -2086,8 +2166,8 @@ export class PromptStudioApp {
                 <div class="cps-settings-row">
                     <div class="cps-field cps-field-grow">
                         <label for="cps-lora-search">添加 LoRA</label>
-                        <div class="cps-input-row">
-                            <input id="cps-lora-search" class="cps-input" list="cps-list-loras" placeholder="可搜索，也可手动输入文件名" autocomplete="off">
+                        <div class="cps-input-row cps-lora-add-row">
+                            ${comboControlHtml({ inputId: 'cps-lora-search', placeholder: '可搜索，也可手动输入文件名', list: 'loras' })}
                             <button type="button" class="cps-btn cps-btn-primary" data-action="lora-add"><i class="fa-solid fa-plus"></i>添加</button>
                         </div>
                         <span class="cps-help">列表来自 ComfyUI 的 LoraLoader / rgthree；刷新连接后更新。</span>
@@ -2476,16 +2556,6 @@ export class PromptStudioApp {
             </article>`).join('');
     }
 
-    datalistsHtml(caps) {
-        return `
-            <datalist id="cps-list-models">${datalistOptions(caps.models)}</datalist>
-            <datalist id="cps-list-samplers">${datalistOptions(caps.samplers)}</datalist>
-            <datalist id="cps-list-schedulers">${datalistOptions(caps.schedulers)}</datalist>
-            <datalist id="cps-list-vaes">${datalistOptions(caps.vaes)}</datalist>
-            <datalist id="cps-list-clips">${datalistOptions(caps.clips)}</datalist>
-            <datalist id="cps-list-loras">${datalistOptions(caps.loras)}</datalist>`;
-    }
-
     cacheIsFresh() {
         const caps = this.capabilities();
         const current = normalizeUrlOrEmpty(getSettings().connection?.apiUrl);
@@ -2582,6 +2652,8 @@ export class PromptStudioApp {
         document.querySelectorAll('[data-ai-route-badge] span').forEach((el) => {
             if (el.textContent !== text) el.textContent = text;
         });
+        const headRoute = document.getElementById('cps-x-head-route');
+        if (headRoute) headRoute.textContent = text.replace(/^当前 AI：/, '');
         this.updateGlobalServiceSummary();
     }
 
@@ -3265,7 +3337,18 @@ export class PromptStudioApp {
                 return;
             }
             case 'toggle-sidebar': {
+                if (this.isMobileViewport()) {
+                    this.mobileSidebarOpen = !this.mobileSidebarOpen;
+                    this.applyShellState();
+                    return;
+                }
                 this.saveUi({ sidebarCollapsed: !this.uiState().sidebarCollapsed });
+                return;
+            }
+            case 'close-sidebar-drawer': {
+                if (!this.mobileSidebarOpen) return;
+                this.mobileSidebarOpen = false;
+                this.applyShellState();
                 return;
             }
             case 'toggle-library': {
@@ -3423,6 +3506,8 @@ export class PromptStudioApp {
                 return this.openCharacterDialog(el.dataset.id || '');
             case 'character-delete':
                 return this.deleteCharacterFlow(el.dataset.id || '');
+            case 'character-clear':
+                return this.clearCharactersFlow();
             case 'character-write-appearance':
                 return this.writeCharacterAppearance(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
             case 'character-style-convert':
@@ -3435,6 +3520,10 @@ export class PromptStudioApp {
                 return this.openOutfitDialog(el.dataset.id || '');
             case 'outfit-delete':
                 return this.deleteOutfitFlow(el.dataset.id || '');
+            case 'outfit-delete-selected':
+                return this.deleteSelectedOutfitsFlow();
+            case 'outfit-clear-all':
+                return this.clearOutfitsFlow();
             case 'outfit-mix-toggle': {
                 const id = el.dataset.id || '';
                 if (!id) return;
@@ -3569,7 +3658,11 @@ export class PromptStudioApp {
             case 'outfit-detail-open':
                 return this.openOutfitDialog(el.dataset.id || '');
             case 'quick-toggle': {
-                this.saveUi({ wardrobeQuickCollapsed: !this.uiState().wardrobeQuickCollapsed });
+                if (this.isMobileViewport()) {
+                    this.mobileQuickExpanded = !this.mobileQuickExpanded;
+                } else {
+                    this.saveUi({ wardrobeQuickCollapsed: !this.uiState().wardrobeQuickCollapsed });
+                }
                 this.renderQuickWorkbench();
                 return;
             }
@@ -3874,6 +3967,10 @@ export class PromptStudioApp {
         this.activePresetId = preset.id;
         this.renderSidebar();
         this.renderEditor();
+        if (this.isMobileViewport() && this.mobileSidebarOpen) {
+            this.mobileSidebarOpen = false;
+            this.applyShellState();
+        }
         toast(`已载入「${preset.name}」。`, 'info');
     }
 
@@ -5404,6 +5501,7 @@ export class PromptStudioApp {
             ...rules.map((rule) => rule.loraName).filter(Boolean),
         ];
         const uniqueLoras = Array.from(new Set(loraOptions));
+        this.ruleLoraOptions = uniqueLoras;
         const modal = this.openAppDialog({
             title: '编写提示词触发器',
             subtitle: '规则只在生成时求值；不会修改聊天内容，也不会自动改写你正在编辑的提示词。',
@@ -5457,8 +5555,7 @@ export class PromptStudioApp {
                         </div>
                         <div class="cps-field" id="cps-rule-lora-field">
                             <label>目标 LoRA（仅自动启用时使用）</label>
-                            <input id="cps-rule-lora" class="cps-input" list="cps-rule-lora-list" placeholder="LoRA 文件名">
-                            <datalist id="cps-rule-lora-list">${datalistOptions(uniqueLoras)}</datalist>
+                            ${comboControlHtml({ inputId: 'cps-rule-lora', placeholder: 'LoRA 文件名', list: 'rule-loras' })}
                         </div>
                         <div class="cps-form-actions cps-form-actions-left">
                             <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" id="cps-rule-save-row">添加规则</button>
@@ -8989,6 +9086,87 @@ export class PromptStudioApp {
         toast('服装已删除。', 'success');
     }
 
+    async removeOutfitsByIds(ids = []) {
+        const set = new Set(ids.filter(Boolean));
+        if (!set.size) return 0;
+        for (const id of set) await deleteOutfit(id);
+        for (const id of set) this.mixOutfitIds.delete(id);
+        const now = new Date().toISOString();
+        const affected = this.characters.filter((character) => (character.recommendedOutfitIds || []).some((id) => set.has(id)));
+        for (const character of affected) {
+            const updated = normalizeCharacter({
+                ...character,
+                recommendedOutfitIds: (character.recommendedOutfitIds || []).filter((item) => !set.has(item)),
+                updatedAt: now,
+            });
+            await saveCharacter(updated);
+        }
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        return set.size;
+    }
+
+    async deleteSelectedOutfitsFlow() {
+        const ids = Array.from(this.mixOutfitIds || []).filter((id) => this.outfits.some((outfit) => outfit.id === id));
+        if (!ids.length) {
+            toast('请先在服装卡片左上角勾选要删除的服装。', 'info');
+            return;
+        }
+        const confirmed = await confirmDialog({
+            title: `删除选中的 ${ids.length} 件服装`,
+            message: `将从衣柜删除选中的 ${ids.length} 件服装，并把它们从角色的推荐服装里移除。不会影响只读的「标签库服饰」。`,
+            confirmText: `确认删除 ${ids.length} 件`,
+            danger: true,
+        });
+        if (!confirmed) return;
+        const removed = await this.removeOutfitsByIds(ids);
+        toast(`已删除 ${removed} 件服装（标签库服饰不受影响）。`, 'success');
+    }
+
+    async clearOutfitsFlow() {
+        if (!this.outfits.length) {
+            toast('衣柜已经是空的。', 'info');
+            return;
+        }
+        const count = this.outfits.length;
+        const confirmed = await confirmDialog({
+            title: `一键清空衣柜（${count} 件）`,
+            message: `将删除衣柜里全部 ${count} 件自建 / 提取服装，并把它们从所有角色的推荐服装里移除。不会影响只读的「标签库服饰」。`,
+            confirmText: `确认清空 ${count} 件`,
+            danger: true,
+        });
+        if (!confirmed) return;
+        const removed = await this.removeOutfitsByIds(this.outfits.map((outfit) => outfit.id));
+        toast(`已清空衣柜 ${removed} 件服装（标签库服饰不受影响）。`, 'success');
+    }
+
+    async clearCharactersFlow() {
+        const scope = this.characterScopeState();
+        const current = scope.scope === 'current';
+        const targets = current
+            ? this.characters.filter((character) => characterBoundCardKey(character) === scope.currentKey)
+            : this.characters.slice();
+        if (!targets.length) {
+            toast(current ? '当前角色卡下没有可清空的角色预设。' : '角色库已经是空的。', 'info');
+            return;
+        }
+        const label = current ? '清空当前卡' : '清空全部角色';
+        const confirmed = await confirmDialog({
+            title: `${label}（${targets.length} 个角色）`,
+            message: `将删除${current ? `当前角色卡「${scope.info.cardName || '未命名'}」绑定的` : '角色库里全部'} ${targets.length} 个角色预设。仅删除角色预设，不会删除全局衣柜服装与总图库原图。`,
+            confirmText: `确认清空 ${targets.length} 个角色`,
+            danger: true,
+        });
+        if (!confirmed) return;
+        const ids = new Set(targets.map((character) => character.id));
+        for (const character of targets) await deleteCharacter(character.id);
+        if (ids.has(this.uiState().activeCharacterId)) setUiState({ activeCharacterId: '' });
+        this.pendingClassifyCharacterIds = (this.pendingClassifyCharacterIds || []).filter((id) => !ids.has(id));
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast(`已清空 ${targets.length} 个角色预设（全局衣柜服装与总图库原图保留）。`, 'success');
+    }
+
     /* -------------------------- wardrobe rendering -------------------------- */
 
     trackUrl(blob, bucket) {
@@ -9081,18 +9259,13 @@ export class PromptStudioApp {
         const scroll = rootEl.scrollTop;
         rootEl.innerHTML = `
             <section class="cps-card cps-wardrobe-head">
-                <div class="cps-card-head">
-                    <div class="cps-card-heading">
-                        <b>角色预设 & 服装预设（衣柜）</b>
-                        <span class="cps-meta" id="cps-wardrobe-meta">${this.characters.length} 个角色 · ${this.outfits.length} 件服装</span>
+                <div class="cps-wardrobe-head-row">
+                    <div class="cps-wardrobe-tabs cps-wardrobe-seg" role="tablist" aria-label="角色与衣柜子页签">
+                        <button type="button" class="cps-wardrobe-tab ${subTab === 'characters' ? 'is-active' : ''}" role="tab" aria-selected="${subTab === 'characters'}" data-action="wardrobe-tab" data-tab="characters"><i class="fa-solid fa-user" aria-hidden="true"></i><span>角色预设</span><span class="cps-seg-count">(${this.characters.length})</span></button>
+                        <button type="button" class="cps-wardrobe-tab ${subTab === 'outfits' ? 'is-active' : ''}" role="tab" aria-selected="${subTab === 'outfits'}" data-action="wardrobe-tab" data-tab="outfits"><i class="fa-solid fa-shirt" aria-hidden="true"></i><span>服装预设</span><span class="cps-seg-count">(${this.outfits.length})</span></button>
                     </div>
-                    <div class="cps-card-head-actions">
-                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="extract-open"><i class="fa-solid fa-wand-magic-sparkles"></i>从世界书 / 数据库提取</button>
-                    </div>
-                </div>
-                <div class="cps-wardrobe-tabs" role="tablist" aria-label="角色与衣柜子页签">
-                    <button type="button" class="cps-wardrobe-tab ${subTab === 'characters' ? 'is-active' : ''}" role="tab" aria-selected="${subTab === 'characters'}" data-action="wardrobe-tab" data-tab="characters"><i class="fa-solid fa-user"></i>角色预设</button>
-                    <button type="button" class="cps-wardrobe-tab ${subTab === 'outfits' ? 'is-active' : ''}" role="tab" aria-selected="${subTab === 'outfits'}" data-action="wardrobe-tab" data-tab="outfits"><i class="fa-solid fa-shirt"></i>服装预设</button>
+                    <span class="cps-meta cps-wardrobe-meta" id="cps-wardrobe-meta" aria-live="polite">${this.characters.length} 个角色 · ${this.outfits.length} 件服装</span>
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm cps-wardrobe-extract-btn" data-action="extract-open" title="从世界书 / 数据库提取人物与服装"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span class="cps-extract-btn-text">从世界书 / 数据库提取</span><span class="cps-extract-btn-short">提取</span></button>
                 </div>
             </section>
             <div id="cps-wardrobe-body">${subTab === 'characters' ? this.characterPageHtml(activeCharacter) : this.outfitPageHtml()}</div>
@@ -9149,24 +9322,30 @@ export class PromptStudioApp {
         const styleChips = [['all', '全部风格'], ...CHARACTER_STYLES.map((style) => [style.id, style.short])]
             .map(([id, label]) => this.filterChip(label, id, styleFilter === id, 'character-style-filter'))
             .join('');
+        const clearableCount = scope.scope === 'current' ? scope.currentCount : this.characters.length;
+        const clearLabel = scope.scope === 'current' ? '清空当前卡' : '清空全部角色';
         return `
             <div class="cps-wardrobe-gallery ${activeCharacter ? 'is-hidden' : ''}" id="cps-character-gallery" ${activeCharacter ? 'hidden' : ''}>
                 <section class="cps-card cps-wardrobe-card">
-                    <div class="cps-wardrobe-toolbar">
+                    <div class="cps-wardrobe-toolbar cps-character-toolbar">
                         <div class="cps-wardrobe-filters">
                             ${this.characterScopeSegmentHtml()}
-                            <span class="cps-filter-label">性别</span><div class="cps-filter-chips">${genderChips}</div>
-                            <span class="cps-filter-label">风格</span><div class="cps-filter-chips">${styleChips}</div>
+                            <div class="cps-filter-scroll">
+                                <span class="cps-filter-label">性别</span><div class="cps-filter-chips">${genderChips}</div>
+                                <span class="cps-filter-label">风格</span><div class="cps-filter-chips">${styleChips}</div>
+                            </div>
                         </div>
                         <div class="cps-wardrobe-toolbar-right">
                             <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-character-search" class="cps-input" type="search" placeholder="搜索角色名 / 简介 / 外貌" value="${htmlValue(this.characterQuery)}" autocomplete="off"></div>
-                            <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-new"><i class="fa-solid fa-plus"></i>新建角色</button>
+                            <div class="cps-wardrobe-tool-actions">
+                                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建角色</button>
+                                <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="character-clear" ${clearableCount ? '' : 'disabled'} title="${clearLabel}：仅删除角色预设，不会删除全局衣柜服装与总图库原图"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>${clearLabel}</button>
+                            </div>
                         </div>
                     </div>
                     ${this.unboundBannerHtml()}
                     <div class="cps-character-list cps-gallery-grid" id="cps-character-list">${this.characterListHtml()}</div>
                 </section>
-                ${activeCharacter ? '' : `<section class="cps-card cps-wardrobe-empty-card"><div class="cps-inline-empty"><i class="fa-solid fa-user-check"></i>${this.characters.length ? (scope.scope === 'current' ? `当前角色卡「${htmlValue(scope.info.cardName)}」还没有绑定角色。点「新建角色」会自动绑定到当前卡，或切到「全部角色」查看全部。` : '点击上方角色卡片进入角色详情：角色资料、推荐服装、衣柜混搭、角色图库与一键出图。') : '还没有角色预设。点「新建角色」手动创建，或用右上角「从世界书 / 数据库提取」批量提取。'}</div></section>`}
             </div>
             ${activeCharacter ? this.characterDetailHtml(activeCharacter) : ''}`;
     }
@@ -9181,7 +9360,15 @@ export class PromptStudioApp {
             cardKey: scope.scope === 'current' ? scope.currentKey : '',
         });
         if (!this.characters.length) {
-            return '<div class="cps-inline-empty"><i class="fa-solid fa-user-plus"></i>还没有角色预设。点「新建角色」或「从世界书 / 数据库提取」。</div>';
+            return `<div class="cps-inline-empty cps-empty-card cps-wardrobe-empty-single">
+                <span class="cps-empty-icon"><i class="fa-solid fa-user-plus" aria-hidden="true"></i></span>
+                <b class="cps-empty-title">还没有角色预设</b>
+                <span class="cps-empty-desc">手动新建第一个角色，或用提取向导从世界书 / 数据库批量提取人物与服装。</span>
+                <span class="cps-empty-actions">
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建角色</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="extract-open"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>从世界书 / 数据库提取</button>
+                </span>
+            </div>`;
         }
         if (!list.length) {
             const message = scope.scope === 'current'
@@ -9428,14 +9615,19 @@ export class PromptStudioApp {
 
     outfitPageHtml() {
         const sourceTab = this.uiState().outfitSourceTab === 'library' ? 'library' : 'closet';
+        const selectedCount = this.mixOutfitIds.size;
         return `
             <section class="cps-card cps-wardrobe-card">
-                <div class="cps-wardrobe-toolbar">
+                <div class="cps-wardrobe-toolbar cps-outfit-toolbar">
                     <div class="cps-outfit-source-tabs" role="tablist" aria-label="服装来源页签">
-                        <button type="button" class="cps-source-tab ${sourceTab === 'closet' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'closet'}" data-action="outfit-source-tab" data-tab="closet"><i class="fa-solid fa-shirt"></i>提取与自建衣柜</button>
-                        <button type="button" class="cps-source-tab ${sourceTab === 'library' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'library'}" data-action="outfit-source-tab" data-tab="library"><i class="fa-solid fa-book"></i>标签库服饰（只读映射）</button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'closet' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'closet'}" data-action="outfit-source-tab" data-tab="closet"><i class="fa-solid fa-shirt" aria-hidden="true"></i>提取与自建衣柜</button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'library' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'library'}" data-action="outfit-source-tab" data-tab="library"><i class="fa-solid fa-book" aria-hidden="true"></i>标签库服饰（只读映射）</button>
                     </div>
-                    ${sourceTab === 'closet' ? '<button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-new"><i class="fa-solid fa-plus"></i>新建服装</button>' : ''}
+                    ${sourceTab === 'closet' ? `<div class="cps-wardrobe-tool-actions">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建服装</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-outfit-delete-selected" data-action="outfit-delete-selected" ${selectedCount ? '' : 'disabled'} title="删除服装卡片左上角已勾选的服装"><i class="fa-solid fa-square-check" aria-hidden="true"></i>删除选中 (${selectedCount})</button>
+                        <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-clear-all" ${this.outfits.length ? '' : 'disabled'} title="清空衣柜：不会影响只读的标签库服饰"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>一键清空衣柜</button>
+                    </div>` : ''}
                 </div>
                 ${sourceTab === 'closet' ? this.outfitClosetPageHtml() : this.libraryOutfitPageHtml()}
             </section>`;
@@ -9456,7 +9648,7 @@ export class PromptStudioApp {
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-mix-clear">清空</button>
                     </span>
                 </div>`
-            : '<div class="cps-mix-hint cps-meta"><i class="fa-solid fa-circle-info"></i>点服装卡片右上角勾选框可跨部位多选（上装 + 下装 + 鞋袜 + 配饰），再「合成写入编辑区」或「另存为新套装」。</div>';
+            : '<div class="cps-mix-hint cps-meta" title="勾选服装卡片左上角的小方框即可跨部位多选"><i class="fa-solid fa-circle-info" aria-hidden="true"></i>点服装卡片左上角勾选框可跨部位多选（上装 + 下装 + 鞋袜 + 配饰），再「合成写入编辑区」或「另存为新套装」。</div>';
         return `
             <div class="cps-wardrobe-filters cps-outfit-part-filters">
                 <span class="cps-filter-label">部位</span>
@@ -9520,16 +9712,16 @@ export class PromptStudioApp {
                     </div>
                 </div>` : ''}
                 <div class="cps-outfit-card-actions">
-                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">写入</button>
-                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">替换</button>
-                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-prompt-preview" data-id="${htmlValue(outfit.id)}" title="预览完整提示词" aria-expanded="${promptOpen ? 'true' : 'false'}"><i class="fa-solid fa-eye"></i>预览</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append" title="把服装描述追加写入编辑区"><i class="fa-solid fa-file-import" aria-hidden="true"></i>写入</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace" title="把服装描述替换写入编辑区"><i class="fa-solid fa-rotate" aria-hidden="true"></i>替换</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-prompt-preview" data-id="${htmlValue(outfit.id)}" title="预览完整提示词" aria-expanded="${promptOpen ? 'true' : 'false'}"><i class="fa-solid fa-eye" aria-hidden="true"></i>预览</button>
                 </div>
             </article>`;
     }
 
     outfitClosetListHtml({ outfits = [] } = {}) {
         if (!this.outfits.length) {
-            return '<div class="cps-inline-empty"><i class="fa-solid fa-shirt"></i>衣柜还是空的。点「新建服装」手动添加，或用右上角「从世界书 / 数据库提取」批量入库。</div>';
+            return '<div class="cps-inline-empty"><i class="fa-solid fa-shirt"></i>衣柜还是空的。点上方「新建服装」手动添加，或用「从世界书 / 数据库提取」批量入库。</div>';
         }
         if (!outfits.length) {
             return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有符合筛选条件的服装。</div>';
@@ -9988,23 +10180,38 @@ export class PromptStudioApp {
             ${loraLinked ? '<span class="cps-quick-lora-note"><i class="fa-solid fa-link"></i>已联动角色绑定 LoRA</span>' : ''}`;
     }
 
+    quickSummaryText() {
+        const text = String(this.editorText || '').replace(/\s+/g, ' ').trim();
+        const chars = (this.pendingClassifyCharacterIds || []).map((id) => this.activeCharacter(id)).filter(Boolean);
+        const classify = chars.length ? `归类 ${chars.map((character) => character.name).join('、')}` : '未指定归类';
+        if (!text) return `提示词为空 · ${classify}`;
+        const clipped = text.length > 40 ? `${text.slice(0, 40)}…` : text;
+        return `${clipped} · ${classify}`;
+    }
+
     quickWorkbenchHtml() {
         const ui = this.uiState();
-        const collapsed = Boolean(ui.wardrobeQuickCollapsed);
+        const mobile = this.isMobileViewport();
+        const collapsed = mobile ? !this.mobileQuickExpanded : Boolean(ui.wardrobeQuickCollapsed);
         const result = this.previewResult;
         const url = this.previewUrls?.[0] || '';
         const activeChar = this.activeCharacter(ui.activeCharacterId);
+        const summary = this.quickSummaryText();
         return `
-            <section class="cps-card cps-quick-workbench ${collapsed ? 'is-collapsed' : ''}" id="cps-quick-workbench">
+            <section class="cps-card cps-quick-workbench ${collapsed ? 'is-collapsed' : ''} ${mobile ? 'is-mobile' : ''}" id="cps-quick-workbench">
                 <div class="cps-card-head">
                     <div class="cps-card-heading">
                         <b>快捷出图工作台</b>
                         <span class="cps-meta">与主「标签工作台」实时同步同一份草稿，可直接在角色与衣柜页微调并出图</span>
+                        <span class="cps-quick-summary" id="cps-quick-summary">${htmlValue(summary)}</span>
                     </div>
-                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-toggle" aria-expanded="${collapsed ? 'false' : 'true'}"><i class="fa-solid fa-chevron-${collapsed ? 'up' : 'down'}"></i>${collapsed ? '展开' : '折叠'}</button>
+                    <div class="cps-quick-head-actions">
+                        ${mobile && collapsed ? '<button type="button" class="cps-btn cps-btn-primary cps-btn-sm cps-quick-bar-generate" data-action="quick-generate" aria-label="一键生成"><i class="fa-solid fa-bolt" aria-hidden="true"></i>一键生成</button>' : ''}
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-quick-toggle-btn" data-action="quick-toggle" aria-expanded="${collapsed ? 'false' : 'true'}"><i class="fa-solid fa-chevron-${collapsed ? 'up' : 'down'}" aria-hidden="true"></i>${mobile ? (collapsed ? '展开微调' : '收起') : (collapsed ? '展开' : '折叠')}</button>
+                    </div>
                 </div>
                 <div class="cps-quick-body">
-                    <textarea id="cps-quick-editor-text" class="cps-input cps-quick-textarea" rows="4" spellcheck="false" placeholder="当前组合提示词会实时同步到这里，也可以在这里直接微调。">${htmlValue(this.editorText)}</textarea>
+                    <textarea id="cps-quick-editor-text" class="cps-input cps-quick-textarea" rows="3" spellcheck="false" placeholder="当前组合提示词会实时同步到这里，也可以在这里直接微调。">${htmlValue(this.editorText)}</textarea>
                     <div class="cps-quick-toolbar">
                         <div class="cps-quick-tool-left">
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-clear"><i class="fa-solid fa-eraser"></i>清空</button>
@@ -10061,11 +10268,18 @@ export class PromptStudioApp {
     renderQuickClassify() {
         const el = this.root?.querySelector('#cps-quick-classify');
         if (el) el.innerHTML = this.quickClassifyHtml();
+        this.updateQuickSummary();
+    }
+
+    updateQuickSummary() {
+        const el = this.root?.querySelector('#cps-quick-summary');
+        if (el) el.textContent = this.quickSummaryText();
     }
 
     syncQuickEditorText() {
         const quick = this.root?.querySelector('#cps-quick-editor-text');
         if (quick && quick !== document.activeElement) quick.value = this.editorText;
+        this.updateQuickSummary();
     }
 
     updateQuickWorkbenchStatus() {
@@ -10341,6 +10555,10 @@ export class PromptStudioApp {
             style: prefs.style,
             splitSetParts: prefs.splitSetParts,
             excludeLongText: prefs.excludeLongText,
+            mode: normalizeExtractMode(prefs.mode),
+            attachRecent: prefs.attachRecent === true,
+            attachCount: Number.isFinite(Number(prefs.attachCount)) ? Number(prefs.attachCount) : 3,
+            columnOverrides: { ...(prefs.shujuku?.columnOverrides || {}) },
             advancedOpen: false,
             systemPromptOverride: '',
             preview: null,
@@ -10363,9 +10581,9 @@ export class PromptStudioApp {
                         <span class="cps-meta">提取请求按当前 AI 服务路由发送（副 API 或酒馆当前 LLM）</span>
                     </div>
                     <div class="cps-extract-source-tabs" role="tablist" aria-label="数据源">
-                        <button type="button" class="cps-source-tab is-active" data-xaction="source" data-source="worldbook"><i class="fa-solid fa-book-atlas"></i>酒馆世界书</button>
-                        <button type="button" class="cps-source-tab" data-xaction="source" data-source="shujuku"><i class="fa-solid fa-database"></i>龙血玄黄·数据库 (shujuku)</button>
-                        <button type="button" class="cps-source-tab" data-xaction="source" data-source="file"><i class="fa-solid fa-file-import"></i>导入数据库 JSON 文件</button>
+                        <button type="button" class="cps-source-tab is-active" data-xaction="source" data-source="worldbook" title="酒馆世界书"><i class="fa-solid fa-book-atlas"></i><span class="cps-source-tab-text">酒馆世界书</span><span class="cps-source-tab-short">世界书</span></button>
+                        <button type="button" class="cps-source-tab" data-xaction="source" data-source="shujuku" title="龙血玄黄·数据库 (shujuku)"><i class="fa-solid fa-database"></i><span class="cps-source-tab-text">龙血玄黄·数据库 (shujuku)</span><span class="cps-source-tab-short">数据库</span></button>
+                        <button type="button" class="cps-source-tab" data-xaction="source" data-source="file" title="导入数据库 JSON 文件"><i class="fa-solid fa-file-import"></i><span class="cps-source-tab-text">导入数据库 JSON 文件</span><span class="cps-source-tab-short">JSON</span></button>
                     </div>
                     <section class="cps-extract-section" id="cps-x-source"></section>
                     <section class="cps-extract-section" id="cps-x-config"></section>
@@ -10374,6 +10592,15 @@ export class PromptStudioApp {
         });
         state.modal = modal;
         this.extractState = state;
+        const headWrap = modal.dialog.querySelector('.cps-dialog-title-wrap');
+        if (headWrap) {
+            const routeText = describeAiRoute(getTranslationSettings()).text.replace(/^当前 AI：/, '');
+            const chip = document.createElement('span');
+            chip.className = 'cps-extract-head-route';
+            chip.id = 'cps-x-head-route';
+            chip.textContent = routeText;
+            headWrap.appendChild(chip);
+        }
         const body = modal.body;
         body.addEventListener('click', (event) => {
             const btn = event.target.closest?.('[data-xaction]');
@@ -10457,6 +10684,9 @@ export class PromptStudioApp {
             style: state.style,
             splitSetParts: Boolean(state.splitSetParts),
             excludeLongText: state.excludeLongText !== false,
+            mode: normalizeExtractMode(state.mode),
+            attachRecent: state.attachRecent === true,
+            attachCount: Number.isFinite(Number(state.attachCount)) ? Math.max(0, Math.min(20, Math.round(Number(state.attachCount)))) : 3,
         };
         if (state.wiEntries.length || state.wiSelectedWorld) {
             prefs.worldbook = {
@@ -10485,6 +10715,7 @@ export class PromptStudioApp {
                 selectedTables,
                 uncheckedRows,
                 hasSelection: true,
+                columnOverrides: { ...(state.columnOverrides || {}) },
             };
         }
         try {
@@ -10564,7 +10795,7 @@ export class PromptStudioApp {
             else if (state.preview) hint.textContent = `预览已生成：${state.preview.characters.length} 个角色 / ${state.preview.outfits.length} 件独立服装`;
             else {
                 const info = this.computeExtractRows(state);
-                hint.textContent = info.rows.length ? `将发送 ${info.rows.length} 条资料 · 约 ${info.totalChars} 字符` : '请选择要提取的资料';
+                hint.textContent = this.extractStatsText(state, info);
             }
         }
         const applyBtn = modal.footer.querySelector('[data-xfooter="apply"]');
@@ -10681,19 +10912,27 @@ export class PromptStudioApp {
                     const key = `${table.id}::${rowIndex}`;
                     const rowChecked = state.selectedRows === null ? checked : state.selectedRows.has(key);
                     const genderText = info.genderRaw ? `${genderLabel(info.gender || 'other')}${info.genderRaw !== info.gender && info.gender ? `（${info.genderRaw}）` : ''}` : '';
+                    const exists = Boolean(this.findExistingCharacter(info.name));
                     rows.push(`<label class="cps-extract-row-item ${rowChecked ? 'is-selected' : ''}">
                         <input type="checkbox" data-xcheck="row" data-table="${htmlValue(table.id)}" data-row="${rowIndex}" ${rowChecked ? 'checked' : ''}>
                         <span class="cps-extract-row-main">
                             <b>${htmlValue(info.name)}</b>
                             ${genderText ? `<span class="cps-badge cps-badge-gender">${htmlValue(genderText)}</span>` : ''}
+                            ${exists ? '<span class="cps-badge cps-extract-row-exists" title="角色库里已有同名角色，提取预览时默认跳过">库中已有</span>' : ''}
                             <span class="cps-meta">${htmlValue(info.preview || '（无外貌 / 服装预览）')}</span>
                         </span>
                     </label>`);
                 }
-                const keptColumns = filterColumnsForExtraction(table, { excludeLongText: state.excludeLongText });
-                const droppedColumns = (table.headers || []).filter((header) => !keptColumns.includes(header));
+                const pills = (table.headers || []).map((header) => {
+                    const colState = resolveColumnState(table, header, { excludeLongText: state.excludeLongText, columnOverrides: state.columnOverrides || {} });
+                    const label = colState.kept ? `✓ ${header}` : `× ${header}(已排除)`;
+                    return `<button type="button" class="cps-col-pill ${colState.kept ? 'is-included' : 'is-excluded'}" data-xaction="toggle-column" data-table="${htmlValue(table.id)}" data-header="${htmlValue(header)}" aria-pressed="${colState.kept ? 'true' : 'false'}" title="${colState.kept ? '点击排除该列，不发送给 AI' : '点击让该列参与提取'}">${htmlValue(label)}</button>`;
+                }).join('');
                 rowsHtml = `<div class="cps-extract-rows">${rows.join('') || '<span class="cps-meta">这张表没有数据行。</span>'}
-                    ${droppedColumns.length && state.excludeLongText ? `<div class="cps-meta cps-extract-dropped">已排除超长纯剧情列：${htmlValue(droppedColumns.join('、'))}</div>` : ''}
+                    <div class="cps-extract-cols cps-extract-dropped" data-table-cols="${htmlValue(table.id)}">
+                        <span class="cps-meta cps-extract-cols-label">参与提取的列（点击列名可单独切换）：</span>
+                        <span class="cps-col-pills">${pills}</span>
+                    </div>
                 </div>`;
             }
             return `<div class="cps-extract-table ${checked ? 'is-selected' : ''} ${expanded ? 'is-expanded' : ''}">
@@ -10707,6 +10946,12 @@ export class PromptStudioApp {
         }).join('');
     }
 
+    findExistingCharacter(name) {
+        const key = normalizeOutfitName(name);
+        if (!key) return null;
+        return (this.characters || []).find((character) => normalizeOutfitName(character.name) === key) || null;
+    }
+
     renderExtractTableList(state) {
         const modal = state.modal;
         if (!modal) return;
@@ -10718,23 +10963,77 @@ export class PromptStudioApp {
         if (countEl) countEl.textContent = `已选 ${state.selectedTableIds.size} 张表`;
     }
 
-    extractConfigHtml(state) {
-        const builtPrompt = buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts });
-        const promptValue = state.systemPromptOverride || builtPrompt;
+    extractOutfitCatalog(preferredNames = [], mode = null) {
+        const resolvedMode = normalizeExtractMode(mode || this.extractState?.mode);
+        if (resolvedMode === 'characters') return [];
+        try {
+            return buildOutfitCatalog(this.outfits || [], { preferredNames: preferredNames || [], limit: 120 });
+        } catch {
+            return [];
+        }
+    }
+
+    extractStatsText(state, info) {
+        const recent = info?.recent || { count: 0, chars: 0 };
+        const recentText = state.attachRecent ? ` · 附加正文 ${recent.count} 条（约 ${recent.chars} 字符）` : '';
+        const genderText = info?.skipped?.gender ? ` · 已按性别跳过 ${info.skipped.gender} 行` : '';
+        if (info?.rows?.length) return `将发送 ${info.rows.length} 条资料 · 约 ${info.totalChars} 字符${recentText}${genderText}`;
+        if (state.attachRecent && recent.count) return `当前没有选中的资料，仅附加正文 ${recent.count} 条（约 ${recent.chars} 字符）${genderText}`;
+        return `当前没有可发送的资料${genderText}`;
+    }
+
+    updateExtractConfigStats(state) {
+        const modal = state?.modal;
+        if (!modal) return;
         const info = this.computeExtractRows(state);
+        const statsEl = modal.body.querySelector('#cps-x-stats');
+        if (statsEl) statsEl.textContent = this.extractStatsText(state, info);
+        this.updateExtractFooter(state);
+    }
+
+    extractConfigHtml(state) {
+        const mode = normalizeExtractMode(state.mode);
+        const info = this.computeExtractRows(state);
+        const catalog = this.extractOutfitCatalog(info.rows.map((row) => row.name), mode);
+        const builtPrompt = buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, existingOutfits: catalog });
+        const promptValue = state.systemPromptOverride || builtPrompt;
         const genderButtons = [['all', '全部'], ['female', '仅女性'], ['male', '仅男性']]
             .map(([id, label]) => `<button type="button" class="cps-filter-chip ${state.genderFilter === id ? 'is-active' : ''}" data-xaction="gender-filter" data-value="${id}" aria-pressed="${state.genderFilter === id ? 'true' : 'false'}">${label}</button>`)
             .join('');
+        const modeButtons = EXTRACT_MODES.map((item) => `<button type="button" class="cps-extract-mode-btn ${mode === item.id ? 'is-active' : ''}" data-xaction="extract-mode" data-value="${item.id}" aria-pressed="${mode === item.id ? 'true' : 'false'}">${htmlValue(item.label)}</button>`).join('');
         const styleCards = EXTRACT_STYLES.map((style) => `<label class="cps-style-option ${state.style === style.id ? 'is-active' : ''}">
             <input type="radio" name="cps-x-style" data-xcheck="style" value="${style.id}" ${state.style === style.id ? 'checked' : ''}>
             <b>${htmlValue(style.short)}</b><span>${htmlValue(style.description)}</span>
         </label>`).join('');
+        const attachCount = Number.isFinite(Number(state.attachCount)) ? Math.max(0, Math.min(20, Math.round(Number(state.attachCount)))) : 3;
+        const attachChips = [0, 3, 5, 10].map((count) => {
+            const active = state.attachRecent ? attachCount === count : count === 0;
+            return `<button type="button" class="cps-attach-chip ${active ? 'is-active' : ''}" data-xaction="attach-count" data-value="${count}" aria-pressed="${active ? 'true' : 'false'}">${count === 0 ? '不附带' : `${count}条`}</button>`;
+        }).join('');
+        const recent = info.recent || { count: 0, chars: 0 };
+        const promptMeta = `当前：${EXTRACT_STYLES.find((style) => style.id === state.style)?.short || 'MOSS'} · ${mode === 'characters' ? '仅人物' : mode === 'outfits' ? '仅服装' : '人物 + 服装'} · ${state.splitSetParts ? '拆分套装为散件' : '不拆分套装'}${catalog.length ? ` · 现有衣柜 ${catalog.length} 件防重` : ''}`;
         return `
             <div class="cps-extract-config">
-                <div class="cps-extract-config-row">
-                    <span class="cps-extract-config-label">性别过滤</span>
-                    <div class="cps-filter-chips">${genderButtons}</div>
-                    <span class="cps-meta">${info.rows.length ? `将发送 ${info.rows.length} 条资料 · 约 ${info.totalChars} 字符` : '当前没有可发送的资料'}${info.skipped?.gender ? ` · 已按性别跳过 ${info.skipped.gender} 行` : ''}</span>
+                <div class="cps-extract-config-row cps-extract-mode-row">
+                    <span class="cps-extract-config-label">提取模式</span>
+                    <div class="cps-extract-mode-seg" role="group" aria-label="提取模式">${modeButtons}</div>
+                    <span class="cps-meta cps-extract-mode-hint">${mode === 'characters' ? '只生成并入库人物，不触碰衣柜' : mode === 'outfits' ? '只生成并入库服装，不触碰角色库' : '同时提取人物与服装'}</span>
+                </div>
+                <div class="cps-extract-config-row cps-extract-controls-row">
+                    <div class="cps-extract-control-group">
+                        <span class="cps-extract-config-label">性别过滤</span>
+                        <div class="cps-filter-chips">${genderButtons}</div>
+                    </div>
+                    <div class="cps-extract-control-group cps-extract-attach-group">
+                        <span class="cps-extract-config-label">附加最近正文</span>
+                        <label class="cps-check cps-check-compact cps-attach-switch"><input type="checkbox" data-xcheck="attach-recent" ${state.attachRecent ? 'checked' : ''}><span>开启</span></label>
+                        <div class="cps-attach-chips" role="group" aria-label="附加正文条数快捷选择">${attachChips}</div>
+                        <div class="cps-inline-field cps-attach-num"><span>条数</span><input type="number" min="0" max="20" step="1" class="cps-input cps-input-sm" data-xfield="attach-count" value="${attachCount}" aria-label="附加最近正文条数"></div>
+                    </div>
+                </div>
+                <div class="cps-extract-config-row cps-extract-stats-row">
+                    <span class="cps-meta" id="cps-x-stats">${htmlValue(this.extractStatsText(state, info))}</span>
+                    ${state.attachRecent && recent.count ? '<span class="cps-meta cps-extract-recent-note"><i class="fa-solid fa-comments" aria-hidden="true"></i>正文仅作补充参考，与表格/世界书冲突时以最新正文为准</span>' : ''}
                 </div>
                 <div class="cps-extract-config-row cps-extract-style-row">
                     <span class="cps-extract-config-label">目标风格</span>
@@ -10746,56 +11045,115 @@ export class PromptStudioApp {
                 </div>
                 <div class="cps-extract-prompt-entry" id="cps-extract-prompt-entry">
                     <div class="cps-extract-prompt-entry-head">
-                        <span class="cps-extract-prompt-entry-title"><i class="fa-solid fa-file-code"></i><b>查看 / 编辑内置提取提示词（含人物与衣柜规则）</b><span class="cps-meta" id="cps-extract-prompt-meta">当前：${htmlValue(EXTRACT_STYLES.find((style) => style.id === state.style)?.short || 'MOSS')} · ${state.splitSetParts ? '拆分套装为散件' : '不拆分套装'}</span></span>
+                        <span class="cps-extract-prompt-entry-title"><i class="fa-solid fa-file-code"></i><b>查看 / 编辑内置提取提示词（含人物与衣柜规则）</b><span class="cps-meta" id="cps-extract-prompt-meta">${htmlValue(promptMeta)}</span></span>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="toggle-advanced" aria-expanded="${state.advancedOpen ? 'true' : 'false'}">${state.advancedOpen ? '收起内置提取提示词' : '展开预览 / 微调'}</button>
                     </div>
                     ${state.advancedOpen ? `<div class="cps-extract-prompt-wrap" id="cps-extract-prompt-wrap">
-                        <div class="cps-extract-prompt-head"><span class="cps-meta">临时微调提取系统提示词（仅本次生效，不写入设置）；切换目标风格或「拆分套装为散件」时会自动同步刷新为对应内置规则</span><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="reset-prompt"><i class="fa-solid fa-rotate-left"></i>恢复内置默认</button></div>
+                        <div class="cps-extract-prompt-head"><span class="cps-meta">临时微调提取系统提示词（仅本次生效，不写入设置）；切换提取模式 / 目标风格 / 拆分套装时会自动同步刷新为对应内置规则</span><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="reset-prompt"><i class="fa-solid fa-rotate-left"></i>恢复内置默认</button></div>
                         <textarea id="cps-x-prompt" class="cps-input cps-code-editor" rows="10" spellcheck="false">${htmlValue(promptValue)}</textarea>
                     </div>` : ''}
                 </div>
             </div>`;
     }
 
+    extractRecentMessages(state) {
+        if (!state?.attachRecent) return [];
+        try {
+            const excerpt = getRecentChatExcerpt(Number(state.attachCount) || 3, { maxChars: 8000 });
+            return Array.isArray(excerpt?.messages) ? excerpt.messages : [];
+        } catch {
+            return [];
+        }
+    }
+
+    extractRecentChars(messages = []) {
+        return (messages || []).reduce((sum, item) => sum + String(item?.speaker || '').length + String(item?.text || '').length + 4, 0);
+    }
+
     computeExtractRows(state) {
+        const recentMessages = this.extractRecentMessages(state);
+        const recentChars = this.extractRecentChars(recentMessages);
+        const recent = { count: recentMessages.length, chars: recentChars, messages: recentMessages };
         if (state.source === 'worldbook') {
             const entries = state.wiEntries.filter((entry) => state.wiSelectedUids.has(String(entry.uid)));
             const rows = buildWorldInfoExtractionRows(entries, { worldName: state.wiSelectedWorld });
-            const totalChars = rows.reduce((sum, row) => sum + Object.values(row.fields || {}).join('').length, 0);
-            return { rows, totalChars, skipped: { gender: 0, empty: 0 }, columns: [] };
+            const totalChars = rows.reduce((sum, row) => sum + Object.values(row.fields || {}).join('').length, 0) + recentChars;
+            return { rows, totalChars, skipped: { gender: 0, empty: 0 }, columns: [], recent };
         }
-        return buildExtractionRows({
+        const result = buildExtractionRows({
             tables: state.tables,
             selectedTableIds: state.selectedTableIds,
             selectedRows: state.selectedRows,
             genderFilter: state.genderFilter,
             excludeLongText: state.excludeLongText,
+            columnOverrides: state.columnOverrides || {},
         });
+        return { ...result, totalChars: result.totalChars + recentChars, recent };
+    }
+
+    outfitStrategySelectHtml(outfit, kind, attrs = '') {
+        const strategy = outfit.strategy || (outfit.dup ? 'skip' : 'import');
+        const option = (value, label) => `<option value="${value}" ${selectedValue(strategy, value)}>${label}</option>`;
+        return `<label class="cps-inline-field cps-extract-dup-strategy"><span>处理</span><select class="cps-input cps-select cps-select-sm" data-xcheck="outfit-strategy" data-kind="${kind}" ${attrs} aria-label="疑似重复服装处理方式">${option('skip', '不管（跳过）')}${option('overwrite', '覆盖更新原服装')}${option('import', '仍作为新服装导入')}</select></label>`;
+    }
+
+    outfitDupBadgeHtml(outfit, kind, attrs = '') {
+        const dup = outfit.dup;
+        if (!dup) return '';
+        return `<button type="button" class="cps-badge cps-badge-dup" data-xaction="toggle-outfit-diff" data-kind="${kind}" ${attrs} aria-expanded="${outfit.diffOpen ? 'true' : 'false'}" title="点击对比新旧服装描述">疑似与「${htmlValue(dup.name)}」重复 <i class="fa-solid fa-chevron-${outfit.diffOpen ? 'up' : 'down'}" aria-hidden="true"></i></button>`;
+    }
+
+    outfitDupDiffHtml(outfit) {
+        const dup = outfit.dup;
+        if (!dup || !outfit.diffOpen) return '';
+        const percent = Math.round((Number(dup.score) || 0) * 100);
+        const reasonLabel = dup.reason === 'matchedId' ? 'AI 命中旧服装 ID' : dup.reason === 'prompt' ? '英文描述高度相似' : dup.reason === 'name' ? '中文名称高度相似' : '名称与描述均相似';
+        return `<div class="cps-outfit-diff">
+            <div class="cps-outfit-diff-col cps-outfit-diff-old"><b>现有「${htmlValue(dup.name)}」</b><p>${htmlValue(dup.prompt || '（无描述）')}</p></div>
+            <div class="cps-outfit-diff-col cps-outfit-diff-new"><b>本次提取「${htmlValue(outfit.name)}」</b><p>${htmlValue(outfit.prompt || '')}</p></div>
+            <span class="cps-meta cps-outfit-diff-meta">匹配度 ${percent}% · ${reasonLabel}</span>
+        </div>`;
     }
 
     extractOutfitPreviewHtml(outfit, fieldPrefix, partPrefix, ctx = {}) {
+        const isPart = ctx.kind === 'part';
+        const kind = isPart ? 'part' : ctx.checkKind === 'char-outfit' ? 'co' : 'so';
         const checkAttr = ctx.checkKind === 'char-outfit'
             ? `data-xcheck="char-outfit" data-ci="${ctx.ci}" data-oi="${ctx.oi}"`
             : `data-xcheck="standalone-outfit" data-oi="${ctx.oi}"`;
+        const dup = outfit.dup || null;
+        const strategy = outfit.strategy || (dup ? 'skip' : 'import');
+        const skipped = Boolean(dup && strategy === 'skip');
         const parts = Array.isArray(outfit.parts) ? outfit.parts : [];
         const partsHtml = parts.length
             ? `<div class="cps-extract-parts">
                     <span class="cps-meta">拆分出的散件（勾选的会各存为一件独立服装）：</span>
-                    ${parts.map((part, pi) => `<div class="cps-extract-part-row">
-                        <input type="checkbox" data-xcheck="char-part" data-ci="${ctx.ci ?? ''}" data-oi="${ctx.oi ?? ''}" data-pi="${pi}" ${part.checked !== false ? 'checked' : ''} aria-label="入库散件 ${htmlValue(part.name)}">
-                        <input class="cps-input cps-input-sm" data-xfield="${partPrefix}:${pi}:name" value="${htmlValue(part.name)}" aria-label="散件名称">
-                        <select class="cps-input cps-select cps-select-sm" data-xfield="${partPrefix}:${pi}:category" aria-label="散件部位">${OUTFIT_PARTS.filter((item) => item.id !== 'set').map((item) => `<option value="${item.id}" ${selectedValue(part.category, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
-                        <input class="cps-input cps-input-sm cps-extract-prompt-input" data-xfield="${partPrefix}:${pi}:prompt" value="${htmlValue(part.prompt)}" aria-label="散件描述">
-                    </div>`).join('')}
+                    ${parts.map((part, pi) => {
+                        const partDup = part.dup || null;
+                        const partStrategy = part.strategy || (partDup ? 'skip' : 'import');
+                        const partSkipped = Boolean(partDup && partStrategy === 'skip');
+                        const partAttrs = `data-ci="${ctx.ci ?? ''}" data-oi="${ctx.oi ?? ''}" data-pi="${pi}"`;
+                        return `<div class="cps-extract-part-row ${partDup ? 'is-dup' : ''} ${partSkipped ? 'is-skip' : ''}">
+                            <input type="checkbox" data-xcheck="char-part" data-ci="${ctx.ci ?? ''}" data-oi="${ctx.oi ?? ''}" data-pi="${pi}" ${part.checked !== false ? 'checked' : ''} aria-label="入库散件 ${htmlValue(part.name)}">
+                            <input class="cps-input cps-input-sm" data-xfield="${partPrefix}:${pi}:name" value="${htmlValue(part.name)}" aria-label="散件名称">
+                            <select class="cps-input cps-select cps-select-sm" data-xfield="${partPrefix}:${pi}:category" aria-label="散件部位">${OUTFIT_PARTS.filter((item) => item.id !== 'set').map((item) => `<option value="${item.id}" ${selectedValue(part.category, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
+                            <input class="cps-input cps-input-sm cps-extract-prompt-input" data-xfield="${partPrefix}:${pi}:prompt" value="${htmlValue(part.prompt)}" aria-label="散件描述">
+                            ${partDup ? `<div class="cps-extract-part-dup">${this.outfitDupBadgeHtml(part, 'part', partAttrs)}${this.outfitStrategySelectHtml(part, 'part', partAttrs)}</div>` : ''}
+                            ${partDup ? this.outfitDupDiffHtml(part) : ''}
+                        </div>`;
+                    }).join('')}
                 </div>`
             : '';
-        return `<div class="cps-extract-outfit-card ${outfit.checked === false ? 'is-unchecked' : ''}">
+        return `<div class="cps-extract-outfit-card ${outfit.checked === false ? 'is-unchecked' : ''} ${dup ? 'is-dup' : ''} ${skipped ? 'is-skip' : ''}">
             <div class="cps-extract-outfit-head">
                 <label class="cps-check"><input type="checkbox" ${checkAttr} ${outfit.checked === false ? '' : 'checked'}><span>入库</span></label>
                 <input class="cps-input cps-input-sm" data-xfield="${fieldPrefix}:name" value="${htmlValue(outfit.name)}" aria-label="服装名">
                 <select class="cps-input cps-select cps-select-sm" data-xfield="${fieldPrefix}:category" aria-label="部位">${OUTFIT_PARTS.map((item) => `<option value="${item.id}" ${selectedValue(outfit.category, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
                 ${outfit.sourceCharacterName ? `<span class="cps-outfit-source">来源：${htmlValue(outfit.sourceCharacterName)}</span>` : ''}
+                ${this.outfitDupBadgeHtml(outfit, kind, `data-ci="${ctx.ci ?? ''}" data-oi="${ctx.oi ?? ''}"`)}
             </div>
+            ${dup ? `<div class="cps-extract-merge-row cps-extract-dup-row">${this.outfitStrategySelectHtml(outfit, kind, `data-ci="${ctx.ci ?? ''}" data-oi="${ctx.oi ?? ''}"`)}</div>` : ''}
+            ${this.outfitDupDiffHtml(outfit)}
             <textarea class="cps-input" rows="2" data-xfield="${fieldPrefix}:prompt" aria-label="服装描述">${htmlValue(outfit.prompt)}</textarea>
             ${partsHtml}
         </div>`;
@@ -10813,42 +11171,89 @@ export class PromptStudioApp {
         if (!characters.length && !outfits.length) {
             return '<div class="cps-inline-empty"><i class="fa-solid fa-inbox"></i>模型没有从所选资料里提取到人物外貌或服装。可以尝试勾选更多条目，或调整提示词后重试。</div>';
         }
-        const existingNames = new Set(this.characters.map((character) => character.name.trim().toLowerCase()));
+        const existsCount = characters.filter((character) => character.exists).length;
+        const dupOutfits = [];
+        characters.forEach((character) => (character.outfits || []).forEach((outfit) => {
+            if (outfit.dup) dupOutfits.push(outfit);
+            (outfit.parts || []).forEach((part) => { if (part.dup) dupOutfits.push(part); });
+        }));
+        outfits.forEach((outfit) => { if (outfit.dup) dupOutfits.push(outfit); });
+        const batchBar = (existsCount || dupOutfits.length)
+            ? `<div class="cps-extract-preview-bar">
+                <span class="cps-meta">共 ${characters.length} 个角色 / ${outfits.length} 件独立服装${existsCount ? ` · 已有角色 ${existsCount}` : ''}${dupOutfits.length ? ` · 疑似重复服装 ${dupOutfits.length}` : ''}</span>
+                <span class="cps-extract-preview-batch">
+                    ${existsCount ? '<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="preview-batch-skip">老人物全部跳过</button><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="preview-batch-update">老人物全部更新</button>' : ''}
+                    ${dupOutfits.length ? '<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="preview-batch-outfit-skip">疑似重复服装全部跳过</button>' : ''}
+                </span>
+            </div>`
+            : '';
+        const mode = normalizeExtractMode(state.mode);
         const charHtml = characters.map((character, ci) => {
-            const exists = existingNames.has(String(character.name || '').trim().toLowerCase());
-            const outfitsHtml = (character.outfits || []).length
-                ? character.outfits.map((outfit, oi) => this.extractOutfitPreviewHtml(outfit, `co:${ci}:${oi}`, `cp:${ci}:${oi}`, { checkKind: 'char-outfit', ci, oi })).join('')
-                : '<span class="cps-meta">没有提取到服装。</span>';
-            return `<article class="cps-extract-preview-card ${character.checked === false ? 'is-unchecked' : ''}" data-preview-char="${ci}">
+            const exists = Boolean(character.exists);
+            const strategy = character.strategy || (exists ? 'skip' : 'new');
+            const skipped = exists && strategy === 'skip';
+            const allowAppend = mode !== 'characters';
+            const strategyRow = exists
+                ? `<div class="cps-extract-merge-row cps-extract-char-strategy">
+                    <label class="cps-inline-field"><span>已存在处理</span><select class="cps-input cps-select cps-select-sm" data-xcheck="char-strategy" data-index="${ci}" aria-label="已存在角色处理方式">
+                        <option value="skip" ${selectedValue(strategy, 'skip')}>不管（跳过）</option>
+                        <option value="overwrite" ${selectedValue(strategy, 'overwrite')}>更新覆盖外貌与资料</option>
+                        ${allowAppend ? `<option value="append" ${selectedValue(strategy, 'append')}>保留外貌，仅追加新服装</option>` : ''}
+                    </select></label>
+                    <span class="cps-meta">${strategy === 'skip' ? '默认跳过，不会改动角色库里已有的记录' : strategy === 'overwrite' ? '用本次预览内容覆盖旧记录' : '保留旧外貌与资料，只把新服装加入推荐'}</span>
+                </div>`
+                : '';
+            const outfitsHtml = mode === 'characters'
+                ? ''
+                : (character.outfits || []).length
+                    ? character.outfits.map((outfit, oi) => this.extractOutfitPreviewHtml(outfit, `co:${ci}:${oi}`, `cp:${ci}:${oi}`, { checkKind: 'char-outfit', ci, oi })).join('')
+                    : '<span class="cps-meta">没有提取到服装。</span>';
+            return `<article class="cps-extract-preview-card ${character.checked === false ? 'is-unchecked' : ''} ${exists ? 'is-existing' : ''} ${skipped ? 'is-skip' : ''}" data-preview-char="${ci}">
                 <div class="cps-extract-preview-head">
                     <label class="cps-check"><input type="checkbox" data-xcheck="char" data-index="${ci}" ${character.checked === false ? '' : 'checked'}><span>入库此角色</span></label>
                     <input class="cps-input cps-input-sm" data-xfield="char:${ci}:name" value="${htmlValue(character.name)}" aria-label="角色名">
                     <select class="cps-input cps-select cps-select-sm" data-xfield="char:${ci}:gender" aria-label="性别">${CHARACTER_GENDERS.map((item) => `<option value="${item.id}" ${selectedValue(character.gender, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
-                    ${exists ? '<span class="cps-badge cps-badge-warn">同名角色已存在</span>' : ''}
+                    ${exists ? '<span class="cps-badge cps-badge-warn cps-badge-exists">已存在</span>' : ''}
                 </div>
-                ${exists ? `<div class="cps-extract-merge-row">
-                    <span class="cps-meta">同名处理：</span>
-                    <label class="cps-check"><input type="radio" name="cps-merge-${ci}" data-xcheck="merge" data-index="${ci}" value="append" ${character.mergeMode === 'overwrite' ? '' : 'checked'}><span>保留原外貌、仅追加新套装到推荐服装</span></label>
-                    <label class="cps-check"><input type="radio" name="cps-merge-${ci}" data-xcheck="merge" data-index="${ci}" value="overwrite" ${character.mergeMode === 'overwrite' ? 'checked' : ''}><span>覆盖更新外貌</span></label>
-                </div>` : ''}
+                ${strategyRow}
                 <div class="cps-extract-preview-grid">
                     <label class="cps-field"><span>一句话介绍</span><input class="cps-input" data-xfield="char:${ci}:summary" value="${htmlValue(character.summary)}"></label>
                     <label class="cps-field cps-field-wide"><span>外貌与身材（严禁混入服装）</span><textarea class="cps-input" rows="2" data-xfield="char:${ci}:appearance">${htmlValue(character.appearance)}</textarea></label>
                 </div>
-                <div class="cps-extract-suboutfits">
+                ${mode === 'characters' ? '' : `<div class="cps-extract-suboutfits">
                     <b>自带服装（${(character.outfits || []).length}）</b>
                     ${outfitsHtml}
-                </div>
+                </div>`}
             </article>`;
         }).join('');
         const standaloneHtml = outfits.length
             ? `<div class="cps-extract-standalone"><b>独立服装（${outfits.length}）</b>${outfits.map((outfit, oi) => this.extractOutfitPreviewHtml(outfit, `so:${oi}`, '', { checkKind: 'standalone-outfit', oi })).join('')}</div>`
             : '';
-        return `<div class="cps-extract-preview">${charHtml}${standaloneHtml}</div>`;
+        return `<div class="cps-extract-preview" data-extract-mode="${mode}">${batchBar}${charHtml}${standaloneHtml}</div>`;
     }
 
     handleExtractFieldInput(path, target) {
         const state = this.extractState;
+        if (path === 'attach-count') {
+            if (!state) return;
+            const raw = Number(target.value);
+            const count = Number.isFinite(raw) ? Math.max(0, Math.min(20, Math.round(raw))) : 0;
+            state.attachCount = count;
+            state.attachRecent = count > 0;
+            const modal = state.modal;
+            if (modal) {
+                const toggle = modal.body.querySelector('[data-xcheck="attach-recent"]');
+                if (toggle) toggle.checked = state.attachRecent;
+                modal.body.querySelectorAll('.cps-attach-chip').forEach((chip) => {
+                    const active = state.attachRecent ? Number(chip.dataset.value) === count : Number(chip.dataset.value) === 0;
+                    chip.classList.toggle('is-active', active);
+                    chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+                });
+            }
+            this.persistExtractPrefs(state);
+            this.updateExtractConfigStats(state);
+            return;
+        }
         const preview = state?.preview;
         if (!preview) return;
         const value = target.value;
@@ -10942,15 +11347,36 @@ export class PromptStudioApp {
             this.renderExtractModal(state);
             return;
         }
+        if (kind === 'attach-recent') {
+            state.attachRecent = Boolean(target.checked);
+            if (state.attachRecent && (!Number(state.attachCount) || Number(state.attachCount) < 1)) state.attachCount = 3;
+            if (!state.attachRecent) state.attachCount = 0;
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
         const preview = state.preview;
         if (!preview) return;
         if (kind === 'char') {
             const character = preview.characters[Number(target.dataset.index)];
             if (character) character.checked = Boolean(target.checked);
             this.renderExtractPreview(state);
-        } else if (kind === 'merge') {
+        } else if (kind === 'char-strategy') {
             const character = preview.characters[Number(target.dataset.index)];
-            if (character) character.mergeMode = target.value === 'overwrite' ? 'overwrite' : 'append';
+            if (character) {
+                const value = ['skip', 'overwrite', 'append'].includes(target.value) ? target.value : 'skip';
+                character.strategy = value;
+            }
+            this.renderExtractPreview(state);
+        } else if (kind === 'outfit-strategy') {
+            const strategy = ['skip', 'overwrite', 'import'].includes(target.value) ? target.value : 'skip';
+            const kindName = target.dataset.kind || 'so';
+            let outfit = null;
+            if (kindName === 'co') outfit = preview.characters[Number(target.dataset.ci)]?.outfits?.[Number(target.dataset.oi)];
+            else if (kindName === 'part') outfit = preview.characters[Number(target.dataset.ci)]?.outfits?.[Number(target.dataset.oi)]?.parts?.[Number(target.dataset.pi)];
+            else outfit = preview.outfits[Number(target.dataset.oi)];
+            if (outfit) outfit.strategy = strategy;
+            this.renderExtractPreview(state);
         } else if (kind === 'char-outfit') {
             const outfit = preview.characters[Number(target.dataset.ci)]?.outfits?.[Number(target.dataset.oi)];
             if (outfit) outfit.checked = Boolean(target.checked);
@@ -11148,6 +11574,74 @@ export class PromptStudioApp {
             this.renderExtractModal(state);
             return;
         }
+        if (action === 'extract-mode') {
+            const next = normalizeExtractMode(btn.dataset.value);
+            if (state.mode === next) return;
+            state.mode = next;
+            state.systemPromptOverride = '';
+            state.preview = null;
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'attach-count') {
+            const count = Number(btn.dataset.value);
+            if (!Number.isFinite(count) || count <= 0) {
+                state.attachRecent = false;
+                state.attachCount = 0;
+            } else {
+                state.attachRecent = true;
+                state.attachCount = Math.max(1, Math.min(20, Math.round(count)));
+            }
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'toggle-column') {
+            const table = state.tables.find((item) => item.id === btn.dataset.table);
+            const header = btn.dataset.header || '';
+            if (!table || !header) return;
+            const key = columnOverrideKey(table, header);
+            const current = resolveColumnState(table, header, { excludeLongText: state.excludeLongText, columnOverrides: state.columnOverrides || {} });
+            state.columnOverrides = { ...(state.columnOverrides || {}), [key]: current.kept ? 'exclude' : 'include' };
+            state.preview = null;
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'preview-batch-skip' || action === 'preview-batch-update' || action === 'preview-batch-outfit-skip') {
+            const preview = state.preview;
+            if (!preview) return;
+            if (action === 'preview-batch-outfit-skip') {
+                const mark = (outfit) => {
+                    if (!outfit) return;
+                    if (outfit.dup) outfit.strategy = 'skip';
+                    (outfit.parts || []).forEach((part) => { if (part.dup) part.strategy = 'skip'; });
+                };
+                (preview.characters || []).forEach((character) => (character.outfits || []).forEach(mark));
+                (preview.outfits || []).forEach(mark);
+            } else {
+                const mode = action === 'preview-batch-skip' ? 'skip' : 'overwrite';
+                (preview.characters || []).forEach((character) => {
+                    if (character.exists) character.strategy = mode;
+                });
+            }
+            this.renderExtractPreview(state);
+            return;
+        }
+        if (action === 'toggle-outfit-diff') {
+            const preview = state.preview;
+            if (!preview) return;
+            let outfit = null;
+            const kind = btn.dataset.kind || 'so';
+            if (kind === 'co') outfit = preview.characters[Number(btn.dataset.ci)]?.outfits?.[Number(btn.dataset.oi)];
+            else if (kind === 'part') outfit = preview.characters[Number(btn.dataset.ci)]?.outfits?.[Number(btn.dataset.oi)]?.parts?.[Number(btn.dataset.pi)];
+            else outfit = preview.outfits[Number(btn.dataset.oi)];
+            if (!outfit) return;
+            outfit.diffOpen = !outfit.diffOpen;
+            this.renderExtractPreview(state);
+            return;
+        }
         if (action === 'reset-prompt') {
             state.systemPromptOverride = '';
             this.renderExtractModal(state);
@@ -11157,13 +11651,17 @@ export class PromptStudioApp {
 
     async runExtractPreview(state) {
         if (state.running) return;
-        const { rows } = this.computeExtractRows(state);
-        if (!rows.length) {
-            toast('请先选择至少一条要提取的资料（世界书条目或数据库表格行）。', 'warning');
+        const { rows, recent } = this.computeExtractRows(state);
+        const mode = normalizeExtractMode(state.mode);
+        const recentMessages = state.attachRecent ? (recent?.messages || []) : [];
+        if (!rows.length && !recentMessages.length) {
+            toast('请先选择至少一条要提取的资料（世界书条目或数据库表格行），或开启「附加最近正文」。', 'warning');
             return;
         }
-        const systemPrompt = String(state.systemPromptOverride || '').trim() || buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts });
-        const userPrompt = buildExtractUserPrompt({ rows });
+        const catalog = this.extractOutfitCatalog(rows.map((row) => row.name), mode);
+        const systemPrompt = String(state.systemPromptOverride || '').trim()
+            || buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, existingOutfits: catalog });
+        const userPrompt = buildExtractUserPrompt({ rows, mode, recentMessages });
         state.running = true;
         state.error = '';
         state.preview = null;
@@ -11182,20 +11680,49 @@ export class PromptStudioApp {
                 quietName: 'Comfy Prompt Studio Extract',
                 hooks: this.aiHooks(),
             });
-            const normalized = parseExtractionResponse(raw);
+            const normalized = parseExtractionResponse(raw, { mode });
             if (this.extractState !== state) return;
-            state.preview = {
-                characters: normalized.characters.map((character) => ({
+            const existingOutfits = (this.outfits || []).map((outfit) => normalizeOutfit(outfit));
+            const dupInfo = (hit) => (hit ? {
+                id: hit.outfit.id,
+                name: hit.outfit.name,
+                prompt: hit.outfit.prompt || hit.outfit.name || '',
+                score: hit.score,
+                reason: hit.reason,
+            } : null);
+            const markOutfit = (outfit) => {
+                const hit = mode === 'characters' ? null : findOutfitDuplicate(outfit, existingOutfits);
+                return {
+                    ...outfit,
+                    checked: true,
+                    dup: dupInfo(hit),
+                    strategy: hit ? 'skip' : 'import',
+                    diffOpen: false,
+                    parts: (outfit.parts || []).map((part) => {
+                        const partHit = mode === 'characters' ? null : findOutfitDuplicate(part, existingOutfits);
+                        return {
+                            ...part,
+                            checked: true,
+                            dup: dupInfo(partHit),
+                            strategy: partHit ? 'skip' : 'import',
+                            diffOpen: false,
+                        };
+                    }),
+                };
+            };
+            const previewCharacters = mode === 'outfits' ? [] : normalized.characters.map((character) => {
+                const exists = Boolean(this.findExistingCharacter(character.name));
+                return {
                     ...character,
                     checked: true,
-                    mergeMode: 'append',
-                    outfits: (character.outfits || []).map((outfit) => ({
-                        ...outfit,
-                        checked: true,
-                        parts: (outfit.parts || []).map((part) => ({ ...part, checked: true })),
-                    })),
-                })),
-                outfits: normalized.outfits.map((outfit) => ({ ...outfit, checked: true })),
+                    exists,
+                    strategy: exists ? 'skip' : 'new',
+                    outfits: mode === 'characters' ? [] : (character.outfits || []).map(markOutfit),
+                };
+            });
+            state.preview = {
+                characters: previewCharacters,
+                outfits: mode === 'characters' ? [] : normalized.outfits.map(markOutfit),
             };
             const total = state.preview.characters.length + state.preview.outfits.length;
             toast(total ? `提取完成：${state.preview.characters.length} 个角色 / ${state.preview.outfits.length} 件独立服装，请预览确认。` : '模型没有提取到人物或服装，可调整资料或提示词后重试。', total ? 'success' : 'info');
@@ -11218,10 +11745,19 @@ export class PromptStudioApp {
             toast('请先生成预览。', 'info');
             return;
         }
-        const checkedChars = (preview.characters || []).filter((character) => character.checked !== false);
-        const checkedStandalone = (preview.outfits || []).filter((outfit) => outfit.checked !== false);
-        if (!checkedChars.length && !checkedStandalone.length) {
+        const mode = normalizeExtractMode(state.mode);
+        const allChars = mode === 'outfits' ? [] : (preview.characters || []);
+        const allStandalone = mode === 'characters' ? [] : (preview.outfits || []);
+        const anyChecked = allChars.some((character) => character.checked !== false) || allStandalone.some((outfit) => outfit.checked !== false);
+        if (!anyChecked) {
             toast('没有勾选任何要入库的角色或服装。', 'info');
+            return;
+        }
+        const checkedChars = allChars.filter((character) => character.checked !== false && character.strategy !== 'skip');
+        const checkedStandalone = allStandalone.filter((outfit) => outfit.checked !== false && outfit.strategy !== 'skip');
+        const skippedStandaloneCount = allStandalone.filter((outfit) => outfit.checked !== false && outfit.strategy === 'skip').length;
+        if (!checkedChars.length && !checkedStandalone.length) {
+            toast('已存在角色或疑似重复服装均为「跳过」，没有需要入库的新内容。', 'info');
             return;
         }
         const sourceType = state.source === 'worldbook' ? 'worldbook' : (state.source === 'shujuku' || state.source === 'file') ? 'shujuku' : 'manual';
@@ -11232,10 +11768,19 @@ export class PromptStudioApp {
         const now = new Date().toISOString();
         const workingCharacters = this.characters.map((character) => normalizeCharacter(character));
         const workingOutfits = this.outfits.map((outfit) => normalizeOutfit(outfit));
-        const findCharByName = (name) => workingCharacters.find((character) => character.name.trim().toLowerCase() === String(name || '').trim().toLowerCase());
+        const findCharByName = (name) => {
+            const key = normalizeOutfitName(name);
+            if (key) {
+                const hit = workingCharacters.find((character) => normalizeOutfitName(character.name) === key);
+                if (hit) return hit;
+            }
+            return workingCharacters.find((character) => String(character.name || '').trim().toLowerCase() === String(name || '').trim().toLowerCase()) || null;
+        };
         let newCharCount = 0;
         let updatedCharCount = 0;
         let newOutfitCount = 0;
+        let updatedOutfitCount = 0;
+        let skippedOutfitCount = skippedStandaloneCount;
 
         const addOutfit = (rawOutfit, meta) => {
             const record = normalizeOutfit({
@@ -11253,6 +11798,40 @@ export class PromptStudioApp {
             return record;
         };
 
+        const applyOutfit = (rawOutfit, meta) => {
+            if (!rawOutfit || rawOutfit.checked === false) return null;
+            const strategy = ['skip', 'overwrite', 'import'].includes(rawOutfit.strategy)
+                ? rawOutfit.strategy
+                : (rawOutfit.dup ? 'skip' : 'import');
+            if (strategy === 'skip') {
+                skippedOutfitCount += 1;
+                return null;
+            }
+            const dupId = rawOutfit.dup?.id || rawOutfit.matchedOutfitId || '';
+            const existingIndex = strategy === 'overwrite' && dupId
+                ? workingOutfits.findIndex((outfit) => outfit.id === dupId)
+                : -1;
+            if (existingIndex >= 0) {
+                const previous = workingOutfits[existingIndex];
+                const category = OUTFIT_PART_IDS.includes(rawOutfit.category)
+                    ? rawOutfit.category
+                    : (previous.category || 'set');
+                const updated = normalizeOutfit({
+                    ...previous,
+                    name: String(rawOutfit.name || '').trim() || previous.name,
+                    category,
+                    prompt: String(rawOutfit.prompt || '').trim() || previous.prompt || '',
+                    sourceCharacterId: previous.sourceCharacterId || meta.characterId || '',
+                    sourceCharacterName: previous.sourceCharacterName || meta.characterName || rawOutfit.sourceCharacterName || '',
+                    updatedAt: now,
+                });
+                workingOutfits[existingIndex] = updated;
+                updatedOutfitCount += 1;
+                return updated;
+            }
+            return addOutfit(rawOutfit, meta);
+        };
+
         for (const rawChar of checkedChars) {
             const name = String(rawChar.name || '').trim() || '未命名角色';
             const appearance = String(rawChar.appearance || '').trim();
@@ -11261,6 +11840,8 @@ export class PromptStudioApp {
                 return;
             }
             const existing = findCharByName(name);
+            const strategy = existing ? (['overwrite', 'append'].includes(rawChar.strategy) ? rawChar.strategy : 'skip') : 'new';
+            if (existing && strategy === 'skip') continue;
             const characterId = existing?.id || makeWardrobeId('char');
             const incoming = normalizeCharacter({
                 name,
@@ -11279,25 +11860,26 @@ export class PromptStudioApp {
                 updatedAt: now,
             });
             const outfitIds = [];
-            for (const rawOutfit of rawChar.outfits || []) {
-                if (rawOutfit.checked === false) continue;
-                const record = addOutfit(rawOutfit, { characterId, characterName: name });
-                outfitIds.push(record.id);
-                for (const rawPart of rawOutfit.parts || []) {
-                    if (rawPart.checked === false) continue;
-                    const partCategory = OUTFIT_PART_IDS.includes(rawPart.category) && rawPart.category !== 'set'
-                        ? rawPart.category
-                        : classifyOutfitPart(`${rawPart.name || ''} ${rawPart.prompt || ''}`);
-                    const partRecord = addOutfit({ ...rawPart, category: partCategory === 'other' ? 'top' : partCategory }, { characterId, characterName: name });
-                    outfitIds.push(partRecord.id);
+            if (mode !== 'characters') {
+                for (const rawOutfit of rawChar.outfits || []) {
+                    if (rawOutfit.checked === false) continue;
+                    const record = applyOutfit(rawOutfit, { characterId, characterName: name });
+                    if (record) outfitIds.push(record.id);
+                    for (const rawPart of rawOutfit.parts || []) {
+                        if (rawPart.checked === false) continue;
+                        const partCategory = OUTFIT_PART_IDS.includes(rawPart.category) && rawPart.category !== 'set'
+                            ? rawPart.category
+                            : classifyOutfitPart(`${rawPart.name || ''} ${rawPart.prompt || ''}`);
+                        const partRecord = applyOutfit({ ...rawPart, category: partCategory === 'other' ? 'top' : partCategory }, { characterId, characterName: name });
+                        if (partRecord) outfitIds.push(partRecord.id);
+                    }
                 }
             }
             if (existing) {
-                const mode = rawChar.mergeMode === 'overwrite' ? 'overwrite' : 'append';
                 const merged = mergeCharacterWithExisting(
                     existing,
                     { ...incoming, sourceType: existing.sourceType || sourceType, sourceName: existing.sourceName || sourceName },
-                    mode,
+                    strategy,
                     outfitIds,
                 );
                 const index = workingCharacters.findIndex((character) => character.id === existing.id);
@@ -11316,7 +11898,7 @@ export class PromptStudioApp {
         }
 
         for (const rawOutfit of checkedStandalone) {
-            addOutfit(rawOutfit, { characterId: '', characterName: rawOutfit.sourceCharacterName || '' });
+            applyOutfit(rawOutfit, { characterId: '', characterName: rawOutfit.sourceCharacterName || '' });
         }
 
         this.setBusy(true, '角色与衣柜入库');
@@ -11326,7 +11908,8 @@ export class PromptStudioApp {
             await this.reloadWardrobeData();
             state.modal?.close();
             this.renderWardrobe();
-            toast(`已入库：新增 ${newCharCount} 个角色、更新 ${updatedCharCount} 个角色、新增 ${newOutfitCount} 件服装。`, 'success');
+            const skippedText = skippedOutfitCount ? `、跳过 ${skippedOutfitCount} 件重复服装` : '';
+            toast(`已入库：新增 ${newCharCount} 个角色、更新 ${updatedCharCount} 个角色、新增 ${newOutfitCount} 件服装${updatedOutfitCount ? `、覆盖更新 ${updatedOutfitCount} 件服装` : ''}${skippedText}。`, 'success');
         } finally {
             this.setBusy(false, '角色与衣柜入库');
         }

@@ -598,6 +598,7 @@ export function rowPreviewInfo(table, rowIndex) {
  *   selectedRows?: string[]|Set<string>|null,
  *   genderFilter?: 'all'|'female'|'male',
  *   excludeLongText?: boolean,
+ *   columnOverrides?: Record<string, 'include'|'exclude'>,
  *   maxCharsPerRow?: number
  * }} options
  */
@@ -607,6 +608,7 @@ export function buildExtractionRows({
     selectedRows = null,
     genderFilter = 'all',
     excludeLongText = true,
+    columnOverrides = {},
     maxCharsPerRow = 900,
 } = {}) {
     const tableIds = new Set(selectedTableIds || []);
@@ -618,6 +620,7 @@ export function buildExtractionRows({
     for (const table of tables || []) {
         if (!tableIds.has(table.id)) continue;
         const headers = Array.isArray(table.headers) ? table.headers : [];
+        const keptHeaders = filterColumnsForExtraction(table, { excludeLongText, columnOverrides });
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
             const rowKey = `${table.id}::${rowIndex}`;
             if (rowFilter && !rowFilter.has(rowKey)) continue;
@@ -640,7 +643,7 @@ export function buildExtractionRows({
             let used = 0;
             const budget = Math.max(120, Number(maxCharsPerRow) || 900);
             for (const header of headers) {
-                if (excludeLongText && isLongStoryHeader(header)) continue;
+                if (!keptHeaders.includes(header)) continue;
                 let value = String(object[header] ?? '').trim();
                 if (!value) continue;
                 if (used + value.length > budget) {
@@ -673,11 +676,32 @@ export function buildExtractionRows({
     };
 }
 
+/** Stable key for a per-table column override. */
+export function columnOverrideKey(table, header) {
+    const name = String(table?.name || table?.id || '');
+    return `${name}::${String(header ?? '')}`;
+}
+
+/**
+ * Resolves whether a column participates in extraction, honouring explicit
+ * per-column overrides ("include" / "exclude") on top of the global heuristic.
+ * @returns {{ kept: boolean, longStory: boolean, overridden: boolean }}
+ */
+export function resolveColumnState(table, header, { excludeLongText = true, columnOverrides = {} } = {}) {
+    const override = columnOverrides && typeof columnOverrides === 'object'
+        ? columnOverrides[columnOverrideKey(table, header)]
+        : '';
+    const longStory = isLongStoryHeader(header);
+    if (override === 'include') return { kept: true, longStory, overridden: true };
+    if (override === 'exclude') return { kept: false, longStory, overridden: true };
+    return { kept: !(excludeLongText && longStory), longStory, overridden: false };
+}
+
 /**
  * Convenience helper used by tests / UI diagnostics: describes which columns
- * would be kept for a table under `excludeLongText`.
+ * would be kept for a table under `excludeLongText` and per-column overrides.
  */
-export function filterColumnsForExtraction(table, { excludeLongText = true } = {}) {
+export function filterColumnsForExtraction(table, { excludeLongText = true, columnOverrides = {} } = {}) {
     const headers = Array.isArray(table?.headers) ? table.headers : [];
-    return excludeLongText ? headers.filter((header) => !isLongStoryHeader(header)) : [...headers];
+    return headers.filter((header) => resolveColumnState(table, header, { excludeLongText, columnOverrides }).kept);
 }
