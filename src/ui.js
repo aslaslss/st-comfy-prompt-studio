@@ -193,6 +193,9 @@ import {
 } from './workflowEngine.js';
 import {
     aiComposeTags,
+    generateStoryPrompt,
+    getActiveStCardInfo,
+    subscribeStCardChanges,
     translateTagList,
     translateTextToTags,
     sendImageToChat,
@@ -240,6 +243,8 @@ import {
     recommendedOutfitsFor,
     filterCharacters,
     filterOutfits,
+    characterBoundCardKey,
+    countUnboundCharacters,
     buildOutfitSourceBadge,
     combineOutfitsToSet,
     mergeCharacterWithExisting,
@@ -316,6 +321,11 @@ function uiDefaults() {
         activeCharacterId: '',
         characterGenderFilter: 'all',
         characterStyleFilter: 'all',
+        characterCardScope: 'current',
+        storyPromptStyle: 'moss',
+        storyPromptAutoCharacter: true,
+        storyPromptAutoOutfit: false,
+        storyPromptMatchScope: 'card-first',
         activeOutfitPart: 'all',
         globalServiceCollapsed: false,
         globalServiceTab: 'ai',
@@ -462,6 +472,9 @@ export class PromptStudioApp {
         this.historyRecords = [];
         this.wardrobeRenderUrls = [];
         this.pendingClassifyCharacterIds = [];
+        this.activeStCard = { cardKey: '', cardName: '', kind: 'none', avatar: '' };
+        this.unbindStCardEvents = null;
+        this.storyPromptState = null;
         this.profileDirty = false;
         this.historyFilter = 'all';
         this.mixOutfitIds = new Set();
@@ -515,6 +528,7 @@ export class PromptStudioApp {
         if (this.bootPromise) return this.bootPromise;
         this.bootPromise = (async () => {
             this.settings = initSettings();
+            this.activeStCard = getActiveStCardInfo();
             let dbError = null;
             try {
                 // Deliberately no default tag library or example workflow. The
@@ -565,6 +579,9 @@ export class PromptStudioApp {
         // Force the workbench to be the last direct child of <body> so it can
         // never be trapped inside a host stacking context (#sheld, drawers…).
         this.ensureTopLayer();
+        // Re-calibrate the active SillyTavern character card every time the
+        // workbench opens (covers hosts that miss CHAT_CHANGED).
+        this.refreshActiveStCard({ silent: true });
         if (this.root.hidden) {
             this.root.hidden = false;
             this.isOpen = true;
@@ -673,6 +690,12 @@ export class PromptStudioApp {
         this.refreshCapsulesDebounced.cancel();
         this.validateWorkflowDebounced.cancel();
         this.closeAutocomplete();
+        try {
+            this.unbindStCardEvents?.();
+        } catch {
+            // ignore
+        }
+        this.unbindStCardEvents = null;
         if (this.onDocumentPointerDown) document.removeEventListener('pointerdown', this.onDocumentPointerDown);
         if (this.onWindowResize) window.removeEventListener('resize', this.onWindowResize);
         this.queue?.destroy?.();
@@ -739,6 +762,8 @@ export class PromptStudioApp {
         document.addEventListener('pointerdown', this.onDocumentPointerDown, true);
         this.onWindowResize = () => this.closeAutocomplete();
         window.addEventListener('resize', this.onWindowResize);
+        this.activeStCard = getActiveStCardInfo();
+        this.unbindStCardEvents = subscribeStCardChanges(() => this.handleStCardChanged());
         this.applyTheme();
         this.applyShellState();
         this.renderAll();
@@ -836,6 +861,7 @@ export class PromptStudioApp {
                                 <button type="button" class="cps-mode-pill" data-action="random-mode-toggle" id="cps-random-mode-badge" title="随机写入模式：点击切换 替换编辑区 / 追加到编辑区">替换编辑区</button>
                                 <button type="button" class="cps-tool" data-action="random-rules"><i class="fa-solid fa-sliders"></i>随机规则</button>
                                 <button type="button" class="cps-tool" data-action="translate-tags"><i class="fa-solid fa-language"></i>翻译 Tag</button>
+                                <button type="button" class="cps-tool cps-tool-story" data-action="story-prompt-open" title="读取最近酒馆剧情，联动角色库生成提示词"><i class="fa-solid fa-book-open"></i>剧情生词</button>
                                 <label class="cps-check cps-check-compact cps-ac-toggle" title="输入提示词时实时联想标签库（可随时关闭）">
                                     <input type="checkbox" data-bind="ui.autoMatch" data-bind-type="boolean" checked>
                                     <span>输入自动匹配</span>
@@ -2917,6 +2943,7 @@ export class PromptStudioApp {
             'translate-quick': '翻译失败',
             'fixed-translate': '固定词翻译失败',
             'ai-open-generate': 'AI 组词失败',
+            'story-prompt-open': '剧情生词失败',
             'export-data': '导出失败',
             'import-data': '导入失败',
             'workflow-save': '保存工作流失败',
@@ -3357,6 +3384,24 @@ export class PromptStudioApp {
                 this.renderWardrobe();
                 return;
             }
+            case 'character-card-scope': {
+                const scope = el.dataset.scope === 'all' ? 'all' : 'current';
+                setUiState({ characterCardScope: scope });
+                if (scope === 'current') {
+                    const info = this.activeStCard || getActiveStCardInfo();
+                    const active = this.activeCharacter(this.uiState().activeCharacterId);
+                    if (active && characterBoundCardKey(active) !== info.cardKey) {
+                        setUiState({ activeCharacterId: '' });
+                        this.mixOutfitIds.clear();
+                        this.mixPreviewCollapsed = false;
+                        this.mixPreviewForcedOpen = false;
+                    }
+                }
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-bind-all-unbound':
+                return this.bindAllUnboundCharactersFlow();
             case 'outfit-part-filter': {
                 const raw = String(el.dataset.part || 'all');
                 setUiState({ activeOutfitPart: raw === 'all' || OUTFIT_PART_IDS.includes(raw) ? raw : 'all' });
@@ -3775,6 +3820,8 @@ export class PromptStudioApp {
                 return this.openHistory();
             case 'open-ai':
                 return this.openAiDialog();
+            case 'story-prompt-open':
+                return this.openStoryPromptDialog();
             case 'generate':
                 return this.generate();
             case 'abort':
@@ -6703,6 +6750,459 @@ export class PromptStudioApp {
         modal.footer.hidden = false;
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Story → prompt (links character library / wardrobe)                 */
+    /* ------------------------------------------------------------------ */
+
+    openStoryPromptDialog() {
+        const features = this.currentHostFeatures();
+        const ui = this.uiState();
+        const count = Math.min(30, Math.max(1, Number(ui.aiChatCount) || 6));
+        const style = ['moss', 'tag', 'anima', 'nai'].includes(ui.storyPromptStyle) ? ui.storyPromptStyle : 'moss';
+        const matchScope = ui.storyPromptMatchScope === 'card-only' ? 'card-only' : 'card-first';
+        const autoChar = ui.storyPromptAutoCharacter !== false;
+        const autoOutfit = ui.storyPromptAutoOutfit === true;
+        const excerptData = getRecentChatExcerpt(count);
+        const route = describeAiRoute(getTranslationSettings());
+        const cardInfo = this.activeStCard || getActiveStCardInfo();
+        const routeDetail = route.provider === 'api'
+            ? '所有请求只发送到副 API'
+            : (features.hasQuietPrompt ? '使用酒馆当前 LLM（generateQuietPrompt）' : '未检测到 generateQuietPrompt');
+        const styleOptions = CHARACTER_STYLES
+            .map((item) => `<option value="${item.id}" ${selectedValue(style, item.id)}>${htmlValue(item.label)}</option>`)
+            .join('');
+        const scopeState = this.characterScopeState();
+        const modal = this.openAppDialog({
+            title: '剧情生词 · 按当前剧情生成提示词',
+            subtitle: '读取最近酒馆聊天，联动角色库固定已有外貌、自动补建新角色，并自动挂载本次出图归类角色。',
+            wide: true,
+            body: `
+                <div class="cps-story-dialog" id="cps-story-dialog">
+                    <div class="cps-ai-route-row">
+                        ${this.aiRouteBadgeHtml()}
+                        <span class="cps-meta">${htmlValue(routeDetail)} · 当前角色卡：${htmlValue(cardInfo.cardName || '未选择')}（${scopeState.currentCount} 个绑定角色）</span>
+                    </div>
+                    <div class="cps-story-config">
+                        <div class="cps-story-config-row">
+                            <div class="cps-inline-field"><span>读取最近</span><input id="cps-story-count" class="cps-input cps-input-xs" type="number" min="1" max="30" step="1" value="${htmlValue(count)}"><span>条</span></div>
+                            <div class="cps-story-count-quick" role="group" aria-label="快捷聊天条数">
+                                ${[3, 5, 10].map((n) => `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="story-count-quick" data-count="${n}">${n} 条</button>`).join('')}
+                            </div>
+                            <label class="cps-inline-field"><span>目标输出风格</span><select id="cps-story-style" class="cps-input cps-input-sm">${styleOptions}</select></label>
+                        </div>
+                        <label class="cps-field cps-story-extra-field"><span>额外画面补充（可选，如：近景特写 / 只画顾采薇）</span><input id="cps-story-extra" class="cps-input" type="text" value="" placeholder="例如：近景特写，只画顾采薇" autocomplete="off"></label>
+                        <div class="cps-story-checks">
+                            <label class="cps-check"><input type="checkbox" id="cps-story-auto-char" ${checkbox(autoChar)}><span>剧情中出现的新角色自动生成外貌并加入当前角色卡的角色库</span></label>
+                            <label class="cps-check"><input type="checkbox" id="cps-story-auto-outfit" ${checkbox(autoOutfit)}><span>剧情中出现的新服装也同步加入衣柜</span></label>
+                        </div>
+                        <label class="cps-inline-field cps-story-scope-field"><span>角色库匹配范围</span><select id="cps-story-match-scope" class="cps-input cps-input-sm">
+                            <option value="card-first" ${matchScope === 'card-first' ? 'selected' : ''}>当前角色卡优先（未命中再检索全部角色）</option>
+                            <option value="card-only" ${matchScope === 'card-only' ? 'selected' : ''}>仅匹配当前角色卡绑定的角色</option>
+                        </select></label>
+                    </div>
+                    ${features.hasChat ? `<details class="cps-story-excerpt-wrap" open><summary>最近 ${count} 条聊天预览</summary><div class="cps-ai-excerpt" id="cps-story-excerpt">${htmlValue(excerptData.excerpt || '（没有可读取的消息）')}</div></details>` : '<div class="cps-ai-excerpt">当前聊天还没有消息。先和角色聊几句再回来。</div>'}
+                    <div class="cps-story-results" id="cps-story-results">
+                        <div class="cps-inline-empty"><i class="fa-solid fa-book-open"></i>点右下角「生成剧情提示词」，AI 会分析剧情并联动角色库拼装最终提示词。</div>
+                    </div>
+                </div>`,
+        });
+        const results = modal.body.querySelector('#cps-story-results');
+        let lastState = null;
+        const refreshExcerpt = () => {
+            const nextCount = Math.min(30, Math.max(1, Number(modal.body.querySelector('#cps-story-count')?.value) || count));
+            const data = getRecentChatExcerpt(nextCount);
+            const box = modal.body.querySelector('#cps-story-excerpt');
+            if (box) box.textContent = data.excerpt || '（没有可读取的消息）';
+            const summary = modal.body.querySelector('.cps-story-excerpt-wrap summary');
+            if (summary) summary.textContent = `最近 ${nextCount} 条聊天预览`;
+        };
+        const renderStoryResult = (state) => {
+            const badgeHtml = state.badges.length
+                ? state.badges.map((badge) => {
+                    if (badge.type === 'library') {
+                        return `<span class="cps-story-badge is-library" data-story-badge="library">✓ 库内直取：${htmlValue(badge.name)}</span>`;
+                    }
+                    if (badge.type === 'created') {
+                        return `<button type="button" class="cps-story-badge is-created" data-action="story-open-character" data-id="${htmlValue(badge.id)}" title="点击打开角色编辑">+ 新建入库：${htmlValue(badge.name)}</button>`;
+                    }
+                    return `<span class="cps-story-badge is-inline" data-story-badge="inline">+ 新角色（未入库）：${htmlValue(badge.name)}</span>`;
+                }).join('')
+                : '<span class="cps-meta">本段剧情未识别到出场角色。</span>';
+            const names = state.characterIds.map((id) => this.activeCharacter(id)?.name || '').filter(Boolean);
+            results.innerHTML = `
+                <div class="cps-story-summary">
+                    <div class="cps-story-badges" id="cps-story-badges">${badgeHtml}</div>
+                    ${state.sceneSummary ? `<div class="cps-meta cps-story-scene-summary">画面：${htmlValue(state.sceneSummary)}</div>` : ''}
+                    <div class="cps-meta cps-story-classify-meta">本次出图自动归类角色：${names.length ? htmlValue(names.join('、')) : '无'}${state.createdOutfitCount ? ` · 新服装入库 ${state.createdOutfitCount} 件` : ''}</div>
+                </div>
+                <label class="cps-field cps-story-final-field"><span>最终英文提示词（可微调后写入）</span><textarea id="cps-story-final-prompt" class="cps-input" rows="6" spellcheck="false">${htmlValue(state.finalPrompt)}</textarea></label>
+                <div class="cps-story-result-actions">
+                    <button type="button" class="cps-btn cps-btn-primary" data-action="story-write" data-mode="replace"><i class="fa-solid fa-pen-to-square"></i>写入编辑区（替换）</button>
+                    <button type="button" class="cps-btn cps-btn-ghost" data-action="story-write" data-mode="append"><i class="fa-solid fa-plus"></i>写入编辑区（追加）</button>
+                    <button type="button" class="cps-btn cps-btn-primary" data-action="story-write" data-mode="generate"><i class="fa-solid fa-bolt"></i>写入并直接出图</button>
+                </div>`;
+        };
+        const applyStoryWrite = async (mode) => {
+            if (!lastState) {
+                toast('请先生成剧情提示词。', 'info');
+                return;
+            }
+            const text = String(modal.body.querySelector('#cps-story-final-prompt')?.value || lastState.finalPrompt || '').trim();
+            if (!text) {
+                toast('最终提示词为空，无法写入。', 'info');
+                return;
+            }
+            if (mode === 'append') {
+                const existing = String(this.editorText || '').trim();
+                if (existing && existing.toLowerCase().includes(text.toLowerCase())) {
+                    // already present
+                } else if (existing) {
+                    this.setEditorText(`${existing.replace(/[\s.,;，。；、]+$/g, '')}, ${text}`);
+                } else {
+                    this.setEditorText(text);
+                }
+            } else {
+                this.setEditorText(text);
+            }
+            this.pendingClassifyCharacterIds = lastState.characterIds.filter((id) => Boolean(this.activeCharacter(id)));
+            this.renderQuickClassify();
+            this.syncQuickEditorText();
+            if (mode === 'generate') {
+                modal.close();
+                await this.generate({ mode: 'quick', characterIds: [...this.pendingClassifyCharacterIds] });
+                return;
+            }
+            toast(`已写入编辑区，并自动归类 ${this.pendingClassifyCharacterIds.length} 位出场角色。`, 'success');
+        };
+        const footer = document.createElement('div');
+        footer.className = 'cps-form-actions';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'cps-btn cps-btn-ghost';
+        close.textContent = '关闭';
+        close.addEventListener('click', () => modal.close());
+        const run = document.createElement('button');
+        run.type = 'button';
+        run.className = 'cps-btn cps-btn-primary';
+        run.innerHTML = '<i class="fa-solid fa-book-open"></i>生成剧情提示词';
+        run.addEventListener('click', async () => {
+            const activeRoute = describeAiRoute(getTranslationSettings());
+            if (activeRoute.provider === 'llm' && !features.hasQuietPrompt) {
+                toast('当前酒馆没有可用的 generateQuietPrompt。请先连接 LLM，或在设置里切换为副 API。', 'error');
+                return;
+            }
+            const chatCount = Math.min(30, Math.max(1, Number(modal.body.querySelector('#cps-story-count')?.value) || count));
+            const targetStyle = normalizeCharacterStyle(modal.body.querySelector('#cps-story-style')?.value, 'moss');
+            const extra = String(modal.body.querySelector('#cps-story-extra')?.value || '').trim();
+            const autoAddChar = Boolean(modal.body.querySelector('#cps-story-auto-char')?.checked);
+            const autoAddOutfit = Boolean(modal.body.querySelector('#cps-story-auto-outfit')?.checked);
+            const scopeMode = modal.body.querySelector('#cps-story-match-scope')?.value === 'card-only' ? 'card-only' : 'card-first';
+            setUiState({
+                aiChatCount: chatCount,
+                storyPromptStyle: targetStyle,
+                storyPromptAutoCharacter: autoAddChar,
+                storyPromptAutoOutfit: autoAddOutfit,
+                storyPromptMatchScope: scopeMode,
+            });
+            const info = this.activeStCard || getActiveStCardInfo();
+            const currentKey = info.cardKey || '';
+            const indexChars = [];
+            const pushChar = (character) => {
+                if (character && !indexChars.some((item) => item.id === character.id)) indexChars.push(character);
+            };
+            const cardChars = currentKey ? this.characters.filter((character) => characterBoundCardKey(character) === currentKey) : [];
+            if (scopeMode === 'card-only') {
+                if (currentKey) cardChars.forEach(pushChar);
+                else this.characters.forEach(pushChar);
+            } else {
+                cardChars.forEach(pushChar);
+                this.characters.forEach(pushChar);
+            }
+            const charIndex = indexChars.slice(0, 200).map((character) => ({
+                id: character.id,
+                name: character.name,
+                gender: character.gender,
+                summary: character.summary,
+                boundCardName: character.boundCardName || '',
+            }));
+            const outfitIndex = [];
+            const pushOutfit = (outfit) => {
+                if (outfit && !outfitIndex.some((item) => item.id === outfit.id)) {
+                    outfitIndex.push({ id: outfit.id, name: outfit.name });
+                }
+            };
+            for (const character of indexChars) {
+                for (const outfit of recommendedOutfitsFor(character, this.outfits)) pushOutfit(outfit);
+            }
+            if (outfitIndex.length < 60) {
+                for (const outfit of this.outfits) {
+                    if (outfitIndex.length >= 80) break;
+                    pushOutfit(outfit);
+                }
+            }
+            run.disabled = true;
+            this.setBusy(true, '剧情生词');
+            results.innerHTML = '<div class="cps-inline-empty"><i class="fa-solid fa-circle-notch fa-spin"></i>正在读取最近剧情并分析画面…</div>';
+            try {
+                const data = await generateStoryPrompt({
+                    chatCount,
+                    style: targetStyle,
+                    characters: charIndex,
+                    outfits: outfitIndex,
+                    extra,
+                    allowAllCharacters: scopeMode !== 'card-only',
+                    config: getTranslationSettings(),
+                    hooks: this.aiHooks(),
+                });
+                const state = await this.applyStoryPromptResult({
+                    data,
+                    style: targetStyle,
+                    autoChar: autoAddChar,
+                    autoOutfit: autoAddOutfit,
+                    scopeMode,
+                    info,
+                });
+                lastState = state;
+                renderStoryResult(state);
+                toast(`剧情生词完成：出场 ${state.characters.length} 人${state.createdCount ? `，新建入库 ${state.createdCount} 人` : ''}。`, 'success');
+            } catch (error) {
+                results.innerHTML = '<div class="cps-inline-empty"><i class="fa-solid fa-triangle-exclamation"></i>生成失败，请检查聊天内容或 AI 设置后重试。</div>';
+                this.reportError(error, '剧情生词失败');
+            } finally {
+                run.disabled = false;
+                this.setBusy(false, '剧情生词');
+            }
+        });
+        footer.append(close, run);
+        modal.footer.appendChild(footer);
+        modal.footer.hidden = false;
+        modal.body.addEventListener('click', async (event) => {
+            const quick = event.target.closest?.('[data-action="story-count-quick"]');
+            if (quick) {
+                const input = modal.body.querySelector('#cps-story-count');
+                if (input) input.value = quick.dataset.count || '5';
+                refreshExcerpt();
+                return;
+            }
+            const openChar = event.target.closest?.('[data-action="story-open-character"]');
+            if (openChar) {
+                const id = openChar.dataset.id || '';
+                if (!id) return;
+                modal.close();
+                this.openCharacterDialog(id);
+                return;
+            }
+            const writeBtn = event.target.closest?.('[data-action="story-write"]');
+            if (writeBtn) {
+                writeBtn.disabled = true;
+                try {
+                    await applyStoryWrite(writeBtn.dataset.mode === 'append' ? 'append' : (writeBtn.dataset.mode === 'generate' ? 'generate' : 'replace'));
+                } finally {
+                    writeBtn.disabled = false;
+                }
+            }
+        });
+        modal.body.addEventListener('change', (event) => {
+            if (event.target?.id === 'cps-story-count') refreshExcerpt();
+        });
+    }
+
+    /**
+     * Local "force-read from library" pipeline for story prompts:
+     *  - library hits keep their exact stored `appearance` text
+     *  - unknown characters / outfits are optionally persisted
+     *  - final prompt is composed in the requested style and returned with
+     *    the character ids that should be auto-classified on generation
+     */
+    async applyStoryPromptResult({ data, style = 'moss', autoChar = true, autoOutfit = false, scopeMode = 'card-first', info = null } = {}) {
+        const now = new Date().toISOString();
+        const moss = normalizeCharacterStyle(style, 'moss') === 'moss';
+        const cardInfo = info || this.activeStCard || getActiveStCardInfo();
+        const currentKey = String(cardInfo?.cardKey || '');
+        const cardName = String(cardInfo?.cardName || '');
+        const workingCharacters = this.characters.map((character) => normalizeCharacter(character));
+        const workingOutfits = this.outfits.map((outfit) => normalizeOutfit(outfit));
+        const createdCharacters = [];
+        const createdOutfits = [];
+        const promptKey = (text) => String(text || '').toLowerCase().replace(/[\s.,;，。；、]+$/g, '').replace(/\s+/g, ' ').trim();
+        const findByName = (name) => {
+            const needle = String(name || '').trim().toLowerCase();
+            if (!needle) return null;
+            const matchIn = (list) => list.find((character) => String(character.name || '').trim().toLowerCase() === needle) || null;
+            if (scopeMode === 'card-only') {
+                return currentKey
+                    ? matchIn(workingCharacters.filter((character) => characterBoundCardKey(character) === currentKey))
+                    : matchIn(workingCharacters);
+            }
+            if (currentKey) {
+                const inCard = matchIn(workingCharacters.filter((character) => characterBoundCardKey(character) === currentKey));
+                if (inCard) return inCard;
+            }
+            return matchIn(workingCharacters);
+        };
+        const findLibraryCharacter = (item) => {
+            const matchedId = String(item?.matchedCharacterId || '').trim();
+            if (matchedId) {
+                const byId = workingCharacters.find((character) => character.id === matchedId);
+                if (byId) return byId;
+            }
+            return findByName(item?.name);
+        };
+        const findLibraryOutfit = (item) => {
+            const matchedId = String(item?.matchedOutfitId || '').trim();
+            if (matchedId) {
+                const byId = workingOutfits.find((outfit) => outfit.id === matchedId);
+                if (byId) return byId;
+            }
+            const key = promptKey(item?.clothingPrompt);
+            if (!key) return null;
+            return workingOutfits.find((outfit) => promptKey(outfit.prompt) === key) || null;
+        };
+
+        const resolvedCharacters = [];
+        const badges = [];
+        const characterIds = [];
+        const involvedRecords = [];
+
+        for (const item of data?.characters || []) {
+            const libraryCharacter = findLibraryCharacter(item);
+            let charRecord = libraryCharacter;
+            let source = 'library';
+            let appearance = '';
+            if (libraryCharacter) {
+                // Force-read the exact stored appearance from IndexedDB — AI must
+                // never rewrite a fixed face.
+                appearance = String(libraryCharacter.appearance || '');
+                if (!characterIds.includes(libraryCharacter.id)) characterIds.push(libraryCharacter.id);
+                badges.push({ type: 'library', name: libraryCharacter.name, id: libraryCharacter.id });
+                involvedRecords.push(libraryCharacter);
+            } else {
+                const newName = String(item?.name || '').trim() || '未命名角色';
+                appearance = String(item?.appearance || '').trim();
+                if (autoChar) {
+                    charRecord = normalizeCharacter({
+                        id: makeWardrobeId('char'),
+                        name: newName,
+                        gender: item?.gender,
+                        style,
+                        appearance,
+                        summary: item?.summary || '',
+                        sourceType: 'story',
+                        sourceName: `剧情生成 · ${cardName || '当前聊天'}`,
+                        boundCardKey: currentKey,
+                        boundCardName: currentKey ? cardName : '',
+                        recommendedOutfitIds: [],
+                        createdAt: now,
+                        updatedAt: now,
+                    });
+                    workingCharacters.push(charRecord);
+                    createdCharacters.push(charRecord);
+                    characterIds.push(charRecord.id);
+                    involvedRecords.push(charRecord);
+                    badges.push({ type: 'created', name: charRecord.name, id: charRecord.id });
+                } else {
+                    source = 'inline';
+                    charRecord = {
+                        id: '',
+                        name: newName,
+                        appearance,
+                        summary: String(item?.summary || '').trim(),
+                        style,
+                        boundCardKey: currentKey,
+                        boundCardName: currentKey ? cardName : '',
+                        autoApplyBoundLoras: false,
+                        boundLoras: [],
+                    };
+                    badges.push({ type: 'inline', name: newName, id: '' });
+                }
+            }
+
+            const libraryOutfit = findLibraryOutfit(item);
+            let clothingPrompt = '';
+            if (libraryOutfit) {
+                clothingPrompt = outfitPromptText(libraryOutfit);
+            } else if (String(item?.clothingPrompt || '').trim()) {
+                clothingPrompt = String(item.clothingPrompt).trim();
+                if (autoOutfit) {
+                    const newOutfit = normalizeOutfit({
+                        id: makeWardrobeId('outfit'),
+                        name: String(item.newOutfitName || '').trim() || clothingPrompt.split(/\s+/).slice(0, 5).join(' '),
+                        category: item.newOutfitCategory || classifyOutfitPart(`${item.newOutfitName || ''} ${clothingPrompt}`),
+                        prompt: clothingPrompt,
+                        style,
+                        sourceType: 'story',
+                        sourceName: `剧情生成 · ${cardName || '当前聊天'}`,
+                        sourceCharacterId: charRecord?.id || '',
+                        sourceCharacterName: charRecord?.name || item?.name || '',
+                        createdAt: now,
+                        updatedAt: now,
+                    });
+                    workingOutfits.push(newOutfit);
+                    createdOutfits.push(newOutfit);
+                }
+            }
+
+            let composed = '';
+            if (moss) {
+                const cleanClothing = clothingPrompt ? normalizeMossOutfitText(clothingPrompt) : '';
+                if (appearance && cleanClothing) composed = `${appearance}, wearing ${cleanClothing}`;
+                else composed = appearance || cleanClothing;
+            } else {
+                composed = joinPromptFragments([appearance, clothingPrompt]);
+            }
+            if (composed) {
+                resolvedCharacters.push({
+                    id: charRecord?.id || '',
+                    name: charRecord?.name || item?.name || '',
+                    source,
+                    appearance,
+                    clothingPrompt,
+                    composed,
+                });
+            }
+        }
+
+        const scenePromptRaw = String(data?.scenePrompt || '').trim();
+        const scenePrompt = scenePromptRaw
+            ? (moss ? normalizeMossAppearanceText(scenePromptRaw) : scenePromptRaw)
+            : '';
+        const parts = resolvedCharacters.map((character) => character.composed);
+        if (scenePrompt) parts.push(scenePrompt);
+        let finalPrompt = joinPromptFragments(parts);
+        const triggerWords = [];
+        for (const record of involvedRecords) {
+            if (!record || !record.autoApplyBoundLoras) continue;
+            for (const lora of record.boundLoras || []) {
+                if (lora?.triggerWords) triggerWords.push(lora.triggerWords);
+            }
+        }
+        const triggerText = joinPromptFragments(triggerWords);
+        if (triggerText && finalPrompt && !finalPrompt.toLowerCase().includes(triggerText.toLowerCase())) {
+            finalPrompt = `${finalPrompt}, ${triggerText}`;
+        }
+
+        if (createdCharacters.length) await saveCharacters(createdCharacters);
+        if (createdOutfits.length) await saveOutfits(createdOutfits);
+        if (createdCharacters.length || createdOutfits.length) {
+            await this.reloadWardrobeData();
+            if (this.root && !this.root.hidden && this.uiState().activeTab === 'wardrobe') {
+                this.renderWardrobe();
+            }
+        }
+
+        const validCharacterIds = Array.from(new Set(characterIds)).filter((id) => Boolean(this.activeCharacter(id)));
+        return {
+            sceneSummary: String(data?.sceneSummary || '').trim(),
+            scenePrompt,
+            finalPrompt,
+            characters: resolvedCharacters,
+            characterIds: validCharacterIds,
+            badges,
+            createdCount: createdCharacters.length,
+            createdOutfitCount: createdOutfits.length,
+        };
+    }
+
     onLibrarySearchEnter() {
         if (!this.uiState().autoAddSearch) {
             toast('回车自动加词需要先勾选左上方的「搜索的Tag自动加到提示词」。', 'info');
@@ -7872,8 +8372,81 @@ export class PromptStudioApp {
     /* Character presets & wardrobe                                        */
     /* ------------------------------------------------------------------ */
 
+    refreshActiveStCard({ silent = true } = {}) {
+        return this.handleStCardChanged(null, { silent });
+    }
+
+    /**
+     * Updates the active SillyTavern card and reacts to card / chat switches:
+     *  - in "current card" scope the gallery refreshes to the new card's cast
+     *  - a detail page belonging to the previous card returns to the gallery
+     */
+    handleStCardChanged(nextInfo = null, { silent = false } = {}) {
+        const prev = this.activeStCard || { cardKey: '' };
+        const info = nextInfo || getActiveStCardInfo();
+        this.activeStCard = info;
+        const changed = String(prev.cardKey || '') !== String(info.cardKey || '');
+        if (changed) {
+            const ui = this.uiState();
+            const active = this.activeCharacter(ui.activeCharacterId);
+            if (active && characterBoundCardKey(active) !== info.cardKey) {
+                setUiState({ activeCharacterId: '' });
+                this.mixOutfitIds.clear();
+                this.mixPreviewCollapsed = false;
+                this.mixPreviewForcedOpen = false;
+            }
+        }
+        if (!silent && changed && this.root && !this.root.hidden && this.uiState().activeTab === 'wardrobe') {
+            this.renderWardrobe();
+        }
+        return changed;
+    }
+
+    characterScopeState() {
+        const ui = this.uiState();
+        const info = this.activeStCard || getActiveStCardInfo();
+        const currentKey = String(info.cardKey || '');
+        const requested = ui.characterCardScope === 'all' ? 'all' : 'current';
+        const scope = requested === 'current' && currentKey ? 'current' : 'all';
+        const currentCount = currentKey
+            ? this.characters.filter((character) => characterBoundCardKey(character) === currentKey).length
+            : 0;
+        return {
+            info,
+            currentKey,
+            requested,
+            scope,
+            currentCount,
+            allCount: this.characters.length,
+            unboundCount: countUnboundCharacters(this.characters),
+        };
+    }
+
     activeCharacter(id = '') {
         return (this.characters || []).find((character) => character.id === id) || null;
+    }
+
+    async bindAllUnboundCharactersFlow() {
+        const info = this.activeStCard || getActiveStCardInfo();
+        if (!info.cardKey) {
+            toast('当前没有打开的酒馆角色卡，无法归入。', 'info');
+            return;
+        }
+        const unbound = this.characters.filter((character) => !characterBoundCardKey(character));
+        if (!unbound.length) {
+            toast('没有未绑定的旧角色。', 'info');
+            return;
+        }
+        const updated = unbound.map((character) => normalizeCharacter({
+            ...character,
+            boundCardKey: info.cardKey,
+            boundCardName: info.cardName,
+            updatedAt: new Date().toISOString(),
+        }));
+        await saveCharacters(updated);
+        await this.reloadWardrobeData();
+        this.renderWardrobe();
+        toast(`已将 ${updated.length} 个未绑定旧角色归入当前卡「${info.cardName}」。`, 'success');
     }
 
     async reloadWardrobeData() {
@@ -8179,7 +8752,18 @@ export class PromptStudioApp {
 
     openCharacterDialog(id = '') {
         const existing = id ? this.characters.find((character) => character.id === id) : null;
-        const draft = existing || normalizeCharacter({ name: '', gender: 'female', style: 'tag', sourceType: 'manual', sourceName: '手动', appearance: '', summary: '' });
+        const activeCard = this.activeStCard || getActiveStCardInfo();
+        const draft = existing || normalizeCharacter({
+            name: '',
+            gender: 'female',
+            style: 'tag',
+            sourceType: 'manual',
+            sourceName: '手动',
+            appearance: '',
+            summary: '',
+            boundCardKey: activeCard.cardKey || '',
+            boundCardName: activeCard.cardKey ? activeCard.cardName || '' : '',
+        });
         const recommended = new Set(draft.recommendedOutfitIds || []);
         const outfitChecks = this.outfits.length
             ? this.outfits.map((outfit) => `<label class="cps-check cps-char-rec-item"><input type="checkbox" class="cps-char-rec" data-outfit-id="${htmlValue(outfit.id)}" ${recommended.has(outfit.id) ? 'checked' : ''}><span><b>${htmlValue(outfit.name)}</b> · ${htmlValue(outfitPartLabel(outfit.category))}${buildOutfitSourceBadge(outfit, this.characters) ? ` · ${htmlValue(buildOutfitSourceBadge(outfit, this.characters))}` : ''}</span></label>`).join('')
@@ -8192,6 +8776,7 @@ export class PromptStudioApp {
                     <label class="cps-field"><span>角色名</span><input id="cps-char-name" class="cps-input" type="text" value="${htmlValue(draft.name)}" placeholder="例如 顾采薇"></label>
                     <label class="cps-field"><span>性别</span><select id="cps-char-gender" class="cps-input cps-select">${CHARACTER_GENDERS.map((item) => `<option value="${item.id}" ${selectedValue(draft.gender, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
                     <label class="cps-field"><span>默认风格</span><select id="cps-char-style" class="cps-input cps-select">${CHARACTER_STYLES.map((item) => `<option value="${item.id}" ${selectedValue(draft.style, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
+                    <label class="cps-field"><span>所属角色卡</span><select id="cps-char-bound-card" class="cps-input cps-select">${this.characterBoundCardOptionsHtml(existing || draft)}</select></label>
                     <label class="cps-field"><span>来源类型</span><select id="cps-char-source-type" class="cps-input cps-select">${CHARACTER_SOURCE_TYPES.map((item) => `<option value="${item.id}" ${selectedValue(draft.sourceType, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
                     <label class="cps-field"><span>来源名称（可选）</span><input id="cps-char-source-name" class="cps-input" type="text" value="${htmlValue(draft.sourceName)}" placeholder="例如 世界书：雨夜学园 / 手动"></label>
                     <label class="cps-field cps-field-wide"><span>一句话介绍</span><input id="cps-char-summary" class="cps-input" type="text" value="${htmlValue(draft.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
@@ -8227,6 +8812,10 @@ export class PromptStudioApp {
                 toast(`已经存在同名角色「${duplicate.name}」，请改名或直接编辑已有角色。`, 'error');
                 return;
             }
+            const boundCard = this.resolveBoundCardSelection(
+                modal.body.querySelector('#cps-char-bound-card')?.value ?? '__current__',
+                existing,
+            );
             const record = normalizeCharacter({
                 ...(existing || {}),
                 id: existing?.id || makeWardrobeId('char'),
@@ -8237,6 +8826,8 @@ export class PromptStudioApp {
                 sourceName: String(modal.body.querySelector('#cps-char-source-name').value || '').trim(),
                 summary: String(modal.body.querySelector('#cps-char-summary').value || '').trim(),
                 appearance,
+                boundCardKey: boundCard.boundCardKey,
+                boundCardName: boundCard.boundCardName,
                 recommendedOutfitIds: Array.from(modal.body.querySelectorAll('.cps-char-rec:checked')).map((input) => input.dataset.outfitId),
                 createdAt: existing?.createdAt,
                 updatedAt: new Date().toISOString(),
@@ -8526,8 +9117,30 @@ export class PromptStudioApp {
         return chips.join('');
     }
 
+    characterScopeSegmentHtml() {
+        const scope = this.characterScopeState();
+        const cardLabel = scope.currentKey ? scope.info.cardName : '未打开角色卡';
+        return `<div class="cps-card-scope-seg" id="cps-character-card-scope" role="group" aria-label="角色库视图范围">
+            <button type="button" class="cps-scope-btn ${scope.scope === 'current' ? 'is-active' : ''}" data-action="character-card-scope" data-scope="current" aria-pressed="${scope.scope === 'current' ? 'true' : 'false'}" title="只显示绑定当前酒馆角色卡的角色"><i class="fa-solid fa-id-card" aria-hidden="true"></i><span>当前卡：${htmlValue(cardLabel)} · ${scope.currentCount}</span></button>
+            <button type="button" class="cps-scope-btn ${scope.scope === 'all' ? 'is-active' : ''}" data-action="character-card-scope" data-scope="all" aria-pressed="${scope.scope === 'all' ? 'true' : 'false'}" title="查看全部角色卡角色与未绑定角色"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>全部角色 · ${scope.allCount}</span></button>
+        </div>`;
+    }
+
+    unboundBannerHtml() {
+        const scope = this.characterScopeState();
+        if (scope.scope !== 'current' || !scope.unboundCount) return '';
+        return `<div class="cps-unbound-banner" id="cps-unbound-banner">
+            <span class="cps-unbound-text"><i class="fa-solid fa-circle-info" aria-hidden="true"></i>库中有 <b>${scope.unboundCount}</b> 个未绑定旧角色</span>
+            <span class="cps-unbound-actions">
+                <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-action="character-bind-all-unbound" ${scope.currentKey ? '' : 'disabled'}>全部归入当前卡</button>
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="character-card-scope" data-scope="all">切到全部角色</button>
+            </span>
+        </div>`;
+    }
+
     characterPageHtml(activeCharacter) {
         const ui = this.uiState();
+        const scope = this.characterScopeState();
         const genderFilter = ['all', 'female', 'male'].includes(ui.characterGenderFilter) ? ui.characterGenderFilter : 'all';
         const styleFilter = ['all', ...CHARACTER_STYLES.map((style) => style.id)].includes(ui.characterStyleFilter) ? ui.characterStyleFilter : 'all';
         const genderChips = [['all', '全部'], ['female', '女性'], ['male', '男性']]
@@ -8541,6 +9154,7 @@ export class PromptStudioApp {
                 <section class="cps-card cps-wardrobe-card">
                     <div class="cps-wardrobe-toolbar">
                         <div class="cps-wardrobe-filters">
+                            ${this.characterScopeSegmentHtml()}
                             <span class="cps-filter-label">性别</span><div class="cps-filter-chips">${genderChips}</div>
                             <span class="cps-filter-label">风格</span><div class="cps-filter-chips">${styleChips}</div>
                         </div>
@@ -8549,26 +9163,33 @@ export class PromptStudioApp {
                             <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-new"><i class="fa-solid fa-plus"></i>新建角色</button>
                         </div>
                     </div>
+                    ${this.unboundBannerHtml()}
                     <div class="cps-character-list cps-gallery-grid" id="cps-character-list">${this.characterListHtml()}</div>
                 </section>
-                ${activeCharacter ? '' : `<section class="cps-card cps-wardrobe-empty-card"><div class="cps-inline-empty"><i class="fa-solid fa-user-check"></i>${this.characters.length ? '点击上方角色卡片进入角色详情：角色资料、推荐服装、衣柜混搭、角色图库与一键出图。' : '还没有角色预设。点「新建角色」手动创建，或用右上角「从世界书 / 数据库提取」批量提取。'}</div></section>`}
+                ${activeCharacter ? '' : `<section class="cps-card cps-wardrobe-empty-card"><div class="cps-inline-empty"><i class="fa-solid fa-user-check"></i>${this.characters.length ? (scope.scope === 'current' ? `当前角色卡「${htmlValue(scope.info.cardName)}」还没有绑定角色。点「新建角色」会自动绑定到当前卡，或切到「全部角色」查看全部。` : '点击上方角色卡片进入角色详情：角色资料、推荐服装、衣柜混搭、角色图库与一键出图。') : '还没有角色预设。点「新建角色」手动创建，或用右上角「从世界书 / 数据库提取」批量提取。'}</div></section>`}
             </div>
             ${activeCharacter ? this.characterDetailHtml(activeCharacter) : ''}`;
     }
 
     characterListHtml() {
         const ui = this.uiState();
+        const scope = this.characterScopeState();
         const list = filterCharacters(this.characters, {
             gender: ui.characterGenderFilter,
             style: ui.characterStyleFilter,
             query: this.characterQuery,
+            cardKey: scope.scope === 'current' ? scope.currentKey : '',
         });
         if (!this.characters.length) {
             return '<div class="cps-inline-empty"><i class="fa-solid fa-user-plus"></i>还没有角色预设。点「新建角色」或「从世界书 / 数据库提取」。</div>';
         }
         if (!list.length) {
-            return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有符合筛选条件的角色。</div>';
+            const message = scope.scope === 'current'
+                ? `当前角色卡「${htmlValue(scope.info.cardName)}」下没有符合筛选条件的角色。`
+                : '没有符合筛选条件的角色。';
+            return `<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>${message}</div>`;
         }
+        const showOwner = scope.scope === 'all';
         return list.map((character) => {
             const recommended = recommendedOutfitsFor(character, this.outfits);
             const active = character.id === ui.activeCharacterId;
@@ -8577,20 +9198,23 @@ export class PromptStudioApp {
             const imageCount = this.historyRecordsForCharacter(character.id).length;
             const summary = truncateText(character.summary || character.appearance || '（暂无简介）', 42);
             const initial = (character.name || '?').trim().slice(0, 1) || '?';
+            const styleShort = CHARACTER_STYLES.find((item) => item.id === character.style)?.short || styleLabel(character.style);
+            const ownerName = character.boundCardName || (characterBoundCardKey(character) ? '已绑定角色卡' : '未绑定全局');
+            const hoverTitle = `${character.name} · ${genderLabel(character.gender)} · ${styleLabel(character.style)} · 所属：${ownerName} · 简介：${character.summary || '（暂无）'}`;
             return `
-                <article class="cps-character-card cps-gallery-card ${active ? 'is-active' : ''}" data-character-id="${htmlValue(character.id)}">
-                    <button type="button" class="cps-gallery-cover" data-action="character-select" data-id="${htmlValue(character.id)}" aria-expanded="${active ? 'true' : 'false'}" title="点击进入角色详情">
+                <article class="cps-character-card cps-gallery-card ${active ? 'is-active' : ''}" data-character-id="${htmlValue(character.id)}" data-bound-card="${htmlValue(characterBoundCardKey(character))}" title="${htmlValue(hoverTitle)}">
+                    <button type="button" class="cps-gallery-cover" data-action="character-select" data-id="${htmlValue(character.id)}" aria-expanded="${active ? 'true' : 'false'}" title="${htmlValue(hoverTitle)}">
                         ${coverUrl
         ? `<img class="cps-gallery-img" src="${htmlValue(coverUrl)}" alt="${htmlValue(character.name)} 封面" loading="lazy">`
-        : `<span class="cps-gallery-placeholder cps-gallery-placeholder-char"><span class="cps-gallery-initial">${htmlValue(initial)}</span><span class="cps-gallery-summary">${htmlValue(summary)}</span></span>`}
+        : `<span class="cps-gallery-placeholder cps-gallery-placeholder-char"><span class="cps-gallery-initial">${htmlValue(initial)}</span></span>`}
+                        ${showOwner ? `<span class="cps-card-owner" title="所属角色卡：${htmlValue(ownerName)}">${htmlValue(ownerName)}</span>` : ''}
                         <span class="cps-gallery-overlay">
                             <span class="cps-character-title">
                                 <b>${htmlValue(character.name)}</b>
                                 <span class="cps-badge cps-badge-gender">${htmlValue(genderLabel(character.gender))}</span>
-                                <span class="cps-badge cps-badge-style">${htmlValue(styleLabel(character.style))}</span>
+                                <span class="cps-badge cps-badge-style">${htmlValue(styleShort)}</span>
                             </span>
                             <span class="cps-gallery-stats"><span>👕 ${recommended.length}</span><span>·</span><span>🖼️ ${imageCount}</span></span>
-                            <span class="cps-gallery-sub">${htmlValue(summary)}</span>
                         </span>
                     </button>
                     <div class="cps-character-actions cps-gallery-actions">
@@ -8604,6 +9228,39 @@ export class PromptStudioApp {
     renderCharacterList() {
         const el = this.root?.querySelector('#cps-character-list');
         if (el) el.innerHTML = this.characterListHtml();
+    }
+
+    characterBoundCardOptionsHtml(character = null) {
+        const info = this.activeStCard || getActiveStCardInfo();
+        const currentKey = String(info.cardKey || '');
+        const selectedKey = characterBoundCardKey(character);
+        const options = [];
+        if (currentKey) {
+            options.push(`<option value="__current__" ${selectedKey === currentKey ? 'selected' : ''}>绑定到当前角色卡：${htmlValue(info.cardName || currentKey)}</option>`);
+        }
+        options.push(`<option value="" ${!selectedKey ? 'selected' : ''}>设为未绑定全局（所有角色卡通用）</option>`);
+        if (selectedKey && selectedKey !== currentKey) {
+            const owner = String(character?.boundCardName || '').trim() || selectedKey;
+            options.push(`<option value="${htmlValue(selectedKey)}" selected>保持原绑定：${htmlValue(owner)}</option>`);
+        }
+        return options.join('');
+    }
+
+    resolveBoundCardSelection(value, existing = null) {
+        const info = this.activeStCard || getActiveStCardInfo();
+        const raw = String(value ?? '__current__');
+        if (raw === '__current__') {
+            return { boundCardKey: info.cardKey || '', boundCardName: info.cardKey ? (info.cardName || '') : '' };
+        }
+        if (!raw) return { boundCardKey: '', boundCardName: '' };
+        const existingKey = characterBoundCardKey(existing);
+        if (existingKey && existingKey === raw) {
+            return { boundCardKey: existingKey, boundCardName: String(existing?.boundCardName || '').trim() };
+        }
+        if (info.cardKey && raw === info.cardKey) {
+            return { boundCardKey: raw, boundCardName: String(info.cardName || '').trim() };
+        }
+        return { boundCardKey: raw, boundCardName: String(existing?.boundCardKey === raw ? existing.boundCardName || '' : '').trim() };
     }
 
     characterBoundLorasHtml(character) {
@@ -8698,6 +9355,7 @@ export class PromptStudioApp {
                                 <label class="cps-field"><span>性别</span><select id="cps-char-detail-gender" class="cps-input cps-select">${CHARACTER_GENDERS.map((item) => `<option value="${item.id}" ${selectedValue(character.gender, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
                                 <label class="cps-field"><span>默认风格</span><select id="cps-char-detail-style" class="cps-input cps-select">${CHARACTER_STYLES.map((item) => `<option value="${item.id}" ${selectedValue(character.style, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
                                 <label class="cps-field"><span>来源</span><input class="cps-input" type="text" value="${htmlValue(character.sourceName || sourceTypeLabel(character.sourceType))}" readonly></label>
+                                <label class="cps-field"><span>所属角色卡</span><select id="cps-char-detail-bound-card" class="cps-input cps-select">${this.characterBoundCardOptionsHtml(character)}</select></label>
                                 <label class="cps-field cps-field-wide"><span>一句话简介</span><input id="cps-char-detail-summary" class="cps-input" type="text" value="${htmlValue(character.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
                                 <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）</span><textarea id="cps-char-detail-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(character.appearance)}</textarea></label>
                             </div>
@@ -8835,22 +9493,24 @@ export class PromptStudioApp {
         const url = preview?.blob ? this.trackUrl(preview.blob, this.wardrobeRenderUrls) : '';
         const partLabel = outfitPartLabel(outfit.category);
         const fullPrompt = outfitPromptText(outfit);
-        const promptText = truncateText(fullPrompt, 64);
+        const cardTitle = [outfit.name, partLabel, badge, fullPrompt].filter(Boolean).join(' · ');
         const promptOpen = this.expandedOutfitPromptIds.has(outfit.id);
         return `
-            <article class="cps-outfit-card cps-gallery-card ${selected ? 'is-selected' : ''} ${promptOpen ? 'is-prompt-open' : ''}" data-outfit-id="${htmlValue(outfit.id)}">
+            <article class="cps-outfit-card cps-gallery-card ${selected ? 'is-selected' : ''} ${promptOpen ? 'is-prompt-open' : ''}" data-outfit-id="${htmlValue(outfit.id)}" title="${htmlValue(cardTitle)}">
                 <div class="cps-gallery-cover-wrap">
-                    <button type="button" class="cps-gallery-cover" data-action="outfit-detail-open" data-id="${htmlValue(outfit.id)}" title="查看 / 编辑服装详情与预览图">
+                    <button type="button" class="cps-gallery-cover" data-action="outfit-detail-open" data-id="${htmlValue(outfit.id)}" title="${htmlValue(cardTitle)}">
                         ${url
         ? `<img class="cps-gallery-img" src="${htmlValue(url)}" alt="${htmlValue(outfit.name)} 预览" loading="lazy">`
         : `<span class="cps-gallery-placeholder cps-gallery-placeholder-outfit"><i class="fa-solid ${this.outfitPartIcon(outfit.category)}"></i><span>${htmlValue(partLabel)}</span></span>`}
-                        <span class="cps-gallery-overlay">
-                            <span class="cps-outfit-card-head"><b>${htmlValue(outfit.name)}</b><span class="cps-badge cps-badge-part">${htmlValue(partLabel)}</span></span>
-                            ${badge ? `<span class="cps-outfit-source">${htmlValue(badge)}</span>` : ''}
-                            <span class="cps-outfit-prompt" title="${htmlValue(fullPrompt)}">${htmlValue(promptText)}</span>
+                        <span class="cps-gallery-overlay cps-outfit-overlay">
+                            <span class="cps-outfit-prompt cps-outfit-overlay-name" title="${htmlValue(cardTitle)}">${htmlValue(outfit.name)}</span>
                         </span>
                     </button>
                     <button type="button" class="cps-outfit-select" data-action="outfit-mix-toggle" data-id="${htmlValue(outfit.id)}" aria-pressed="${selected ? 'true' : 'false'}" title="${selected ? '移出混搭槽' : '加入混搭槽'}"><i class="fa-solid ${selected ? 'fa-square-check' : 'fa-square'}"></i></button>
+                    <div class="cps-outfit-cover-actions">
+                        <button type="button" class="cps-icon-btn cps-icon-btn-sm cps-outfit-cover-btn" data-action="outfit-edit" data-id="${htmlValue(outfit.id)}" title="编辑服装" aria-label="编辑服装"><i class="fa-solid fa-pen"></i></button>
+                        <button type="button" class="cps-icon-btn cps-icon-btn-sm cps-outfit-cover-btn" data-action="outfit-delete" data-id="${htmlValue(outfit.id)}" title="删除服装" aria-label="删除服装"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
                 </div>
                 ${promptOpen ? `<div class="cps-outfit-prompt-full" data-prompt-panel="${htmlValue(outfit.id)}">
                     <div class="cps-outfit-prompt-full-text">${htmlValue(fullPrompt)}</div>
@@ -8863,8 +9523,6 @@ export class PromptStudioApp {
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">写入</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">替换</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-prompt-preview" data-id="${htmlValue(outfit.id)}" title="预览完整提示词" aria-expanded="${promptOpen ? 'true' : 'false'}"><i class="fa-solid fa-eye"></i>预览</button>
-                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-edit" data-id="${htmlValue(outfit.id)}" title="编辑服装"><i class="fa-solid fa-pen"></i>编辑</button>
-                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-delete" data-id="${htmlValue(outfit.id)}" title="删除服装"><i class="fa-solid fa-xmark"></i></button>
                 </div>
             </article>`;
     }
@@ -9351,6 +10009,7 @@ export class PromptStudioApp {
                         <div class="cps-quick-tool-left">
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-clear"><i class="fa-solid fa-eraser"></i>清空</button>
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-open-main"><i class="fa-solid fa-up-right-from-square"></i>切到主工作台细调</button>
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="story-prompt-open" title="读取最近酒馆剧情，联动角色库生成提示词"><i class="fa-solid fa-book-open"></i>剧情生词</button>
                         </div>
                         <div class="cps-quick-classify" id="cps-quick-classify">${this.quickClassifyHtml()}</div>
                     </div>
@@ -9618,6 +10277,10 @@ export class PromptStudioApp {
             });
             if (lora) boundLoras.push(lora);
         }
+        const boundCard = this.resolveBoundCardSelection(
+            this.root?.querySelector('#cps-char-detail-bound-card')?.value ?? '__current__',
+            character,
+        );
         const updated = normalizeCharacter({
             ...character,
             name,
@@ -9625,6 +10288,8 @@ export class PromptStudioApp {
             style: normalizeCharacterStyle(this.root?.querySelector('#cps-char-detail-style')?.value),
             summary: String(this.root?.querySelector('#cps-char-detail-summary')?.value || '').trim(),
             appearance,
+            boundCardKey: boundCard.boundCardKey,
+            boundCardName: boundCard.boundCardName,
             boundLoras,
             autoApplyBoundLoras: Boolean(this.root?.querySelector('#cps-char-auto-lora')?.checked),
             updatedAt: new Date().toISOString(),
@@ -10563,6 +11228,7 @@ export class PromptStudioApp {
         const sourceName = state.source === 'worldbook'
             ? (state.wiSelectedWorld || '酒馆世界书')
             : (state.fileName || '龙血玄黄·数据库');
+        const activeCard = this.activeStCard || getActiveStCardInfo();
         const now = new Date().toISOString();
         const workingCharacters = this.characters.map((character) => normalizeCharacter(character));
         const workingOutfits = this.outfits.map((outfit) => normalizeOutfit(outfit));
@@ -10604,6 +11270,10 @@ export class PromptStudioApp {
                 summary: String(rawChar.summary || '').trim(),
                 sourceType,
                 sourceName,
+                // Newly created characters default to the active SillyTavern card;
+                // existing characters keep their original binding.
+                boundCardKey: existing ? '' : activeCard.cardKey || '',
+                boundCardName: existing ? '' : (activeCard.cardKey ? activeCard.cardName || '' : ''),
                 recommendedOutfitIds: [],
                 createdAt: now,
                 updatedAt: now,

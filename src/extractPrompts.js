@@ -10,6 +10,7 @@ import {
     classifyOutfitPart,
     normalizeGender,
     normalizeOutfitPart,
+    stripOutfitWearingText,
 } from './wardrobe.js';
 
 export const EXTRACT_STYLES = Object.freeze([
@@ -286,4 +287,147 @@ export function parseStyleConversionResponse(raw) {
         .trim()
         .replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, '')
         .trim();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Story → prompt generation (links the character library / wardrobe)          */
+/* -------------------------------------------------------------------------- */
+
+export const STORY_PROMPT_MARKER = '[CPS_STORY_PROMPT]';
+export const STORY_PROMPT_INPUT_MARKER = '[CPS_STORY_PROMPT_INPUT]';
+export const STORY_OUTFIT_CATEGORIES = Object.freeze([...OUTFIT_PART_IDS]);
+
+/**
+ * System prompt for "generate prompt from current SillyTavern story".
+ * The model returns a strict JSON analysis; the extension itself force-reads
+ * stored appearances / outfits from IndexedDB afterwards.
+ */
+export function buildStoryPromptSystemPrompt({ style = 'moss', allowAllCharacters = false } = {}) {
+    const spec = getExtractStyle(style);
+    const lines = [
+        STORY_PROMPT_MARKER,
+        '你是 SillyTavern 提示词工作台的「剧情生词引擎」。',
+        '你的任务：阅读最近的聊天剧情，结合给出的角色库与服装库索引，分析本段剧情中出场的角色、他们的穿着以及画面场景，并输出严格 JSON。',
+        '',
+        '## 核心规则（必须遵守）',
+        '1. 只根据聊天剧情里实际出场或被明确提及的角色输出 characters，不要把无关角色写进来；剧情里没有出现任何有名有姓的角色时 characters 返回空数组。',
+        '2. 优先复用角色库：如果剧情中的人物与「角色库索引」里的某个角色是同一个人（姓名相同、译名一致或明显指代），必须把该角色的 id 原样填进 matchedCharacterId，name 填库内角色名。不要改写、不要重新生成该角色的 appearance（可留空字符串）。',
+        '3. 新角色：只有当人物不在角色库索引里时，matchedCharacterId 才留空字符串，并填写 name、gender、summary（一句话中文简介）与 appearance（仅外貌：五官、脸型、发质发色、瞳色、年龄感、体型、肤色，严禁任何衣物词）。',
+        '4. 服装优先复用：如果剧情中角色的穿着与「推荐服装索引」里的某件服装一致，把该服装 id 填进 matchedOutfitId；若剧情描写了不同或全新的穿着，matchedOutfitId 留空，并在 clothingPrompt 写该人物当前穿着的英文服装名词短语（纯服装名词短语，小写，末尾无句号，严禁人称代词 / wearing / dressed in / 人物身体词）。',
+        '5. 新服装：当 clothingPrompt 非空且未命中已有服装时，尽量补充 newOutfitName（简短中文服装名）与 newOutfitCategory（只能是 ' + STORY_OUTFIT_CATEGORIES.join(' | ') + ' 之一）；命中已有服装时两者留空字符串。',
+        '6. scenePrompt 只写当前剧情的姿势动作、表情眼神、人物互动、背景环境、光影氛围、镜头景别，使用英文；严禁在 scenePrompt 中重复描写人物外貌或衣服，也不要写人物姓名。',
+        '7. 如果额外画面补充要求只画某个角色或某个景别，请据此调整出场角色列表与 scenePrompt。',
+        `8. 输出风格：${spec.label} —— ${spec.description}`,
+        ...spec.rules.map((rule) => `   - ${rule}`),
+        ...(spec.id === 'moss'
+            ? [
+                '',
+                '## MOSS 自然语言规范（appearance / clothingPrompt / scenePrompt 必须逐条遵守）',
+                ...MOSS_EXTRACTION_RULES.map((rule) => `   - ${rule}`),
+            ]
+            : []),
+        allowAllCharacters
+            ? '9. 角色库匹配范围：当前角色卡绑定角色 + 全部角色库角色，匹配到任意一个都必须复用其 id。'
+            : '9. 角色库匹配范围：优先匹配当前角色卡绑定角色；若姓名在全部角色库中存在精确同名角色也可以复用其 id。',
+        '',
+        '## 输出格式（严格 JSON，不要 markdown 代码块，不要任何解释）',
+        '{"sceneSummary":"一句话中文画面说明","characters":[{"matchedCharacterId":"","name":"角色名","gender":"female|male|other","summary":"仅新角色需要的一句话中文简介","appearance":"仅当 matchedCharacterId 为空时生成的外貌英文描述","matchedOutfitId":"","clothingPrompt":"该人物在当前剧情中的具体穿着英文短语","newOutfitName":"","newOutfitCategory":"set|top|bottom|dress|outerwear|underwear|footwear|accessory"}],"scenePrompt":"当前剧情的姿势动作、表情眼神、人物互动、背景环境、光影氛围、镜头景别英文描述"}',
+        '',
+        '如果剧情中没有可分析的画面，返回 {"sceneSummary":"","characters":[],"scenePrompt":""}。',
+    ];
+    return lines.join('\n');
+}
+
+/**
+ * User prompt with compact character / outfit indexes and the chat excerpt.
+ */
+export function buildStoryPromptUserPrompt({
+    excerpt = '',
+    characters = [],
+    outfits = [],
+    extra = '',
+    characterName = '',
+    style = 'moss',
+} = {}) {
+    const spec = getExtractStyle(style);
+    const charLines = (characters || []).map((item) => {
+        const id = cleanText(item?.id);
+        const name = cleanText(item?.name);
+        const gender = cleanText(item?.gender) || 'other';
+        const summary = cleanText(item?.summary).replace(/\s+/g, ' ').slice(0, 120);
+        const card = cleanText(item?.boundCardName);
+        return `- id: ${id} | name: ${name} | gender: ${gender}${summary ? ` | summary: ${summary}` : ''}${card ? ` | card: ${card}` : ''}`;
+    });
+    const outfitLines = (outfits || []).map((item) => `- id: ${cleanText(item?.id)} | name: ${cleanText(item?.name)}`);
+    return [
+        STORY_PROMPT_INPUT_MARKER,
+        '请阅读以下聊天剧情并输出剧情分析 JSON：',
+        '',
+        `当前酒馆角色卡 / 群聊：${cleanText(characterName) || '未选择'}`,
+        `目标输出风格：${spec.label}`,
+        `额外画面补充：${cleanText(extra) || '无'}`,
+        '',
+        '## 角色库索引（优先复用这些 id 与已保存外貌）',
+        charLines.length ? charLines.join('\n') : '（角色库为空）',
+        '',
+        '## 推荐服装索引（剧情穿着一致时优先复用这些 id）',
+        outfitLines.length ? outfitLines.join('\n') : '（暂无推荐服装）',
+        '',
+        '## 最近聊天剧情',
+        cleanText(excerpt) || '（无聊天内容）',
+        '',
+        '只输出 JSON。',
+    ].join('\n');
+}
+
+function normalizeStoryCharacter(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const name = cleanText(raw.name || raw.characterName || raw.character || '');
+    const matchedCharacterId = cleanText(raw.matchedCharacterId || raw.characterId || raw.matched_character_id || '');
+    if (!name && !matchedCharacterId) return null;
+    const clothingRaw = cleanText(raw.clothingPrompt || raw.clothing || raw.outfitPrompt || '');
+    const clothingPrompt = clothingRaw
+        ? stripOutfitWearingText(clothingRaw).replace(/[\s.,;，。；、]+$/g, '').trim()
+        : '';
+    const newOutfitName = cleanText(raw.newOutfitName || raw.outfitName || '');
+    const rawCategory = cleanText(raw.newOutfitCategory || raw.outfitCategory || '').toLowerCase();
+    let newOutfitCategory = '';
+    if (clothingPrompt || newOutfitName) {
+        if (OUTFIT_PART_IDS.includes(rawCategory)) {
+            newOutfitCategory = rawCategory;
+        } else {
+            const guessed = classifyOutfitPart(`${newOutfitName} ${clothingPrompt}`);
+            newOutfitCategory = OUTFIT_PART_IDS.includes(guessed) ? guessed : normalizeOutfitPart(rawCategory, 'set');
+        }
+    }
+    return {
+        matchedCharacterId,
+        name,
+        gender: normalizeGender(raw.gender || 'other'),
+        summary: cleanText(raw.summary || raw.intro || ''),
+        appearance: cleanText(raw.appearance || raw.looks || ''),
+        matchedOutfitId: cleanText(raw.matchedOutfitId || raw.outfitId || raw.matched_outfit_id || ''),
+        clothingPrompt,
+        newOutfitName: newOutfitName || (clothingPrompt ? clothingPrompt.split(/\s+/).slice(0, 4).join(' ') : ''),
+        newOutfitCategory,
+    };
+}
+
+/**
+ * Normalizes a parsed story-prompt JSON object into a predictable shape.
+ */
+export function normalizeStoryPromptResult(data) {
+    const source = data && typeof data === 'object' ? data : {};
+    const characters = (Array.isArray(source.characters) ? source.characters : [])
+        .map((item) => normalizeStoryCharacter(item))
+        .filter(Boolean);
+    return {
+        sceneSummary: cleanText(source.sceneSummary || source.summary || ''),
+        characters,
+        scenePrompt: cleanText(source.scenePrompt || source.prompt || ''),
+    };
+}
+
+export function parseStoryPromptResponse(raw) {
+    return normalizeStoryPromptResult(extractJsonObject(raw));
 }

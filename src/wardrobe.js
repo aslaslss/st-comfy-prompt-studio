@@ -46,6 +46,7 @@ export const CHARACTER_SOURCE_TYPES = Object.freeze([
     { id: 'worldbook', label: '世界书' },
     { id: 'shujuku', label: '龙血玄黄数据库' },
     { id: 'manual', label: '手动' },
+    { id: 'story', label: '剧情生成' },
 ]);
 
 export function makeWardrobeId(prefix = 'wardrobe') {
@@ -284,10 +285,43 @@ export function classifyOutfitPart(text) {
 /* Normalization                                                               */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Normalizes a SillyTavern character-card binding key.
+ * Single chat: `card:${avatar}` (falls back to `card:${name}` when the card
+ * has no avatar); group chat: `group:${groupId}`; empty string = unbound.
+ */
+export function normalizeStCardKey(value) {
+    const raw = String(value ?? '').trim();
+    if (!raw) return '';
+    if (/^(?:card|group):/i.test(raw)) return raw;
+    return `card:${raw}`;
+}
+
+/**
+ * Builds the binding key from SillyTavern context parts. Never uses the
+ * volatile `characterId` array index.
+ */
+export function buildStCardKey({ avatar = '', name = '', groupId = null } = {}) {
+    const gid = groupId === null || groupId === undefined ? '' : String(groupId).trim();
+    if (gid) return `group:${gid}`;
+    const label = String(avatar || '').trim() || String(name || '').trim();
+    return label ? `card:${label}` : '';
+}
+
+export function characterBoundCardKey(character) {
+    return normalizeStCardKey(character?.boundCardKey);
+}
+
+/** Counts characters whose `boundCardKey` is empty (legacy / global). */
+export function countUnboundCharacters(characters) {
+    return (characters || []).filter((character) => !characterBoundCardKey(character)).length;
+}
+
 export function normalizeCharacter(raw = {}) {
     const source = raw && typeof raw === 'object' ? raw : {};
     const now = new Date().toISOString();
     const recommended = Array.isArray(source.recommendedOutfitIds) ? source.recommendedOutfitIds : [];
+    const boundCardKey = normalizeStCardKey(source.boundCardKey);
     return {
         id: String(source.id || makeWardrobeId('char')),
         name: String(source.name || '未命名角色').trim() || '未命名角色',
@@ -297,6 +331,8 @@ export function normalizeCharacter(raw = {}) {
         summary: String(source.summary || '').trim(),
         sourceType: normalizeCharacterSourceType(source.sourceType),
         sourceName: String(source.sourceName || '').trim(),
+        boundCardKey,
+        boundCardName: boundCardKey ? String(source.boundCardName || '').trim() : '',
         recommendedOutfitIds: Array.from(new Set(recommended.map((id) => String(id || '').trim()).filter(Boolean))),
         boundLoras: normalizeBoundLoras(source.boundLoras),
         autoApplyBoundLoras: source.autoApplyBoundLoras === true,
@@ -490,13 +526,27 @@ export function recommendedOutfitsFor(character, outfits) {
     return result;
 }
 
-export function filterCharacters(characters, { gender = 'all', style = 'all', query = '' } = {}) {
+/**
+ * Filters characters by gender / style / query / character-card binding.
+ * `cardKey`: `'all'` or empty skips card filtering; `'__unbound__'` matches
+ * characters with an empty `boundCardKey`; otherwise exact `boundCardKey`.
+ */
+export function filterCharacters(characters, { gender = 'all', style = 'all', query = '', cardKey = '' } = {}) {
     const needle = String(query || '').trim().toLowerCase();
+    const scope = String(cardKey || '').trim();
     return (characters || []).filter((character) => {
         if (gender && gender !== 'all' && character.gender !== gender) return false;
         if (style && style !== 'all' && character.style !== style) return false;
+        if (scope && scope !== 'all') {
+            const key = characterBoundCardKey(character);
+            if (scope === '__unbound__') {
+                if (key) return false;
+            } else if (key !== normalizeStCardKey(scope)) {
+                return false;
+            }
+        }
         if (!needle) return true;
-        const haystack = `${character.name || ''} ${character.summary || ''} ${character.appearance || ''} ${character.sourceName || ''}`.toLowerCase();
+        const haystack = `${character.name || ''} ${character.summary || ''} ${character.appearance || ''} ${character.sourceName || ''} ${character.boundCardName || ''}`.toLowerCase();
         return haystack.includes(needle);
     });
 }
@@ -570,6 +620,10 @@ export function mergeCharacterWithExisting(existing, incoming, mode = 'append', 
             id: base.id,
             createdAt: base.createdAt,
             updatedAt,
+            // Extraction never clears an existing card binding unless the
+            // incoming payload explicitly carries a new binding.
+            boundCardKey: patch.boundCardKey || base.boundCardKey,
+            boundCardName: patch.boundCardKey ? patch.boundCardName : base.boundCardName,
             recommendedOutfitIds: mergedIds,
         });
     }
