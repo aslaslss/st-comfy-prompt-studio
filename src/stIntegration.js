@@ -11,6 +11,11 @@
  */
 import { cleanLlmTagOutput, normalizeTagKey } from './promptParser.js';
 import { getTranslationSettings } from './profileManager.js';
+import {
+    buildStoryPromptSystemPrompt,
+    buildStoryPromptUserPrompt,
+    parseStoryPromptResponse,
+} from './extractPrompts.js';
 
 export class IntegrationError extends Error {
     constructor(message, { code = 'integration', hint = '', cause = null } = {}) {
@@ -54,6 +59,89 @@ export function getCharacterName() {
         ? ctx.characters[ctx.characterId]
         : null;
     return character?.name || '角色';
+}
+
+/**
+ * Reads the currently active SillyTavern character card / group chat.
+ *
+ * The binding key never uses the volatile `characterId` array index:
+ *  - single chat: `card:${char.avatar}` (falls back to `card:${char.name}`)
+ *  - group chat:  `group:${groupId}`
+ *  - no context:  `''`
+ *
+ * @returns {{cardKey: string, cardName: string, kind: 'card'|'group'|'none', avatar: string}}
+ */
+export function getActiveStCardInfo() {
+    const ctx = getSTContext();
+    if (!ctx) return { cardKey: '', cardName: '', kind: 'none', avatar: '' };
+    const gid = ctx.groupId;
+    if (gid !== null && gid !== undefined && String(gid).trim() !== '') {
+        const idText = String(gid).trim();
+        const group = Array.isArray(ctx.groups)
+            ? ctx.groups.find((item) => String(item?.id) === idText)
+            : null;
+        const groupName = String(group?.name || '').trim() || '群聊';
+        return { cardKey: `group:${idText}`, cardName: groupName, kind: 'group', avatar: '' };
+    }
+    let character = null;
+    if (Array.isArray(ctx.characters) && ctx.characterId !== undefined && ctx.characterId !== null) {
+        character = ctx.characters[ctx.characterId] || null;
+    }
+    const avatar = String(character?.avatar || '').trim();
+    const charName = String(character?.name || '').trim();
+    const fallbackName = String(ctx.name2 || '').trim();
+    const name = charName || fallbackName;
+    const keyPart = avatar || charName || fallbackName;
+    if (!keyPart) return { cardKey: '', cardName: name || '未选择角色卡', kind: 'none', avatar: '' };
+    return {
+        cardKey: `card:${keyPart}`,
+        cardName: name || keyPart,
+        kind: 'card',
+        avatar,
+    };
+}
+
+/**
+ * Subscribes to SillyTavern character-card / chat switches.
+ * Listens to CHAT_CHANGED and (when available) CHARACTER_SELECTED.
+ * @param {(info: object, args: any[]) => void} handler
+ * @returns {() => void} unsubscribe
+ */
+export function subscribeStCardChanges(handler) {
+    const ctx = getSTContext();
+    const source = ctx?.eventSource;
+    if (!source || typeof source.on !== 'function' || typeof handler !== 'function') {
+        return () => {};
+    }
+    const types = ctx.eventTypes || ctx.event_types || {};
+    const chatChanged = types.CHAT_CHANGED ?? 'chat_changed';
+    const characterSelected = types.CHARACTER_SELECTED ?? 'character_selected';
+    const events = [chatChanged];
+    if (characterSelected && characterSelected !== chatChanged) events.push(characterSelected);
+    const listener = (...args) => {
+        try {
+            handler(getActiveStCardInfo(), args);
+        } catch (error) {
+            console.warn('[Comfy Prompt Studio] card change handler failed', error);
+        }
+    };
+    for (const eventName of events) {
+        try {
+            source.on(eventName, listener);
+        } catch (error) {
+            console.warn('[Comfy Prompt Studio] subscribe card event failed', eventName, error);
+        }
+    }
+    return () => {
+        for (const eventName of events) {
+            try {
+                if (typeof source.off === 'function') source.off(eventName, listener);
+                else if (typeof source.removeListener === 'function') source.removeListener(eventName, listener);
+            } catch {
+                // ignore unsubscribe errors
+            }
+        }
+    };
 }
 
 export function getLatestChatMessageText() {
@@ -918,6 +1006,64 @@ export async function aiComposeTags({ chatCount = 6, libraryTags = [], currentTa
         cutoff: allowed.length > limited.length
             ? `标签库有 ${allowed.length} 个，AI 只读取了前 ${limited.length} 个以避免超长提示词。`
             : '',
+    };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Story → prompt generation (character library aware)                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Single structured AI analysis of the recent chat + character/outfit indexes.
+ * Always routed through `requestAiCompletion` (secondary API first).
+ *
+ * @returns {Promise<{sceneSummary:string, characters:object[], scenePrompt:string, raw:string, messages:object[], excerpt:string, characterName:string}>}
+ */
+export async function generateStoryPrompt({
+    chatCount = 6,
+    style = 'moss',
+    characters = [],
+    outfits = [],
+    extra = '',
+    allowAllCharacters = false,
+    config = null,
+    hooks = null,
+} = {}) {
+    const { excerpt, messages, characterName } = getRecentChatExcerpt(chatCount);
+    if (!excerpt) {
+        throw new IntegrationError('当前聊天没有可用消息，无法读取剧情。', {
+            code: 'no-chat',
+            hint: '请先在 SillyTavern 中打开一段包含对话的聊天记录。',
+        });
+    }
+    const systemPrompt = buildStoryPromptSystemPrompt({ style, allowAllCharacters });
+    const userPrompt = buildStoryPromptUserPrompt({
+        excerpt,
+        characters,
+        outfits,
+        extra,
+        characterName,
+        style,
+    });
+    const cfg = config || getTranslationSettings();
+    const raw = await requestAiCompletion({
+        systemPrompt,
+        userPrompt,
+        temperature: 0.4,
+        maxTokens: 1800,
+        taskName: '按剧情生成提示词',
+        config: cfg,
+        responseLength: 1500,
+        quietName: 'Comfy Prompt Studio Story Prompt',
+        hooks,
+    });
+    const parsed = parseStoryPromptResponse(raw);
+    return {
+        ...parsed,
+        raw,
+        messages,
+        excerpt,
+        characterName,
     };
 }
 

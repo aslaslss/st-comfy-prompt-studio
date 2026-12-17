@@ -8343,3 +8343,571 @@ html body.cps-light-theme .cps-dialog-overlay .cps-extract-prompt-entry .cps-met
         flex: 1 1 100%;
     }
 }
+
+/* ==========================================================================
+   Turn 13: compact wardrobe cards · card-bound character library ·
+   story → prompt dialog
+   ========================================================================== */
+
+/* ---- compact 3:4 grids ---- */
+
+.cps-character-list.cps-gallery-grid {
+    grid-template-columns: repeat(auto-fill, minmax(132px, 156px)) !important;
+    gap: 11px;
+    padding: 12px 14px;
+    justify-content: start;
+}
+
+.cps-outfit-list.cps-gallery-grid,
+.cps-outfit-list.cps-gallery-grid.cps-gallery-grid-sm,
+#cps-outfit-closet-list.cps-gallery-grid {
+    grid-template-columns: repeat(auto-fill, minmax(118px, 138px)) !important;
+    gap: 9px;
+    justify-content: start;
+}
+
+.cps-outfit-list.cps-gallery-grid {
+    padding: 4px 14px 14px;
+    max-height: none;
+    overflow: visible;
+}
+
+.cps-detail-block .cps-outfit-list.cps-gallery-grid {
+    padding: 8px 0 0;
+    max-height: 460px;
+    overflow-y: auto;
+}
+
+.cps-character-card.cps-gallery-card,
+.cps-outfit-card.cps-gallery-card {
+    border-radius: 12px;
+    min-height: 0;
+}
+
+/* ---- compact placeholder faces ---- */
+
+.cps-gallery-placeholder-char {
+    padding: 10px 8px 27%;
+    gap: 4px;
+}
+
+.cps-gallery-placeholder-char .cps-gallery-initial {
+    width: 38px;
+    height: 38px;
+    font-size: 17px;
+}
+
+.cps-gallery-placeholder-outfit {
+    padding: 10px 8px 30px;
+    gap: 4px;
+}
+
+.cps-gallery-placeholder-outfit i {
+    font-size: 22px;
+}
+
+.cps-gallery-placeholder-outfit span {
+    font-size: 10px;
+    line-height: 1.2;
+}
+
+/* ---- character card: compact 2-line info bar (22%~28% of card height) ---- */
+
+.cps-character-card .cps-gallery-overlay {
+    height: 26%;
+    box-sizing: border-box;
+    justify-content: flex-end;
+    gap: 1px;
+    padding: 12px 7px 5px;
+    background-color: rgba(8, 11, 16, 0.6);
+    background-image: linear-gradient(180deg, rgba(8, 11, 16, 0) 0%, rgba(8, 11, 16, 0.45) 45%, rgba(8, 11, 16, 0.78) 100%);
+    overflow: hidden;
+}
+
+.cps-character-card .cps-gallery-overlay .cps-character-title {
+    flex-wrap: nowrap;
+    gap: 3px;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.cps-character-card .cps-gallery-overlay .cps-character-title b {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cps-character-card .cps-gallery-overlay .cps-badge {
+    flex: 0 0 auto;
+    padding: 1px 4px;
+    font-size: 9px;
+    line-height: 1.2;
+    white-space: nowrap;
+}
+
+.cps-character-card .cps-gallery-overlay .cps-gallery-stats {
+    gap: 3px;
+    font-size: 10px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cps-character-card .cps-gallery-actions {
+    top: 5px;
+    right: 5px;
+    gap: 3px;
+    padding: 0;
+}
+
+.cps-character-card .cps-gallery-actions .cps-icon-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    font-size: 10px;
+}
+
+.cps-card-owner {
+    position: absolute;
+    top: 5px;
+    left: 5px;
+    z-index: 1;
+    max-width: calc(100% - 58px);
+    padding: 2px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(8, 11, 16, 0.62);
+    color: #fff;
+    font-size: 9px;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+
+/* ---- outfit card: 28px single-line name bar + round corner actions ---- */
+
+.cps-outfit-card .cps-gallery-overlay.cps-outfit-overlay {
+    height: 28px;
+    box-sizing: border-box;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0;
+    padding: 0 7px;
+    background-color: rgba(8, 11, 16, 0.55);
+    background-image: linear-gradient(180deg, rgba(8, 11, 16, 0.05) 0%, rgba(8, 11, 16, 0.62) 55%, rgba(8, 11, 16, 0.82) 100%);
+    overflow: hidden;
+}
+
+.cps-outfit-card .cps-gallery-overlay .cps-outfit-overlay-name,
+.cps-outfit-card .cps-gallery-overlay .cps-outfit-prompt {
+    display: block;
+    width: 100%;
+    margin: 0;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    -webkit-line-clamp: unset;
+    -webkit-box-orient: unset;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+.cps-outfit-cover-actions {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    z-index: 2;
+    display: flex;
+    gap: 3px;
+}
+
+.cps-outfit-cover-btn {
+    appearance: none;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(8, 11, 16, 0.62);
+    color: #fff;
+    font-size: 10px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.cps-outfit-cover-btn:hover {
+    background: rgba(8, 11, 16, 0.86);
+    color: #fff;
+}
+
+.cps-outfit-card .cps-outfit-select {
+    top: 5px;
+    left: 5px;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    font-size: 13px;
+}
+
+.cps-outfit-card-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 3px;
+    padding: 5px 6px 6px;
+    border-top: 1px solid var(--cps-line-soft);
+    background: var(--cps-panel-2);
+}
+
+.cps-outfit-card-actions .cps-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 3px 5px;
+    font-size: 11px;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cps-outfit-card.is-prompt-open .cps-outfit-prompt-full {
+    border-top: 1px solid var(--cps-line-soft);
+}
+
+/* ---- card scope segmented control + unbound banner ---- */
+
+.cps-card-scope-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 999px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-3);
+}
+
+.cps-scope-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--cps-ink-soft);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.cps-scope-btn:hover {
+    color: var(--cps-ink);
+    background: var(--cps-accent-soft);
+}
+
+.cps-scope-btn.is-active {
+    background: var(--cps-accent);
+    color: var(--cps-accent-ink);
+    font-weight: 600;
+}
+
+.cps-unbound-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+    margin: 0 14px 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--cps-line);
+    border-radius: 10px;
+    background: var(--cps-accent-soft);
+    color: var(--cps-ink-soft);
+    font-size: 12px;
+    line-height: 1.35;
+}
+
+.cps-unbound-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.cps-unbound-text i {
+    color: var(--cps-accent-strong);
+}
+
+.cps-unbound-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+/* ---- editor toolbar story button ---- */
+
+.cps-tool.cps-tool-story {
+    border-color: var(--cps-accent);
+    color: var(--cps-accent-strong);
+    font-weight: 600;
+}
+
+.cps-tool.cps-tool-story:hover {
+    background: var(--cps-accent-soft);
+    color: var(--cps-accent-strong);
+}
+
+/* ---- story prompt dialog ---- */
+
+.cps-story-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cps-story-config {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--cps-line-soft);
+    border-radius: 12px;
+    background: var(--cps-bg-raised);
+}
+
+.cps-story-config-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+}
+
+.cps-story-config-row .cps-inline-field {
+    flex-wrap: nowrap;
+    white-space: nowrap;
+}
+
+.cps-story-count-quick {
+    display: inline-flex;
+    gap: 4px;
+}
+
+.cps-story-checks {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.cps-story-config .cps-story-extra-field {
+    margin: 0;
+}
+
+.cps-story-scope-field {
+    flex-direction: row !important;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.cps-story-scope-field select {
+    max-width: 100%;
+}
+
+.cps-story-excerpt-wrap summary {
+    margin-bottom: 4px;
+    color: var(--cps-ink-soft);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.cps-story-results {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    min-height: 80px;
+    padding: 10px;
+    border: 1px solid var(--cps-line-soft);
+    border-radius: 12px;
+    background: var(--cps-bg-raised);
+}
+
+.cps-story-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.cps-story-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cps-story-badge {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.cps-story-badge.is-library {
+    background: #173a26;
+    border-color: #2f6f48;
+    color: #9be6ad;
+}
+
+.cps-story-badge.is-created {
+    background: #15304d;
+    border-color: #2f5f8f;
+    color: #a3ceff;
+    cursor: pointer;
+}
+
+.cps-story-badge.is-created:hover {
+    background: #1c3d61;
+    color: #c9e3ff;
+}
+
+.cps-story-badge.is-inline {
+    background: var(--cps-panel-3);
+    border-color: var(--cps-line);
+    color: var(--cps-ink-soft);
+}
+
+.cps-story-final-field {
+    margin: 0;
+}
+
+.cps-story-final-field textarea {
+    min-height: 96px;
+    resize: vertical;
+    font-family: var(--cps-mono);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.cps-story-result-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    margin: 2px -18px -16px;
+    padding: 10px 18px 16px;
+    background: var(--cps-panel);
+    border-top: 1px solid var(--cps-line-soft);
+}
+
+/* ---- light theme contrast for new UI ---- */
+
+html body.cps-light-theme .cps-dialog-overlay .cps-story-badge.is-library,
+html body .cps-overlay.cps-theme-light .cps-story-badge.is-library {
+    background: #e3f3e7;
+    border-color: #9ccfae;
+    color: #175c2c;
+}
+
+html body.cps-light-theme .cps-dialog-overlay .cps-story-badge.is-created,
+html body .cps-overlay.cps-theme-light .cps-story-badge.is-created {
+    background: #e4effb;
+    border-color: #9dc1e6;
+    color: #154a7a;
+}
+
+html body.cps-light-theme .cps-dialog-overlay .cps-story-badge.is-created:hover,
+html body .cps-overlay.cps-theme-light .cps-story-badge.is-created:hover {
+    background: #d5e6f8;
+    color: #103a60;
+}
+
+html body.cps-light-theme .cps-dialog-overlay .cps-story-summary .cps-meta,
+html body.cps-light-theme .cps-dialog-overlay .cps-story-excerpt-wrap summary,
+html body.cps-light-theme .cps-dialog-overlay .cps-story-config .cps-meta,
+html body .cps-overlay.cps-theme-light .cps-story-summary .cps-meta,
+html body .cps-overlay.cps-theme-light .cps-story-excerpt-wrap summary,
+html body .cps-overlay.cps-theme-light .cps-story-config .cps-meta {
+    color: #3a4352;
+}
+
+/* ---- mobile: compact auto-fill columns ---- */
+
+@media (max-width: 768px) {
+    .cps-character-list.cps-gallery-grid {
+        grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)) !important;
+        gap: 8px;
+        padding: 10px;
+    }
+
+    .cps-outfit-list.cps-gallery-grid,
+    .cps-outfit-list.cps-gallery-grid.cps-gallery-grid-sm,
+    #cps-outfit-closet-list.cps-gallery-grid {
+        grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)) !important;
+        gap: 8px;
+        padding: 8px 10px 10px;
+    }
+
+    .cps-detail-block .cps-outfit-list.cps-gallery-grid {
+        grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)) !important;
+        gap: 8px;
+        padding: 8px 0 0;
+    }
+
+    .cps-outfit-card-actions {
+        gap: 3px;
+        padding: 4px 5px 5px;
+    }
+
+    .cps-outfit-card-actions .cps-btn {
+        padding: 3px 4px;
+        font-size: 10.5px;
+    }
+
+    .cps-character-card .cps-gallery-overlay {
+        padding: 10px 6px 4px;
+    }
+
+    .cps-card-scope-seg {
+        flex: 1 1 100%;
+    }
+
+    .cps-scope-btn {
+        flex: 1 1 auto;
+        justify-content: center;
+    }
+
+    .cps-unbound-banner {
+        margin: 0 10px 8px;
+    }
+}
