@@ -869,6 +869,57 @@ export class PromptStudioApp {
         return Array.isArray(list) ? list : [];
     }
 
+    openLibraryMobileMenu(anchorEl) {
+        const ui = this.uiState();
+        const size = ui.tagSize || 'md';
+        const html = `
+            <div class="cps-lib-manage-sheet">
+                <div class="cps-lib-manage-grid">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="open-add-tag"><i class="fa-solid fa-plus" aria-hidden="true"></i>添加Tag</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="batch-import"><i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i>导入Tag</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="share-tags"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i>分享Tag</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="batch-delete"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>批量删除</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="toggle-edit-mode" id="cps-edit-mode-btn-sheet"><i class="fa-solid fa-${ui.editMode ? 'check' : 'pen-to-square'}" aria-hidden="true"></i>${ui.editMode ? '退出编辑' : '编辑模式'}</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="category-add"><i class="fa-solid fa-plus" aria-hidden="true"></i>添加分类</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="category-manage"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i>管理分类</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="open-packs"><i class="fa-solid fa-box-open" aria-hidden="true"></i>词库包</button>
+                </div>
+                <div class="cps-lib-manage-row">
+                    <label class="cps-check cps-check-compact">
+                        <input type="checkbox" data-bind="ui.showTagImages" data-bind-type="boolean" ${ui.showTagImages ? 'checked' : ''}>
+                        <span>显示示意图</span>
+                    </label>
+                    <label class="cps-inline-field cps-tag-size-field">
+                        <span>标签尺寸</span>
+                        <select class="cps-input cps-select cps-select-sm" data-select-action="tag-size-set" aria-label="标签尺寸">
+                            <option value="sm" ${size === 'sm' ? 'selected' : ''}>小</option>
+                            <option value="md" ${size === 'md' ? 'selected' : ''}>中</option>
+                            <option value="lg" ${size === 'lg' ? 'selected' : ''}>大</option>
+                        </select>
+                    </label>
+                </div>
+            </div>`;
+        const pop = this.openDirectorPopover?.('library-manage', anchorEl, html);
+        if (!pop) return;
+        const closeActs = new Set(['open-add-tag', 'batch-import', 'share-tags', 'batch-delete', 'toggle-edit-mode', 'category-add', 'category-manage', 'open-packs']);
+        pop.addEventListener('click', (ev) => {
+            const btn = ev.target.closest?.('[data-action]');
+            if (!btn) return;
+            ev.preventDefault();
+            const act = btn.dataset.action;
+            if (closeActs.has(act)) this.closeDirectorPopover?.();
+            this.executeAction(act, btn, ev);
+        });
+        pop.addEventListener('change', (ev) => {
+            this.onRootChange(ev);
+            const editBtn = pop.querySelector('#cps-edit-mode-btn-sheet');
+            if (editBtn) {
+                const on = Boolean(this.uiState().editMode);
+                editBtn.innerHTML = `<i class="fa-solid fa-${on ? 'check' : 'pen-to-square'}" aria-hidden="true"></i>${on ? '退出编辑' : '编辑模式'}`;
+            }
+        });
+    }
+
     applyShellState() {
         if (!this.root) return;
         const ui = this.uiState();
@@ -1174,7 +1225,7 @@ export class PromptStudioApp {
         }
         const count = this.root.querySelector('#cps-editor-count');
         if (count) {
-            count.textContent = `编辑区 ${this.editorTags.length} 项${scratch.length ? ` · 暂存 ${scratch.length} 项` : ''}${this.editorTokensHint ? ` · ${this.editorTokensHint}` : ''}`;
+            count.textContent = `编辑区 ${this.editorTags.length} 项${scratch.length ? ` · 暂存 ${scratch.length} 项` : ''}`;
         }
         const token = this.root.querySelector('#cps-token-count');
         if (token) {
@@ -1280,10 +1331,18 @@ export class PromptStudioApp {
         const useMossSlots = isMoss && mossSlotItems.length > 0;
         const items = useMossSlots ? mossSlotItems : tagItems;
         const summary = summarizeGlossary(items);
+        const mobile = Boolean(this.isMobileViewport?.());
         if (summaryEl) {
-            summaryEl.textContent = useMossSlots
-                ? (items.length ? `${summary.text} · 扫描三槽实时对照` : '三槽为空')
-                : summary.text;
+            if (mobile) {
+                const compact = items.length
+                    ? `${summary.known} 已对照${summary.unknown ? ` / ${summary.unknown} 未收录` : ''}${summary.disabled ? ` / ${summary.disabled} 已禁用` : ''}`
+                    : '空';
+                summaryEl.textContent = `(${compact})`;
+            } else {
+                summaryEl.textContent = useMossSlots
+                    ? (items.length ? `${summary.text} · 扫描三槽实时对照` : '三槽为空')
+                    : summary.text;
+            }
         }
         this.renderDirectorSmartFooter?.(summary);
         if (!items.length) {
@@ -1293,18 +1352,24 @@ export class PromptStudioApp {
             this.renderDirectorBilingual?.();
             return;
         }
+        const GLOSSARY_MOBILE_CAP = 12;
+        const truncated = mobile && !this.glossaryChipsExpanded && items.length > GLOSSARY_MOBILE_CAP;
+        const visibleItems = truncated ? items.slice(0, GLOSSARY_MOBILE_CAP) : items;
+        const moreHtml = truncated
+            ? `<button type="button" class="cps-glossary-chip cps-glossary-more" data-action="glossary-expand-chips">+${items.length - GLOSSARY_MOBILE_CAP} 更多</button>`
+            : '';
         if (useMossSlots) {
-            list.innerHTML = items.map((item) => {
+            list.innerHTML = visibleItems.map((item) => {
                 const classes = ['cps-glossary-chip', 'is-moss-slot'];
                 if (!item.translated) classes.push('is-unknown');
                 return `<button type="button" class="${classes.join(' ')}" data-action="glossary-slot-toggle" data-slot="${htmlValue(item.slot || '')}" data-phrase="${htmlValue(item.phrase || item.text || '')}" aria-pressed="true" title="${htmlValue(item.title || '')}">
                     <span class="cps-glossary-text">${htmlValue(item.display)}</span>
                 </button>`;
-            }).join('');
+            }).join('') + moreHtml;
             this.renderDirectorBilingual?.();
             return;
         }
-        list.innerHTML = items.map((item) => {
+        list.innerHTML = visibleItems.map((item) => {
             const classes = ['cps-glossary-chip'];
             if (!item.translated) classes.push('is-unknown');
             if (item.disabled) classes.push('is-disabled');
@@ -1317,7 +1382,7 @@ export class PromptStudioApp {
             return `<button type="button" class="${classes.join(' ')}" data-action="glossary-chip-toggle" data-index="${item.index}" aria-pressed="${item.disabled ? 'false' : 'true'}" title="${htmlValue(title)}">
                 <span class="cps-glossary-text">${htmlValue(label)}</span>${weight}
             </button>`;
-        }).join('');
+        }).join('') + moreHtml;
         this.renderDirectorBilingual?.();
     }
 
@@ -1549,7 +1614,11 @@ export class PromptStudioApp {
         if (!this.root) return;
         const filtered = this.filteredTags();
         const totalEl = this.root.querySelector('#cps-library-total');
-        if (totalEl) totalEl.textContent = `${this.tags.length} 个 Tag · ${this.categories.length} 个分类`;
+        if (totalEl) {
+            totalEl.textContent = this.isMobileViewport?.()
+                ? `(${this.tags.length} 个 Tag)`
+                : `${this.tags.length} 个 Tag · ${this.categories.length} 个分类`;
+        }
         const countEl = this.root.querySelector('#cps-library-count');
         if (countEl) {
             const disabledText = this.libraryQuery ? `匹配 ${filtered.length} 个` : `${filtered.length} 个`;
@@ -2432,6 +2501,21 @@ export class PromptStudioApp {
                 this.applyTheme();
                 return;
             }
+            case 'open-full-combos': {
+                this.saveUi({ sidebarPresetTab: 'full' });
+                if (this.isMobileViewport()) {
+                    this.mobileSidebarOpen = true;
+                    this.applyShellState();
+                } else if (this.uiState().sidebarCollapsed) {
+                    this.saveUi({ sidebarCollapsed: false });
+                }
+                this.renderSidebar();
+                return;
+            }
+            case 'library-mobile-menu': {
+                this.openLibraryMobileMenu(el);
+                return;
+            }
             case 'toggle-sidebar': {
                 if (this.isMobileViewport()) {
                     this.mobileSidebarOpen = !this.mobileSidebarOpen;
@@ -2555,7 +2639,14 @@ export class PromptStudioApp {
                 return;
             }
             case 'glossary-toggle': {
-                this.saveUi({ glossaryCollapsed: !this.uiState().glossaryCollapsed });
+                const nextCollapsed = !this.uiState().glossaryCollapsed;
+                this.saveUi({ glossaryCollapsed: nextCollapsed });
+                if (nextCollapsed) this.glossaryChipsExpanded = false;
+                return;
+            }
+            case 'glossary-expand-chips': {
+                this.glossaryChipsExpanded = true;
+                this.renderGlossary();
                 return;
             }
             case 'glossary-chip-toggle': {

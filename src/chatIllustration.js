@@ -287,8 +287,12 @@ export const chatIllustrationMethods = {
         if (!btn) return;
         const enabled = getChatIllustrationSettings().enabled;
         btn.classList.toggle('is-active', enabled);
+        btn.classList.toggle('is-on', enabled);
         btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        btn.setAttribute('aria-label', enabled ? '聊天自然插图：已开启' : '聊天自然插图：已关闭');
         btn.title = enabled ? '聊天自然插图：已开启（点击快速关闭）' : '聊天自然插图：已关闭（点击快速开启）';
+        const icon = btn.querySelector('.cps-ci-icon');
+        if (icon) icon.className = `fa-solid ${enabled ? 'fa-paintbrush' : 'fa-paintbrush'} cps-ci-icon`;
     },
 
     toggleChatIllustMaster() {

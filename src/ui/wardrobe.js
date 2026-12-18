@@ -1324,10 +1324,10 @@ export const wardrobeMethods = {
             <section class="cps-card cps-wardrobe-card">
                 <div class="cps-wardrobe-toolbar cps-outfit-toolbar">
                     <div class="cps-outfit-source-tabs" role="tablist" aria-label="服装来源页签">
-                        <button type="button" class="cps-source-tab ${sourceTab === 'closet' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'closet'}" data-action="outfit-source-tab" data-tab="closet"><i class="fa-solid fa-shirt" aria-hidden="true"></i>提取与自建衣柜</button>
-                        <button type="button" class="cps-source-tab ${sourceTab === 'library' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'library'}" data-action="outfit-source-tab" data-tab="library"><i class="fa-solid fa-book" aria-hidden="true"></i>标签库服饰（只读映射）</button>
-                        <button type="button" class="cps-source-tab ${sourceTab === 'combos' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'combos'}" data-action="outfit-source-tab" data-tab="combos"><i class="fa-solid fa-suitcase-rolling" aria-hidden="true"></i>服装搭配</button>
-                        <button type="button" class="cps-source-tab ${sourceTab === 'scenes' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'scenes'}" data-action="outfit-source-tab" data-tab="scenes"><i class="fa-solid fa-clapperboard" aria-hidden="true"></i>场景与搭配</button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'closet' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'closet'}" data-action="outfit-source-tab" data-tab="closet"><i class="fa-solid fa-shirt" aria-hidden="true"></i><span class="cps-wardrobe-src-full">提取与自建衣柜</span><span class="cps-wardrobe-src-short">自建衣柜</span></button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'library' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'library'}" data-action="outfit-source-tab" data-tab="library"><i class="fa-solid fa-book" aria-hidden="true"></i><span class="cps-wardrobe-src-full">标签库服饰（只读映射）</span><span class="cps-wardrobe-src-short">标签库服饰</span></button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'combos' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'combos'}" data-action="outfit-source-tab" data-tab="combos"><i class="fa-solid fa-suitcase-rolling" aria-hidden="true"></i><span class="cps-wardrobe-src-full">服装搭配</span><span class="cps-wardrobe-src-short">服装搭配</span></button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'scenes' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'scenes'}" data-action="outfit-source-tab" data-tab="scenes"><i class="fa-solid fa-clapperboard" aria-hidden="true"></i><span class="cps-wardrobe-src-full">场景与搭配</span><span class="cps-wardrobe-src-short">场景搭配</span></button>
                     </div>
                     ${sourceTab === 'closet' ? `<div class="cps-wardrobe-tool-actions">
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建服装</button>
@@ -2241,8 +2241,9 @@ export const wardrobeMethods = {
         const url = this.previewUrls?.[0] || '';
         const activeChar = this.activeCharacter(ui.activeCharacterId);
         const summary = this.quickSummaryText();
-        return `
-            <section class="cps-card cps-quick-workbench ${collapsed ? 'is-collapsed' : ''} ${mobile ? 'is-mobile' : ''}" id="cps-quick-workbench">
+        const scrimHtml = mobile && !collapsed ? '<div class="cps-quick-scrim" data-action="quick-toggle" aria-hidden="true"></div>' : '';
+        return `${scrimHtml}
+            <section class="cps-card cps-quick-workbench ${collapsed ? 'is-collapsed' : ''} ${mobile ? 'is-mobile' : ''} ${mobile && !collapsed ? 'is-expanded-sheet' : ''}" id="cps-quick-workbench"${mobile && !collapsed ? ' role="dialog" aria-modal="true" aria-label="快捷出图工作台"' : ''}>
                 <div class="cps-card-head">
                     <div class="cps-card-heading">
                         <b>快捷出图工作台</b>
@@ -2259,7 +2260,7 @@ export const wardrobeMethods = {
                     <div class="cps-quick-toolbar">
                         <div class="cps-quick-tool-left">
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-clear"><i class="fa-solid fa-eraser"></i>清空</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-open-main"><i class="fa-solid fa-up-right-from-square"></i>切到主工作台细调</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="quick-open-main" title="切到主工作台细调"><i class="fa-solid fa-up-right-from-square"></i><span class="cps-tool-label-full">切到主工作台细调</span><span class="cps-tool-label-short">切到主工作台</span></button>
                             <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="story-prompt-open" title="读取最近酒馆剧情，联动角色库生成提示词"><i class="fa-solid fa-book-open"></i>剧情生词</button>
                         </div>
                         <div class="cps-quick-classify" id="cps-quick-classify">${this.quickClassifyHtml()}</div>
@@ -2303,9 +2304,13 @@ export const wardrobeMethods = {
         if (!el) return;
         const wrapper = document.createElement('div');
         wrapper.innerHTML = this.quickWorkbenchHtml().trim();
-        const next = wrapper.firstElementChild;
+        const next = wrapper.querySelector('#cps-quick-workbench');
         if (!next) return;
-        el.replaceWith(next);
+        const oldScrim = el.previousElementSibling?.classList?.contains('cps-quick-scrim') ? el.previousElementSibling : null;
+        if (oldScrim) oldScrim.remove();
+        const nextScrim = wrapper.querySelector('.cps-quick-scrim');
+        if (nextScrim) el.replaceWith(nextScrim, next);
+        else el.replaceWith(next);
         this.updateQuickWorkbenchStatus();
     },
 

@@ -580,10 +580,10 @@ export const directorMethods = {
                 <div class="cps-dir-slot-head">
                     <button type="button" class="cps-dir-slot-title" data-action="director-toggle-slot" data-slot="character">
                         <i class="fa-solid fa-user" aria-hidden="true"></i>
-                        <b>${multiActor ? `角色槽 · ${htmlValue(currentActor?.name || '')}` : '角色槽'}</b>
+                        <b><span class="cps-slot-title-full">${multiActor ? `角色槽 · ${htmlValue(currentActor?.name || '')}` : '角色槽'}</span><span class="cps-slot-title-short">角色</span></b>
                         <span class="cps-slot-badges">${charBadges}</span>
                     </button>
-                    <div class="cps-dir-slot-actions">
+                    <div class="cps-dir-slot-actions cps-d-only">
                         <div class="cps-dir-slot-funcs">
                             <button type="button" class="cps-slot-btn" data-action="director-pick-character">换人</button>
                             <button type="button" class="cps-slot-btn" data-action="director-save-character">存为角色</button>
@@ -593,6 +593,15 @@ export const directorMethods = {
                         </button>
                         <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-clear-slot" data-slot="character" aria-label="清空角色槽" title="清空角色槽">
                             <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="cps-dir-slot-mobile-actions cps-m-only">
+                        <button type="button" class="cps-slot-btn" data-action="director-pick-character">换人</button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn ${s.characterLocked ? 'is-active' : ''}" data-action="director-lock-char" data-slot="character" aria-label="${s.characterLocked ? '解锁角色槽' : '锁定角色槽'}" title="${s.characterLocked ? '解锁角色槽' : '锁定角色槽'}">
+                            <i class="fa-solid ${s.characterLocked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-slot-menu" data-slot="character" aria-label="更多角色槽操作" title="更多操作（存为角色 / 清空）">
+                            <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
                         </button>
                     </div>
                 </div>
@@ -606,10 +615,10 @@ export const directorMethods = {
                 <div class="cps-dir-slot-head">
                     <button type="button" class="cps-dir-slot-title" data-action="director-toggle-slot" data-slot="outfit">
                         <i class="fa-solid fa-shirt" aria-hidden="true"></i>
-                        <b>${multiActor ? `服装槽 · ${htmlValue(currentActor?.name || '')}` : '服装槽'}</b>
+                        <b><span class="cps-slot-title-full">${multiActor ? `服装槽 · ${htmlValue(currentActor?.name || '')}` : '服装槽'}</span><span class="cps-slot-title-short">服装</span></b>
                         <span class="cps-slot-badges">${outfitBadges}</span>
                     </button>
-                    <div class="cps-dir-slot-actions">
+                    <div class="cps-dir-slot-actions cps-d-only">
                         <div class="cps-dir-slot-funcs">
                             <button type="button" class="cps-slot-btn" data-action="director-pick-outfit" title="从衣柜与服装搭配预设选择">换装/搭配</button>
                             <button type="button" class="cps-slot-btn" data-action="director-menu-random-outfit" title="随机抽服饰：数量、衣柜 / 服饰 / 汉服 / 混合池">🎲 随机 ▾</button>
@@ -620,6 +629,16 @@ export const directorMethods = {
                         </button>
                         <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-clear-slot" data-slot="outfit" aria-label="清空服装槽" title="清空服装槽">
                             <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="cps-dir-slot-mobile-actions cps-m-only">
+                        <button type="button" class="cps-slot-btn" data-action="director-pick-outfit" title="换装 / 搭配">换装</button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-menu-random-outfit" aria-label="随机抽服饰" title="随机抽服饰"><i class="fa-solid fa-dice" aria-hidden="true"></i></button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn ${s.outfitLocked ? 'is-active' : ''}" data-action="director-lock-slot" data-slot="outfit" aria-label="${s.outfitLocked ? '解锁服装槽' : '锁定服装槽'}" title="${s.outfitLocked ? '解锁服装槽' : '锁定服装槽'}">
+                            <i class="fa-solid ${s.outfitLocked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-slot-menu" data-slot="outfit" aria-label="更多服装槽操作" title="更多操作（存为衣柜 / 存为搭配 / 清空）">
+                            <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
                         </button>
                     </div>
                 </div>
@@ -633,10 +652,10 @@ export const directorMethods = {
                 <div class="cps-dir-slot-head">
                     <button type="button" class="cps-dir-slot-title" data-action="director-toggle-slot" data-slot="scene">
                         <i class="fa-solid fa-clapperboard" aria-hidden="true"></i>
-                        <b>剧情 / 动作 / 场景槽</b>
+                        <b><span class="cps-slot-title-full">剧情 / 动作 / 场景槽</span><span class="cps-slot-title-short">剧情</span></b>
                         <span class="cps-slot-hint">定向随机 · 场景搭配 · 散词融句</span>
                     </button>
-                    <div class="cps-dir-slot-actions">
+                    <div class="cps-dir-slot-actions cps-d-only">
                         <div class="cps-dir-slot-funcs">
                             <button type="button" class="cps-slot-btn" data-action="director-pick-scene-preset" title="场景 / 动作 / 光影 / 场景搭配预设">🎬 场景/搭配</button>
                             <button type="button" class="cps-slot-btn" data-action="director-menu-random-scene" title="随机场景：数量、含魔法系/NSFW、6 大基础分类">🎲 随机 ▾</button>
@@ -651,6 +670,17 @@ export const directorMethods = {
                         </button>
                         <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-clear-slot" data-slot="scene" aria-label="清空剧情槽" title="清空剧情槽">
                             <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div class="cps-dir-slot-mobile-actions cps-m-only">
+                        <button type="button" class="cps-slot-btn" data-action="director-pick-scene-preset" title="场景 / 动作 / 光影 / 场景搭配预设">场景</button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-menu-random-scene" aria-label="随机场景" title="随机场景 / 动作"><i class="fa-solid fa-dice" aria-hidden="true"></i></button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-merge-scene" aria-label="散词融句" title="散词融句"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn ${s.sceneLocked ? 'is-active' : ''}" data-action="director-lock-slot" data-slot="scene" aria-label="${s.sceneLocked ? '解锁剧情槽' : '锁定剧情槽'}" title="${s.sceneLocked ? '解锁剧情槽' : '锁定剧情槽'}">
+                            <i class="fa-solid ${s.sceneLocked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="cps-slot-btn cps-slot-icon-btn" data-action="director-slot-menu" data-slot="scene" aria-label="更多剧情槽操作" title="更多操作（微调 / 存为预设 / 清空）">
+                            <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
                         </button>
                     </div>
                 </div>
@@ -702,9 +732,15 @@ export const directorMethods = {
         if (!this.root) return;
         const glossary = this.root.querySelector('#cps-editor-glossary');
         const nlBar = this.root.querySelector('#cps-director-nl-bar');
+        const mobileTools = this.root.querySelector('#cps-glossary-mobile-tools');
         const isMoss = this.directorStyle() === 'moss';
+        const mobile = Boolean(this.isMobileViewport?.());
         const titleText = this.root.querySelector('#cps-glossary-title-text');
-        if (titleText) titleText.textContent = isMoss ? 'MOSS 中英对照（实时词库）' : '中文匹配对照';
+        if (titleText) {
+            titleText.textContent = mobile
+                ? (isMoss ? '中英对照' : '中文对照')
+                : (isMoss ? 'MOSS 中英对照（实时词库）' : '中文匹配对照');
+        }
 
         if (glossarySummary) this._lastGlossarySummary = glossarySummary;
         const summary = glossarySummary || this._lastGlossarySummary || null;
@@ -717,16 +753,45 @@ export const directorMethods = {
         // v1.6: the glossary bar is NEVER hidden in MOSS mode — both coexist.
         if (glossary) glossary.hidden = false;
         if (!nlBar) return;
+
+        const ui = this.uiState();
+        const charCount = (this.pendingClassifyCharacterIds || []).filter((id) => Boolean(this.activeCharacter?.(id))).length;
+        const isMulti = charCount >= 2;
+        const soloOn = Boolean(ui.directorSoloLock) && !isMulti;
+        const soloPill = (compact) => (isMulti
+            ? `<span class="cps-nl-solo-pill is-multi" title="已选 ${charCount} 位角色，自动暂免单人锁"><i class="fa-solid fa-users" aria-hidden="true"></i>多人 (${charCount})</span>`
+            : `<button type="button" class="cps-nl-solo-pill ${soloOn ? 'is-active' : ''}" data-action="director-toggle-solo" aria-pressed="${soloOn ? 'true' : 'false'}" title="针对无负面词工作流：出图最终组装时自动补充单人锚点，不污染编辑区">
+                <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>${compact ? `单人锁${soloOn ? ' · 开' : ''}` : `单人锁 (Solo)${soloOn ? ' · 已开' : ''}`}
+            </button>`);
+
+        const overviewHtml = this.directorZhOverviewOpen && this.directorZhOverview
+            ? `<div class="cps-nl-overview">
+                <div class="cps-nl-overview-head">
+                    <span><i class="fa-solid fa-globe" aria-hidden="true"></i>中文画面速览</span>
+                    <button type="button" class="cps-slot-btn" data-action="director-close-overview">收起</button>
+                </div>
+                <p>${htmlValue(this.directorZhOverview)}</p>
+            </div>`
+            : '';
+
+        if (mobile) {
+            // v1.7: merge the MOSS bilingual shortcut + solo shield into the
+            // glossary header as one compact single-line tool strip.
+            if (mobileTools) mobileTools.innerHTML = useNl ? soloPill(true) : '';
+            const showOverview = useNl && Boolean(this.directorZhOverviewOpen && this.directorZhOverview);
+            nlBar.hidden = !showOverview;
+            nlBar.innerHTML = showOverview ? overviewHtml : '';
+            this.renderDirectorBilingual?.();
+            return;
+        }
+        if (mobileTools) mobileTools.innerHTML = '';
+
         nlBar.hidden = !useNl;
         if (!useNl) {
             this.renderDirectorBilingual?.();
             return;
         }
 
-        const ui = this.uiState();
-        const charCount = (this.pendingClassifyCharacterIds || []).filter((id) => Boolean(this.activeCharacter?.(id))).length;
-        const isMulti = charCount >= 2;
-        const soloOn = Boolean(ui.directorSoloLock) && !isMulti;
         const gen = this.currentProfile?.()?.gen || {};
         const warnings = buildDirectorWarnings({
             width: Number(gen.width || 0),
@@ -740,26 +805,12 @@ export const directorMethods = {
             ? warnings.map((w) => `<span class="cps-nl-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>${htmlValue(w.text)}</span>`).join('')
             : '';
 
-        const overviewHtml = this.directorZhOverviewOpen && this.directorZhOverview
-            ? `<div class="cps-nl-overview">
-                <div class="cps-nl-overview-head">
-                    <span><i class="fa-solid fa-globe" aria-hidden="true"></i>中文画面速览</span>
-                    <button type="button" class="cps-slot-btn" data-action="director-close-overview">收起</button>
-                </div>
-                <p>${htmlValue(this.directorZhOverview)}</p>
-            </div>`
-            : '';
-
         nlBar.innerHTML = `
             <div class="cps-nl-row">
                 <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="director-zh-overview" title="调用全局 AI 将当前英文提示词翻译为简洁中文速览">
                     <i class="fa-solid fa-globe" aria-hidden="true"></i>一键中文速览
                 </button>
-                ${isMulti
-                    ? `<span class="cps-nl-solo-pill is-multi" title="已选 ${charCount} 位角色，自动暂免单人锁"><i class="fa-solid fa-users" aria-hidden="true"></i>多人模式 (${charCount}人)</span>`
-                    : `<button type="button" class="cps-nl-solo-pill ${soloOn ? 'is-active' : ''}" data-action="director-toggle-solo" aria-pressed="${soloOn ? 'true' : 'false'}" title="针对无负面词工作流：出图最终组装时自动补充单人锚点，不污染编辑区">
-                        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>单人锁 (Solo)${soloOn ? ' · 已开' : ''}
-                    </button>`}
+                ${soloPill(false)}
                 ${warningHtml}
             </div>
             ${overviewHtml}`;
@@ -2033,6 +2084,38 @@ export const directorMethods = {
 
     /* ---- Floating Popovers & Dropdown Menus ---- */
 
+    openDirectorSlotMenu(slot, anchorEl) {
+        const key = ['character', 'outfit', 'scene'].includes(slot) ? slot : 'character';
+        const item = (act, label, hint, extra = '') => `<button type="button" class="cps-dir-menu-item" data-slot-menu-act="${act}" ${extra}><div><b>${label}</b><span>${hint}</span></div></button>`;
+        let html = '';
+        if (key === 'character') {
+            html = `${item('director-save-character', '存为角色', '把当前角色槽写入角色预设库')}
+                ${item('director-clear-slot', '清空角色槽', '清空角色外貌与已选角色', 'data-slot="character"')}`;
+        } else if (key === 'outfit') {
+            html = `${item('director-save-outfit', '存为衣柜', '把当前服装槽保存为一件衣柜服装')}
+                ${item('director-menu-save-outfit', '存为服装搭配', '保存为服装搭配预设或单品')}
+                ${item('director-clear-slot', '清空服装槽', '清空服装与配饰描述', 'data-slot="outfit"')}`;
+        } else {
+            html = `${item('director-toggle-tweaks', '微调胶囊', '展开 / 收起导演风格化微调胶囊')}
+                ${item('director-menu-save-scene', '存为场景 / 完整搭配', '保存场景动作预设或打包完整搭配')}
+                ${item('director-clear-slot', '清空剧情槽', '清空剧情、动作与场景描述', 'data-slot="scene"')}`;
+        }
+        const pop = this.openDirectorPopover(`slot-${key}`, anchorEl, html);
+        if (!pop) return;
+        pop.addEventListener('click', async (ev) => {
+            const btn = ev.target.closest?.('[data-slot-menu-act]');
+            if (!btn) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const act = btn.dataset.slotMenuAct;
+            const fake = document.createElement('button');
+            fake.dataset.action = act;
+            if (btn.dataset.slot) fake.dataset.slot = btn.dataset.slot;
+            this.closeDirectorPopover();
+            await this.executeAction?.(act, fake, ev);
+        });
+    },
+
     closeDirectorPopover() {
         if (this.directorPopoverEl) {
             this.directorPopoverEl.remove();
@@ -2060,6 +2143,10 @@ export const directorMethods = {
         if (key === 'save-outfit') return '存为';
         if (key === 'save-scene') return '存为';
         if (key === 'scratch-move') return '移入积木';
+        if (key === 'slot-character') return '角色槽操作';
+        if (key === 'slot-outfit') return '服装槽操作';
+        if (key === 'slot-scene') return '剧情槽操作';
+        if (key === 'library-manage') return '标签库管理';
         if (key.startsWith('conn-')) return '槽间连接词';
         if (key.startsWith('at-')) return '@ 替换内容';
         return '菜单';
@@ -2563,6 +2650,9 @@ export const directorMethods = {
                 return true;
             case 'director-menu-more':
                 this.openDirectorMenu('more', el);
+                return true;
+            case 'director-slot-menu':
+                this.openDirectorSlotMenu(el.dataset.slot || 'character', el);
                 return true;
             case 'director-menu-at':
                 this.openAtMenu(el);

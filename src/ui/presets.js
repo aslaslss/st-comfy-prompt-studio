@@ -19,6 +19,11 @@ export const presetMethods = {
         }
         const heading = this.root.querySelector('.cps-side-heading b');
         if (heading) heading.textContent = tab === 'full' ? '完整搭配预设' : '提示词预设';
+        const addBtn = this.root.querySelector('.cps-side-head-actions [data-action="preset-new"]');
+        if (addBtn) {
+            addBtn.title = tab === 'full' ? '把当前三槽、连接词与归类角色存为完整搭配' : '把当前编辑区保存为新预设';
+            addBtn.setAttribute('aria-label', tab === 'full' ? '新建完整搭配' : '新建文本预设');
+        }
         const search = String(this.presetSearch || '').trim().toLowerCase();
         const countEl = this.root.querySelector('#cps-preset-count');
         const listEl = this.root.querySelector('#cps-preset-list');
@@ -111,6 +116,10 @@ export const presetMethods = {
         if (!combo) return;
         await this.applyFullCombo?.(combo);
         this.renderSidebar();
+        if (this.isMobileViewport?.() && this.mobileSidebarOpen) {
+            this.mobileSidebarOpen = false;
+            this.applyShellState?.();
+        }
     },
 
     async renameFullComboFlow(id) {
