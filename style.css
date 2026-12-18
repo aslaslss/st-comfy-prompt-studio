@@ -12049,11 +12049,12 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 }
 
 /* ==========================================================================
-   UI Reshape: Minimalist Obsidian-Glass & Warm-Ivory Design System
-   + Spring Micro-Animations + Mobile Thermal/GPU Relief
-   Preserves all DOM/action contracts, z-index tiers, light-theme contrast
-   (>= 4.5, zero background transitions on form controls), anti-flatten flex
-   guards, and mobile 100dvh ergonomics.
+   UI Overhaul v1.4: True Liquid-Glass Minimalist Design System
+   - Cool Obsidian Glass (Dark) & Frosted Alabaster Glass (Light)
+   - Replaces legacy beige/brown & heavy opaque navy/orange palette
+   - Genuine desktop backdrop-filter translucency (transparent inner containers)
+   - Refined layout proportions, border de-cluttering & wardrobe grid spacing
+   - Mobile zero-blur thermal relief & WCAG AA >= 4.5 contrast preserved
    ========================================================================== */
 
 .cps-overlay,
@@ -12063,16 +12064,44 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 .cps-ac-popup {
     --cps-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
     --cps-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-    --cps-glass-surface: rgba(14, 18, 27, 0.86);
-    --cps-glass-card: rgba(19, 25, 37, 0.78);
-    --cps-glass-elevated: rgba(24, 32, 47, 0.88);
-    --cps-glass-border: rgba(255, 255, 255, 0.075);
-    --cps-glass-border-strong: rgba(255, 255, 255, 0.13);
-    --cps-glass-highlight: rgba(255, 255, 255, 0.055);
-    --cps-accent: #e8aa62;
-    --cps-accent-strong: #f6c78c;
-    --cps-accent-glow: rgba(232, 170, 98, 0.24);
-    --cps-teal: #74d3c5;
+
+    /* Modern Cool Obsidian + Studio Indigo Palette (Dark) */
+    --cps-bg: #0c0f17;
+    --cps-bg-raised: rgba(255, 255, 255, 0.045);
+    --cps-panel: rgba(22, 27, 40, 0.56);
+    --cps-panel-2: rgba(255, 255, 255, 0.065);
+    --cps-panel-3: rgba(255, 255, 255, 0.1);
+    --cps-ink: #f1f5f9;
+    --cps-ink-soft: #cbd5e1;
+    --cps-muted: #8b98b0;
+    --cps-line: rgba(255, 255, 255, 0.1);
+    --cps-line-soft: rgba(255, 255, 255, 0.065);
+    --cps-accent: #6c7bff;
+    --cps-accent-strong: #8794ff;
+    --cps-accent-ink: #ffffff;
+    --cps-accent-soft: rgba(108, 123, 255, 0.16);
+    --cps-accent-glow: rgba(108, 123, 255, 0.28);
+    --cps-teal: #38d9c0;
+    --cps-teal-soft: rgba(56, 217, 192, 0.13);
+    --cps-danger: #f06e7d;
+    --cps-danger-soft: rgba(240, 110, 125, 0.14);
+    --cps-success: #52d694;
+
+    /* True Liquid Glass Tokens (Dark Desktop) */
+    --cps-glass-surface: rgba(13, 17, 27, 0.6);
+    --cps-glass-sidebar: rgba(10, 13, 22, 0.38);
+    --cps-glass-bar: rgba(14, 18, 29, 0.48);
+    --cps-glass-card: rgba(255, 255, 255, 0.042);
+    --cps-glass-card-head: rgba(255, 255, 255, 0.022);
+    --cps-glass-control: rgba(255, 255, 255, 0.055);
+    --cps-glass-control-hover: rgba(255, 255, 255, 0.105);
+    --cps-glass-border: rgba(255, 255, 255, 0.085);
+    --cps-glass-border-strong: rgba(255, 255, 255, 0.15);
+    --cps-glass-highlight: rgba(255, 255, 255, 0.12);
+    --cps-radius-lg: 22px;
+    --cps-radius-md: 16px;
+    --cps-radius-sm: 10px;
+    --cps-font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
 }
@@ -12082,15 +12111,101 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 .cps-light-theme .cps-modal-overlay,
 .cps-light-theme .cps-toast-stack,
 .cps-light-theme .cps-ac-popup {
-    --cps-glass-surface: rgba(249, 246, 240, 0.92);
-    --cps-glass-card: rgba(255, 253, 249, 0.88);
-    --cps-glass-elevated: rgba(244, 239, 230, 0.94);
-    --cps-glass-border: rgba(94, 74, 48, 0.12);
-    --cps-glass-border-strong: rgba(94, 74, 48, 0.22);
-    --cps-glass-highlight: rgba(255, 255, 255, 0.84);
-    --cps-accent: #b8682e;
-    --cps-accent-strong: #924e1d;
-    --cps-accent-glow: rgba(184, 104, 46, 0.2);
+    /* Modern Frosted Alabaster + Studio Cobalt Palette (Light) */
+    --cps-bg: #eef2f8;
+    --cps-bg-raised: #ffffff;
+    --cps-panel: rgba(255, 255, 255, 0.72);
+    --cps-panel-2: rgba(241, 245, 251, 0.82);
+    --cps-panel-3: rgba(226, 232, 242, 0.86);
+    --cps-ink: #0f172a;
+    --cps-ink-soft: #334155;
+    --cps-muted: #58657a;
+    --cps-line: rgba(15, 23, 42, 0.11);
+    --cps-line-soft: rgba(15, 23, 42, 0.065);
+    --cps-accent: #3652d9;
+    --cps-accent-strong: #2740b8;
+    --cps-accent-ink: #ffffff;
+    --cps-accent-soft: rgba(54, 82, 217, 0.11);
+    --cps-accent-glow: rgba(54, 82, 217, 0.22);
+    --cps-teal: #0f766e;
+    --cps-teal-soft: rgba(15, 118, 110, 0.1);
+    --cps-danger: #c93746;
+    --cps-danger-soft: rgba(201, 55, 70, 0.1);
+    --cps-success: #1b7f4d;
+
+    /* True Frosted Glass Tokens (Light Desktop) */
+    --cps-glass-surface: rgba(244, 247, 252, 0.66);
+    --cps-glass-sidebar: rgba(255, 255, 255, 0.44);
+    --cps-glass-bar: rgba(255, 255, 255, 0.56);
+    --cps-glass-card: rgba(255, 255, 255, 0.72);
+    --cps-glass-card-head: rgba(248, 250, 254, 0.5);
+    --cps-glass-control: rgba(255, 255, 255, 0.76);
+    --cps-glass-control-hover: rgba(255, 255, 255, 0.96);
+    --cps-glass-border: rgba(15, 23, 42, 0.08);
+    --cps-glass-border-strong: rgba(255, 255, 255, 0.78);
+    --cps-glass-highlight: rgba(255, 255, 255, 0.92);
+}
+
+/* Override legacy hardcoded brown active pills in light theme */
+.cps-overlay.cps-theme-light .cps-filter-chip.is-active,
+.cps-overlay.cps-theme-light .cps-wardrobe-tab.is-active,
+.cps-overlay.cps-theme-light .cps-source-tab.is-active,
+.cps-overlay.cps-theme-light .cps-tab.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-source-tab.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-wardrobe-tab.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-filter-chip.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-tab.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-btn-primary {
+    background: var(--cps-accent-strong);
+    border-color: var(--cps-accent-strong);
+    color: #ffffff;
+}
+
+.cps-overlay.cps-theme-light .cps-outfit-source {
+    color: var(--cps-accent-strong);
+    border-color: rgba(54, 82, 217, 0.32);
+    background: var(--cps-accent-soft);
+}
+
+.cps-gallery-overlay .cps-outfit-source {
+    background: rgba(108, 123, 255, 0.88);
+    border-color: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+}
+
+html body .cps-overlay.cps-theme-light .cps-detail-subnav-btn.is-active,
+html body .cps-overlay.cps-theme-light .cps-history-filter-chip.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-detail-subnav-btn.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-history-filter-chip.is-active {
+    background: var(--cps-accent-strong);
+    border-color: var(--cps-accent-strong);
+    color: #ffffff;
+}
+
+html body .cps-overlay.cps-theme-light .cps-classify-chip,
+html body.cps-light-theme .cps-dialog-overlay .cps-classify-chip {
+    color: var(--cps-accent-strong);
+}
+
+html body .cps-overlay.cps-theme-light select option,
+html body.cps-light-theme .cps-dialog-overlay select option,
+html body.cps-light-theme .cps-modal-overlay select option {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+}
+
+html body .cps-overlay.cps-theme-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html body .cps-overlay.cps-theme-light textarea:focus,
+html body .cps-overlay.cps-theme-light select:focus,
+html body.cps-light-theme .cps-dialog-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html body.cps-light-theme .cps-dialog-overlay textarea:focus,
+html body.cps-light-theme .cps-dialog-overlay select:focus,
+html body.cps-light-theme .cps-modal-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html body.cps-light-theme .cps-modal-overlay textarea:focus,
+html body.cps-light-theme .cps-modal-overlay select:focus {
+    background-color: #ffffff !important;
+    border-color: var(--cps-accent) !important;
+    box-shadow: 0 0 0 3px var(--cps-accent-soft) !important;
 }
 
 /* ---- Minimalist Scrollbars & Clean Focus Rings ---- */
@@ -12108,23 +12223,23 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 
 .cps-overlay ::-webkit-scrollbar-thumb,
 .cps-dialog ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.16);
     border-radius: 999px;
 }
 
 .cps-overlay ::-webkit-scrollbar-thumb:hover,
 .cps-dialog ::-webkit-scrollbar-thumb:hover {
-    background: rgba(232, 170, 98, 0.42);
+    background: rgba(108, 123, 255, 0.48);
 }
 
 .cps-overlay.cps-theme-light ::-webkit-scrollbar-thumb,
 .cps-light-theme .cps-dialog ::-webkit-scrollbar-thumb {
-    background: rgba(94, 74, 48, 0.18);
+    background: rgba(15, 23, 42, 0.16);
 }
 
 .cps-overlay.cps-theme-light ::-webkit-scrollbar-thumb:hover,
 .cps-light-theme .cps-dialog ::-webkit-scrollbar-thumb:hover {
-    background: rgba(184, 104, 46, 0.38);
+    background: rgba(54, 82, 217, 0.36);
 }
 
 .cps-input:focus-visible,
@@ -12133,49 +12248,53 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 .cps-code-editor:focus-visible {
     outline: none;
     border-color: var(--cps-accent);
-    box-shadow: 0 0 0 2px var(--cps-accent-glow);
+    box-shadow: 0 0 0 3px var(--cps-accent-soft);
 }
 
-/* ---- Host entry card polish ---- */
+/* ---- Host Entry Card Polish ---- */
 
 .cps-settings-card {
-    border-radius: 14px;
-    border: 1px solid rgba(232, 170, 98, 0.22);
-    background: linear-gradient(145deg, rgba(21, 27, 39, 0.82), rgba(13, 17, 26, 0.9));
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+    border-radius: 16px;
+    border: 1px solid rgba(108, 123, 255, 0.24);
+    background: linear-gradient(145deg, rgba(20, 25, 40, 0.78), rgba(12, 16, 26, 0.88));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.08);
     transition: border-color 180ms ease, transform 240ms var(--cps-spring);
 }
 
 .cps-settings-card:hover {
-    border-color: rgba(232, 170, 98, 0.42);
+    border-color: rgba(108, 123, 255, 0.48);
 }
 
-/* ---- Backdrop & Glass Shell (Desktop) ---- */
+/* ---- True Frosted Glass Backdrop & Shell (Desktop) ---- */
 
 .cps-overlay {
+    padding: 22px;
     background:
-        radial-gradient(ellipse 60% 42% at 14% 6%, rgba(232, 170, 98, 0.11), transparent 56%),
-        radial-gradient(ellipse 50% 42% at 88% 92%, rgba(116, 211, 197, 0.08), transparent 56%),
-        rgba(4, 6, 11, 0.64);
-    backdrop-filter: blur(10px) saturate(130%);
-    -webkit-backdrop-filter: blur(10px) saturate(130%);
+        radial-gradient(ellipse 55% 40% at 15% 8%, rgba(108, 123, 255, 0.14), transparent 58%),
+        radial-gradient(ellipse 48% 40% at 88% 92%, rgba(56, 217, 192, 0.1), transparent 58%),
+        rgba(4, 7, 14, 0.38);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
 }
 
 .cps-overlay.cps-theme-light {
     background:
-        radial-gradient(ellipse 60% 42% at 14% 6%, rgba(208, 134, 72, 0.11), transparent 56%),
-        radial-gradient(ellipse 50% 42% at 88% 92%, rgba(62, 148, 138, 0.08), transparent 56%),
-        rgba(28, 22, 15, 0.36);
+        radial-gradient(ellipse 58% 42% at 14% 6%, rgba(99, 124, 255, 0.14), transparent 58%),
+        radial-gradient(ellipse 48% 42% at 88% 92%, rgba(45, 212, 191, 0.11), transparent 58%),
+        rgba(15, 23, 42, 0.24);
 }
 
 .cps-shell {
+    width: min(1280px, calc(100vw - 44px));
+    height: min(880px, calc(100vh - 44px));
     border: 1px solid var(--cps-glass-border-strong);
-    border-radius: 20px;
+    border-radius: var(--cps-radius-lg);
     background: var(--cps-glass-surface);
-    backdrop-filter: blur(18px) saturate(140%);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    backdrop-filter: blur(32px) saturate(185%);
+    -webkit-backdrop-filter: blur(32px) saturate(185%);
     box-shadow:
-        0 28px 84px rgba(0, 0, 0, 0.52),
+        0 32px 96px rgba(0, 0, 0, 0.56),
+        0 0 0 1px rgba(255, 255, 255, 0.04),
         inset 0 1px 0 var(--cps-glass-highlight);
     transform: translateY(14px) scale(0.978);
     transition:
@@ -12183,45 +12302,106 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
         transform 340ms var(--cps-spring);
 }
 
-.cps-overlay.cps-theme-light .cps-shell {
-    box-shadow:
-        0 24px 72px rgba(48, 36, 20, 0.18),
-        inset 0 1px 0 var(--cps-glass-highlight);
+/* Remove legacy grid lines so frosted glass stays clean and pure */
+.cps-shell::before {
+    display: none;
 }
 
-/* ---- Translucent Header, Tabs & Actionbar ---- */
+.cps-overlay.cps-theme-light .cps-shell {
+    border-color: rgba(255, 255, 255, 0.78);
+    box-shadow:
+        0 28px 84px rgba(15, 23, 42, 0.22),
+        0 1px 3px rgba(15, 23, 42, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* Keep inner structural wrappers transparent so the shell's frosted glass shines through */
+.cps-body,
+.cps-content,
+.cps-pane,
+.cps-workbench-scroll,
+.cps-wardrobe-scroll,
+.cps-settings-scroll {
+    background: transparent;
+}
+
+.cps-workbench-scroll {
+    padding: 18px 20px 14px;
+}
+
+.cps-settings-scroll {
+    padding: 20px 24px 36px;
+}
+
+/* ---- Sleek Glass Header & Modern Squircle Brand Mark ---- */
 
 .cps-header {
-    background: var(--cps-glass-elevated);
+    min-height: 58px;
+    padding: 8px 18px;
+    gap: 16px;
+    background: var(--cps-glass-bar);
     border-bottom: 1px solid var(--cps-glass-border);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+}
+
+.cps-brand {
+    gap: 11px;
 }
 
 .cps-brand-mark {
-    border-color: rgba(232, 170, 98, 0.28);
-    background: radial-gradient(circle at 30% 25%, rgba(232, 170, 98, 0.22), rgba(20, 26, 38, 0.88));
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+    border-radius: 10px;
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: linear-gradient(135deg, #6c7bff 0%, #4b5ce6 55%, #38bdf8 100%);
+    box-shadow:
+        0 4px 14px rgba(108, 123, 255, 0.34),
+        inset 0 1px 0 rgba(255, 255, 255, 0.35);
     transition: transform 280ms var(--cps-spring), box-shadow 200ms ease;
 }
 
-.cps-brand:hover .cps-brand-mark {
-    transform: rotate(10deg) scale(1.06);
-    box-shadow: 0 6px 16px var(--cps-accent-glow);
+.cps-overlay.cps-theme-light .cps-brand-mark {
+    border-color: rgba(54, 82, 217, 0.24);
+    background: linear-gradient(135deg, #4361ee 0%, #3652d9 58%, #0ea5e9 100%);
+    box-shadow:
+        0 4px 12px rgba(54, 82, 217, 0.28),
+        inset 0 1px 0 rgba(255, 255, 255, 0.38);
 }
 
+.cps-brand:hover .cps-brand-mark {
+    transform: translateY(-1px) scale(1.04);
+    box-shadow: 0 7px 20px var(--cps-accent-glow);
+}
+
+.cps-brand-copy b {
+    font-size: 14.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+}
+
+/* ---- Floating Segmented Navigation Tabs ---- */
+
 .cps-tabs {
-    background: rgba(8, 11, 18, 0.5);
+    padding: 3px;
+    gap: 3px;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.24);
     border: 1px solid var(--cps-glass-border);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
 }
 
 .cps-overlay.cps-theme-light .cps-tabs {
-    background: rgba(214, 204, 188, 0.42);
-    box-shadow: inset 0 1px 2px rgba(58, 46, 26, 0.07);
+    background: rgba(15, 23, 42, 0.055);
+    border-color: rgba(15, 23, 42, 0.06);
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 .cps-tab {
+    padding: 7px 14px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 600;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition:
@@ -12235,42 +12415,183 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 }
 
 .cps-tab.is-active {
-    box-shadow: 0 3px 12px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    background: var(--cps-accent);
+    color: var(--cps-accent-ink);
+    box-shadow: 0 4px 14px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
+/* Header utility buttons: sleek ghost-glass style */
+.cps-header-btn {
+    min-height: 32px;
+    padding: 0 11px;
+    border-radius: 9px;
+    border: 1px solid var(--cps-glass-border);
+    background: var(--cps-glass-control);
+    color: var(--cps-ink-soft);
+}
+
+.cps-header-btn:hover {
+    color: var(--cps-ink);
+    border-color: var(--cps-glass-border-strong);
+    background: var(--cps-glass-control-hover);
+}
+
+.cps-icon-btn {
+    border-radius: 9px;
+    border-color: transparent;
+    background: transparent;
+}
+
+.cps-icon-btn:hover:not(:disabled) {
+    background: var(--cps-glass-control-hover);
+    border-color: var(--cps-glass-border);
+    color: var(--cps-ink);
+}
+
+/* ---- Frosted Sidebar & Footer Actionbar ---- */
+
 .cps-sidebar {
-    background: var(--cps-glass-card);
+    width: 244px;
+    flex: 0 0 244px;
+    background: var(--cps-glass-sidebar);
     border-right: 1px solid var(--cps-glass-border);
 }
 
-.cps-actionbar {
-    background: var(--cps-glass-elevated);
-    border-top: 1px solid var(--cps-glass-border);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+.cps-preset-item {
+    border-radius: 11px;
+    margin-bottom: 4px;
 }
 
-/* ---- Minimalist Elevated Cards & Settings Sections ---- */
+.cps-preset-item:hover,
+.cps-preset-item.is-active {
+    background: var(--cps-glass-control);
+    border-color: var(--cps-glass-border);
+}
+
+.cps-preset-item.is-active {
+    background: var(--cps-accent-soft);
+    border-color: rgba(108, 123, 255, 0.34);
+    box-shadow: inset 2.5px 0 0 var(--cps-accent);
+}
+
+.cps-side-foot {
+    border-top: 1px solid var(--cps-glass-border);
+    background: transparent;
+}
+
+.cps-side-foot-btn {
+    border-radius: 9px;
+    border-color: var(--cps-glass-border);
+    background: var(--cps-glass-control);
+}
+
+.cps-actionbar {
+    padding: 10px 18px;
+    background: var(--cps-glass-bar);
+    border-top: 1px solid var(--cps-glass-border);
+}
+
+/* ---- Minimalist Glass Cards, Clean Toolbars & Inputs ---- */
 
 .cps-card,
 .cps-settings-section {
     border: 1px solid var(--cps-glass-border);
-    border-radius: 16px;
+    border-radius: var(--cps-radius-md);
     background: var(--cps-glass-card);
     box-shadow:
-        0 6px 20px rgba(0, 0, 0, 0.14),
+        0 8px 24px rgba(0, 0, 0, 0.12),
         inset 0 1px 0 var(--cps-glass-highlight);
+    margin-bottom: 16px;
     transition: border-color 180ms ease, box-shadow 200ms ease;
 }
 
 .cps-overlay.cps-theme-light .cps-card,
 .cps-overlay.cps-theme-light .cps-settings-section {
+    border-color: rgba(15, 23, 42, 0.075);
     box-shadow:
-        0 4px 16px rgba(58, 46, 26, 0.06),
-        inset 0 1px 0 var(--cps-glass-highlight);
+        0 4px 20px rgba(15, 23, 42, 0.05),
+        inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-/* ---- Spring Buttons & Primary CTA ---- */
+.cps-card-head {
+    padding: 12px 18px;
+    background: var(--cps-glass-card-head);
+    border-bottom: 1px solid var(--cps-glass-border);
+}
+
+.cps-card-heading b {
+    font-size: 13.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+}
+
+/* De-clutter dense toolbars: soft ghost pills instead of heavy bordered boxes */
+.cps-editor-toolbar,
+.cps-library-tools {
+    gap: 6px;
+}
+
+.cps-tool {
+    border-radius: 9px;
+    border-color: transparent;
+    background: var(--cps-glass-control);
+    color: var(--cps-ink-soft);
+}
+
+.cps-tool:hover:not(:disabled) {
+    border-color: var(--cps-glass-border);
+    background: var(--cps-glass-control-hover);
+    color: var(--cps-ink);
+}
+
+.cps-tool-story {
+    border-color: rgba(108, 123, 255, 0.28);
+    background: var(--cps-accent-soft);
+    color: var(--cps-accent-strong);
+}
+
+.cps-overlay.cps-theme-light .cps-tool-story {
+    color: var(--cps-accent-strong);
+    border-color: rgba(54, 82, 217, 0.24);
+}
+
+.cps-mode-pill {
+    border-radius: 9px;
+    border-color: var(--cps-glass-border);
+    background: var(--cps-glass-control);
+}
+
+.cps-segmented {
+    border-radius: 10px;
+    border-color: var(--cps-glass-border);
+    background: rgba(0, 0, 0, 0.18);
+}
+
+.cps-overlay.cps-theme-light .cps-segmented {
+    background: rgba(15, 23, 42, 0.05);
+}
+
+.cps-segmented button {
+    border-radius: 8px;
+}
+
+.cps-segmented button.is-active {
+    background: var(--cps-accent);
+    color: var(--cps-accent-ink);
+}
+
+/* De-clutter settings sub-boxes (replace dashed beige boxes with clean hairline cards) */
+.cps-settings-subcard,
+.cps-api-profile-bar,
+.cps-extract-table-card,
+.cps-extract-summary-bar {
+    border-style: solid !important;
+    border-color: var(--cps-glass-border);
+    border-radius: 12px;
+    background: var(--cps-glass-control);
+}
+
+/* ---- Refined Buttons, Chips & Primary CTA ---- */
 
 .cps-btn,
 .cps-icon-btn,
@@ -12292,6 +12613,20 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
         opacity 150ms ease;
 }
 
+.cps-btn {
+    border-radius: 10px;
+}
+
+.cps-btn-ghost {
+    border-color: var(--cps-glass-border);
+    background: var(--cps-glass-control);
+}
+
+.cps-btn-ghost:hover:not(:disabled) {
+    border-color: var(--cps-glass-border-strong);
+    background: var(--cps-glass-control-hover);
+}
+
 .cps-btn:hover:not(:disabled),
 .cps-header-btn:hover:not(:disabled),
 .cps-icon-btn:hover:not(:disabled) {
@@ -12311,26 +12646,36 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 
 .cps-btn-primary,
 .cps-generate-btn {
-    background: linear-gradient(135deg, var(--cps-accent-strong), var(--cps-accent));
-    border-color: rgba(255, 255, 255, 0.16);
-    box-shadow: 0 5px 18px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+    background: linear-gradient(135deg, var(--cps-accent) 0%, var(--cps-accent-strong) 100%);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.2);
+    box-shadow: 0 6px 18px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 .cps-btn-primary:hover:not(:disabled),
 .cps-generate-btn:hover:not(:disabled) {
-    filter: brightness(1.05);
-    box-shadow: 0 8px 22px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+    filter: brightness(1.06);
+    box-shadow: 0 8px 24px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+
+.cps-overlay.cps-theme-light .cps-btn-primary,
+.cps-overlay.cps-theme-light .cps-generate-btn {
+    background: linear-gradient(135deg, #3c59e0 0%, #2740b8 100%);
+    color: #ffffff;
 }
 
 .cps-progress-fill,
 .cps-live-fill {
+    background: linear-gradient(90deg, var(--cps-accent), var(--cps-teal));
     transition: width 260ms var(--cps-ease-out);
 }
 
-/* ---- Tag Capsules, Tiles & 3:4 Gallery Cards ---- */
+/* ---- Tag Capsules, Library Tiles & Refined Wardrobe Gallery ---- */
 
-.cps-cap,
-.cps-tag-tile {
+.cps-cap {
+    border-radius: 999px;
+    border-color: var(--cps-glass-border);
+    background: var(--cps-glass-control);
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition:
@@ -12341,21 +12686,53 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 
 .cps-cap:hover {
     transform: translateY(-1px);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+    border-color: rgba(108, 123, 255, 0.36);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
 }
 
 .cps-cap:active {
     transform: scale(0.95);
 }
 
+.cps-tag-tile {
+    border-radius: 12px;
+    border-color: var(--cps-glass-border);
+    background: var(--cps-glass-control);
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+        transform 220ms var(--cps-spring),
+        border-color 160ms ease,
+        box-shadow 180ms ease;
+}
+
 .cps-tag-tile:hover {
     transform: translateY(-2px);
-    border-color: rgba(232, 170, 98, 0.44);
-    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.18);
+    border-color: rgba(108, 123, 255, 0.44);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
+}
+
+.cps-tag-tile.is-selected,
+.cps-tag-tile.is-active {
+    border-color: var(--cps-accent);
+    background: var(--cps-accent-soft);
 }
 
 .cps-tag-tile:active {
     transform: scale(0.97);
+}
+
+/* Wardrobe gallery: give cards airier desktop proportions & softer glass overlays */
+@media (min-width: 900px) {
+    .cps-outfit-list.cps-gallery-grid {
+        grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+        gap: 14px;
+    }
+
+    .cps-character-list.cps-gallery-grid {
+        grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+        gap: 14px;
+    }
 }
 
 .cps-character-card,
@@ -12363,20 +12740,28 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 .cps-history-card {
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+    border-radius: 14px;
     border-color: var(--cps-glass-border);
-    box-shadow: 0 5px 16px rgba(0, 0, 0, 0.16);
+    background: var(--cps-glass-card);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
     transition:
         transform 260ms var(--cps-spring),
         border-color 180ms ease,
         box-shadow 220ms ease;
 }
 
+.cps-overlay.cps-theme-light .cps-character-card,
+.cps-overlay.cps-theme-light .cps-outfit-card,
+.cps-overlay.cps-theme-light .cps-history-card {
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
 .cps-character-card:hover,
 .cps-outfit-card:hover,
 .cps-history-card:hover {
     transform: translateY(-3px);
-    border-color: rgba(232, 170, 98, 0.52);
-    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(232, 170, 98, 0.16);
+    border-color: rgba(108, 123, 255, 0.5);
+    box-shadow: 0 14px 28px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(108, 123, 255, 0.18);
 }
 
 .cps-character-card:active,
@@ -12385,7 +12770,24 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
     transform: scale(0.98);
 }
 
-/* ---- Refined Entrance Animations (Compositor-Only) ---- */
+/* Modern cool-glass placeholder face instead of dull beige */
+.cps-gallery-placeholder-char,
+.cps-gallery-placeholder-outfit {
+    background: linear-gradient(145deg, rgba(108, 123, 255, 0.1), rgba(56, 217, 192, 0.06));
+}
+
+.cps-overlay.cps-theme-light .cps-gallery-placeholder-char,
+.cps-overlay.cps-theme-light .cps-gallery-placeholder-outfit {
+    background: linear-gradient(145deg, rgba(226, 232, 245, 0.72), rgba(241, 245, 252, 0.9));
+}
+
+.cps-character-card .cps-gallery-overlay,
+.cps-outfit-card .cps-gallery-overlay.cps-outfit-overlay {
+    background-color: transparent;
+    background-image: linear-gradient(180deg, rgba(10, 14, 24, 0) 0%, rgba(10, 14, 24, 0.56) 45%, rgba(10, 14, 24, 0.82) 100%);
+}
+
+/* ---- Frosted Dialogs, Popups & Compositor-Only Entrance Animations ---- */
 
 .cps-view:not([hidden]) {
     animation: cps-panel-enter 220ms var(--cps-ease-out) both;
@@ -12393,29 +12795,45 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 
 .cps-dialog-overlay,
 .cps-modal-overlay {
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: rgba(4, 7, 14, 0.42);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+.cps-light-theme .cps-dialog-overlay,
+.cps-light-theme .cps-modal-overlay {
+    background: rgba(15, 23, 42, 0.26);
 }
 
 .cps-dialog {
     border: 1px solid var(--cps-glass-border-strong);
+    border-radius: 20px;
     background: var(--cps-glass-surface);
-    backdrop-filter: blur(18px) saturate(135%);
-    -webkit-backdrop-filter: blur(18px) saturate(135%);
-    box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48), inset 0 1px 0 var(--cps-glass-highlight);
+    backdrop-filter: blur(32px) saturate(185%);
+    -webkit-backdrop-filter: blur(32px) saturate(185%);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.46), inset 0 1px 0 var(--cps-glass-highlight);
     animation: cps-spring-in 260ms var(--cps-spring) both;
 }
 
+.cps-light-theme .cps-dialog {
+    background: rgba(248, 250, 254, 0.8);
+    box-shadow: 0 24px 72px rgba(15, 23, 42, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.94);
+}
+
 .cps-toast {
-    backdrop-filter: blur(14px) saturate(130%);
-    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    border-radius: 13px;
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
     border: 1px solid var(--cps-glass-border-strong);
     animation: cps-spring-in 240ms var(--cps-spring) both;
 }
 
 .cps-ac-popup:not([hidden]) {
+    border-radius: 13px;
     border: 1px solid var(--cps-glass-border-strong);
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.32);
     animation: cps-pop-in 180ms var(--cps-spring) both;
 }
 
@@ -12513,17 +12931,19 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
     .cps-dialog,
     .cps-dialog-overlay,
     .cps-modal-overlay,
-    .cps-toast {
+    .cps-toast,
+    .cps-ac-popup {
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
     }
 
     .cps-overlay {
-        background: rgba(4, 6, 11, 0.78);
+        padding: 0;
+        background: rgba(4, 7, 14, 0.72);
     }
 
     .cps-overlay.cps-theme-light {
-        background: rgba(28, 22, 15, 0.42);
+        background: rgba(15, 23, 42, 0.36);
     }
 
     .cps-shell,
@@ -12534,19 +12954,26 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 
     .cps-header,
     .cps-actionbar {
-        background: var(--cps-panel-2, var(--cps-panel));
+        background: #121724;
+    }
+
+    .cps-overlay.cps-theme-light .cps-header,
+    .cps-overlay.cps-theme-light .cps-actionbar {
+        background: #ffffff;
     }
 
     .cps-card,
     .cps-settings-section,
     .cps-sidebar {
-        background: var(--cps-panel);
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+        background: #141a28;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
     }
 
     .cps-overlay.cps-theme-light .cps-card,
-    .cps-overlay.cps-theme-light .cps-settings-section {
-        box-shadow: 0 2px 8px rgba(58, 46, 26, 0.06);
+    .cps-overlay.cps-theme-light .cps-settings-section,
+    .cps-overlay.cps-theme-light .cps-sidebar {
+        background: #ffffff;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
     }
 
     /* Disable hover lifts & filter repaints on touch devices; keep crisp active press */

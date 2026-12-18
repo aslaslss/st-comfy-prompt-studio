@@ -8,10 +8,10 @@ export function buildShellTemplate() {
     <header class="cps-header">
         <div class="cps-brand">
             <span class="cps-brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
-                    <circle cx="16" cy="16" r="11" stroke="currentColor" stroke-width="1.6"/>
-                    <path d="M16 5 L20.5 16 L16 27 L11.5 16 Z" stroke="currentColor" stroke-width="1.2"/>
-                    <circle cx="16" cy="16" r="3.2" fill="currentColor"/>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+                    <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="5.25" stroke="currentColor" stroke-width="1.65" opacity="0.32"/>
+                    <path d="M12 5.4C12.75 9.15 14.85 11.25 18.6 12C14.85 12.75 12.75 14.85 12 18.6C11.25 14.85 9.15 12.75 5.4 12C9.15 11.25 11.25 9.15 12 5.4Z" fill="currentColor"/>
+                    <circle cx="17.8" cy="6.2" r="1.35" fill="currentColor" opacity="0.88"/>
                 </svg>
             </span>
             <div class="cps-brand-copy">
