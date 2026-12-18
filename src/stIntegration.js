@@ -10,7 +10,12 @@
  * They remain version-sensitive; the README lists the live gates.
  */
 import { cleanLlmTagOutput, normalizeTagKey } from './promptParser.js';
-import { getTranslationSettings } from './profileManager.js';
+import {
+    getTranslationSettings,
+    getApiProfiles,
+    getAiRoutingSettings,
+    normalizeTranslationSettings,
+} from './profileManager.js';
 import {
     buildStoryPromptSystemPrompt,
     buildStoryPromptUserPrompt,
@@ -345,17 +350,171 @@ export function formatApiEndpointsPreview(resolved) {
     return `模型接口：${resolved.modelsUrl} ｜ 对话接口：${resolved.chatUrl}${suffix}`;
 }
 
+export const AI_FEATURES = Object.freeze([
+    {
+        key: 'storyPrompt',
+        label: '剧情生词',
+        hint: '读取近期聊天与角色/衣柜库，生成当前剧情对应的画面提示词。',
+    },
+    {
+        key: 'chatIllustration',
+        label: '正文自然插图分镜',
+        hint: '解析酒馆 AI 回复，规划自然插图位置与分镜提示词（严禁改写已有角色外貌）。',
+    },
+    {
+        key: 'extractWardrobe',
+        label: '角色与衣柜提取',
+        hint: '从世界书或龙血玄黄数据库提取人衣分离的角色与服装预设。',
+    },
+    {
+        key: 'translateRewrite',
+        label: '中文译入 / 翻译与 AI 局部改写',
+        hint: '涵盖编辑区中文译入、AI 局部改写、一键翻译 Tag 与固定提示词一键翻译。',
+    },
+    {
+        key: 'stylePolishSplit',
+        label: '风格转换 / 润色 / 散词融句 / 拆槽',
+        hint: '涵盖 MOSS/Tag/Anima/NAI 风格互转、一键润色、散词融句与 AI 精准拆槽。',
+    },
+    {
+        key: 'aiCompose',
+        label: 'AI 辅助选词',
+        hint: '从已有标签库中按剧情挑选合适标签。',
+    },
+]);
+
+function apiProfileToConfig(profile, baseTr) {
+    if (!profile) return baseTr;
+    return normalizeTranslationSettings({
+        ...baseTr,
+        provider: profile.provider,
+        apiUrl: profile.apiUrl,
+        pathMode: profile.pathMode,
+        apiPathStyle: profile.detectedPathMode,
+        apiKey: profile.apiKey,
+        model: profile.model,
+        models: profile.cachedModels,
+        maxTokens: profile.maxTokens,
+        temperature: profile.temperature,
+        timeoutSec: profile.timeoutSec,
+        systemPrompt: profile.systemPrompt,
+        fallbackToLLM: profile.fallbackToStLlm,
+    });
+}
+
+/**
+ * Resolves the effective AI provider, API config, and retry policy for a given featureKey.
+ */
+export function resolveFeatureAiRoute(featureKey = '', { config = null, routing = null, apiProfiles = null } = {}) {
+    const baseCfg = config || getTranslationSettings();
+    const routeCfg = routing || getAiRoutingSettings();
+    const profiles = apiProfiles || getApiProfiles();
+    const maxRetries = Math.max(0, Math.min(5, Number(routeCfg?.maxRetries ?? 3) || 0));
+    const featureMeta = AI_FEATURES.find((item) => item.key === featureKey) || null;
+    const featureEntry = (featureKey && routeCfg?.features?.[featureKey]) || { target: 'default', retry: true };
+    const retryEnabled = featureEntry.retry !== false;
+
+    // Explicit caller override config takes precedence unless routing is per_feature without override.
+    if (config) {
+        const provider = config.provider === 'api' ? 'api' : 'llm';
+        const model = provider === 'api' ? (String(config.model || '').trim() || '未填写模型') : '';
+        return {
+            featureKey,
+            featureLabel: featureMeta?.label || '',
+            mode: routeCfg?.mode || 'default',
+            provider,
+            model,
+            profileId: '',
+            profileName: '',
+            config,
+            retryEnabled,
+            maxRetries: retryEnabled ? maxRetries : 0,
+        };
+    }
+
+    if (routeCfg?.mode === 'llm') {
+        return {
+            featureKey,
+            featureLabel: featureMeta?.label || '',
+            mode: 'llm',
+            provider: 'llm',
+            model: '',
+            profileId: '',
+            profileName: '酒馆主 API',
+            config: { ...baseCfg, provider: 'llm' },
+            retryEnabled,
+            maxRetries: retryEnabled ? maxRetries : 0,
+        };
+    }
+
+    if (routeCfg?.mode === 'per_feature' && featureKey) {
+        const target = String(featureEntry.target || 'default');
+        if (target === 'llm') {
+            return {
+                featureKey,
+                featureLabel: featureMeta?.label || '',
+                mode: 'per_feature',
+                provider: 'llm',
+                model: '',
+                profileId: '',
+                profileName: '酒馆主 API',
+                config: { ...baseCfg, provider: 'llm' },
+                retryEnabled,
+                maxRetries: retryEnabled ? maxRetries : 0,
+            };
+        }
+        if (target !== 'default' && profiles?.[target]) {
+            const prof = profiles[target];
+            const resolvedCfg = apiProfileToConfig(prof, baseCfg);
+            const provider = resolvedCfg.provider === 'api' ? 'api' : 'llm';
+            return {
+                featureKey,
+                featureLabel: featureMeta?.label || '',
+                mode: 'per_feature',
+                provider,
+                model: provider === 'api' ? (String(resolvedCfg.model || '').trim() || '未填写模型') : '',
+                profileId: prof.id,
+                profileName: prof.name,
+                config: resolvedCfg,
+                retryEnabled,
+                maxRetries: retryEnabled ? maxRetries : 0,
+            };
+        }
+    }
+
+    const provider = baseCfg?.provider === 'api' ? 'api' : 'llm';
+    const model = provider === 'api' ? (String(baseCfg.model || '').trim() || '未填写模型') : '';
+    return {
+        featureKey,
+        featureLabel: featureMeta?.label || '',
+        mode: routeCfg?.mode || 'default',
+        provider,
+        model,
+        profileId: '',
+        profileName: '默认副 API',
+        config: baseCfg,
+        retryEnabled,
+        maxRetries: retryEnabled ? maxRetries : 0,
+    };
+}
+
 /**
  * Human-readable summary of the currently active AI route, used by the badges
  * at the top of every AI dialog and by the settings panel.
  */
-export function describeAiRoute(config = null) {
-    const cfg = config || getTranslationSettings();
-    if (cfg?.provider === 'api') {
-        const model = String(cfg.model || '').trim() || '未填写模型';
-        return { provider: 'api', model, short: `副 API · ${model}`, text: `当前 AI：副 API · ${model}` };
+export function describeAiRoute(config = null, featureKey = '') {
+    const resolved = resolveFeatureAiRoute(featureKey, { config });
+    if (resolved.provider === 'api') {
+        const prefix = resolved.profileName && resolved.mode === 'per_feature' ? `${resolved.profileName} · ` : '副 API · ';
+        return {
+            provider: 'api',
+            model: resolved.model,
+            short: `${prefix}${resolved.model}`,
+            text: `当前 AI：${prefix}${resolved.model}`,
+            mode: resolved.mode,
+        };
     }
-    return { provider: 'llm', model: '', short: '酒馆当前 LLM', text: '当前 AI：酒馆当前 LLM' };
+    return { provider: 'llm', model: '', short: '酒馆当前 LLM', text: '当前 AI：酒馆当前 LLM', mode: resolved.mode };
 }
 
 /**
@@ -696,6 +855,21 @@ function resolveResponseLength(responseLength, maxTokens) {
  *
  * @returns {Promise<string>} raw model text
  */
+function isRetryableAiError(error) {
+    if (!error) return false;
+    const code = String(error.code || '');
+    if (['aborted', 'auth', 'translation-config', 'no-llm'].includes(code)) return false;
+    const status = Number(error.status || 0);
+    if (status === 401 || status === 403 || status === 400 || status === 404) return false;
+    if (status === 429 || status >= 500) return true;
+    if (['network', 'timeout', 'empty-response', 'bad-json', 'api-http', 'llm'].includes(code)) return true;
+    return true;
+}
+
+function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function requestAiCompletion({
     systemPrompt = '',
     userPrompt = '',
@@ -703,22 +877,48 @@ export async function requestAiCompletion({
     maxTokens = null,
     timeoutMs = null,
     taskName = 'AI',
+    featureKey = '',
     config = null,
     responseLength = null,
     quietName = 'Comfy Prompt Studio',
     allowFallback = true,
+    retryOverride = null,
+    retryDelayMs = 600,
     hooks = null,
 } = {}) {
-    const cfg = config || getTranslationSettings();
-    const provider = cfg?.provider === 'api' ? 'api' : 'llm';
+    const route = resolveFeatureAiRoute(featureKey, { config });
+    const cfg = route.config;
+    const provider = route.provider;
+    const maxRetries = typeof retryOverride === 'number' ? Math.max(0, Math.min(5, retryOverride)) : route.maxRetries;
     const system = String(systemPrompt ?? '').trim();
     const user = String(userPrompt ?? '').trim();
     const prompt = [system, user].filter(Boolean).join('\n\n');
-    if (provider === 'api') {
+
+    const executeOnce = async () => {
+        if (provider === 'api') {
+            return callSecondaryApi({ systemPrompt: system, userPrompt: user, temperature, maxTokens, timeoutMs, config: cfg, hooks, taskName });
+        }
+        return generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+    };
+
+    let lastError = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
         try {
-            return await callSecondaryApi({ systemPrompt: system, userPrompt: user, temperature, maxTokens, timeoutMs, config: cfg, hooks, taskName });
+            return await executeOnce();
         } catch (error) {
-            if (allowFallback && cfg?.fallbackToLLM === true) {
+            lastError = error;
+            const canRetry = attempt < maxRetries && isRetryableAiError(error);
+            if (canRetry) {
+                const wait = Math.min(4000, Math.max(0, Number(retryDelayMs) || 0) * Math.pow(2, attempt));
+                try {
+                    hooks?.onRetry?.({ attempt: attempt + 1, maxRetries, error, taskName, featureKey });
+                } catch {
+                    // ignore hook errors
+                }
+                if (wait > 0) await sleepMs(wait);
+                continue;
+            }
+            if (provider === 'api' && allowFallback && cfg?.fallbackToLLM === true) {
                 try {
                     hooks?.onFallback?.({ error, taskName, provider, model: String(cfg.model || '').trim() || '未填写模型' });
                 } catch {
@@ -729,7 +929,7 @@ export async function requestAiCompletion({
             throw error;
         }
     }
-    return generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+    throw lastError;
 }
 
 /**
@@ -829,13 +1029,13 @@ export async function testAiConnection({ config = null, hooks = null } = {}) {
  * Translates free text into one or more English/Danbooru tags.
  * @returns {Promise<{tags: string[], raw: string}>}
  */
-export async function translateTextToTags(text, config, hooks = null) {
+export async function translateTextToTags(text, config = null, hooks = null) {
     const input = String(text ?? '').trim();
     if (!input) {
         throw new IntegrationError('要翻译的内容为空。', { code: 'translation-input' });
     }
-    const cfg = config || getTranslationSettings();
-    const systemPrompt = buildSystemInstruction(cfg);
+    const route = resolveFeatureAiRoute('translateRewrite', { config });
+    const systemPrompt = buildSystemInstruction(route.config);
     const userPrompt = [
         'Translate the following phrase into concise English Danbooru image tags.',
         'Prefer tags commonly used on Danbooru. Output comma-separated tags only.',
@@ -848,7 +1048,8 @@ export async function translateTextToTags(text, config, hooks = null) {
         temperature: 0.2,
         maxTokens: 500,
         taskName: '翻译标签',
-        config: cfg,
+        featureKey: 'translateRewrite',
+        config,
         responseLength: 400,
         quietName: 'Comfy Prompt Studio Translate',
         hooks,
@@ -882,11 +1083,11 @@ function parseNumberedTranslations(raw, expectedCount) {
  * @param {string[]} items
  * @returns {Promise<{translations: string[], warnings: string[]}>}
  */
-export async function translateTagList(items, config, hooks = null) {
+export async function translateTagList(items, config = null, hooks = null) {
     const list = (items || []).map((item) => String(item ?? '').trim());
     if (!list.length) return { translations: [], warnings: [] };
-    const cfg = config || getTranslationSettings();
-    const systemPrompt = buildSystemInstruction(cfg);
+    const route = resolveFeatureAiRoute('translateRewrite', { config });
+    const systemPrompt = buildSystemInstruction(route.config);
     const userPrompt = [
         'Translate each numbered Chinese expression into one concise English Danbooru image tag.',
         'Keep the same numbering. Output exactly one line per input in the form "1. english tag".',
@@ -900,7 +1101,8 @@ export async function translateTagList(items, config, hooks = null) {
         temperature: 0.2,
         maxTokens: 600,
         taskName: '翻译标签列表',
-        config: cfg,
+        featureKey: 'translateRewrite',
+        config,
         responseLength: 400,
         quietName: 'Comfy Prompt Studio Translate',
         hooks,
@@ -957,14 +1159,14 @@ export async function aiComposeTags({ chatCount = 6, libraryTags = [], currentTa
         'Chat excerpt:',
         excerpt,
     ].filter(Boolean).join('\n');
-    const cfg = config || getTranslationSettings();
     const raw = await requestAiCompletion({
         systemPrompt,
         userPrompt,
         temperature: 0.4,
         maxTokens: 600,
         taskName: 'AI 辅助组词',
-        config: cfg,
+        featureKey: 'aiCompose',
+        config,
         responseLength: 500,
         quietName: 'Comfy Prompt Studio AI Tags',
         hooks,
@@ -1045,14 +1247,14 @@ export async function generateStoryPrompt({
         characterName,
         style,
     });
-    const cfg = config || getTranslationSettings();
     const raw = await requestAiCompletion({
         systemPrompt,
         userPrompt,
         temperature: 0.4,
         maxTokens: 1800,
         taskName: '按剧情生成提示词',
-        config: cfg,
+        featureKey: 'storyPrompt',
+        config,
         responseLength: 1500,
         quietName: 'Comfy Prompt Studio Story Prompt',
         hooks,

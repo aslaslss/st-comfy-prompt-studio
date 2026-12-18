@@ -27,6 +27,9 @@ export function buildShellTemplate() {
         <div class="cps-header-actions">
             <span class="cps-queue-chip" id="cps-queue-badge"><i class="fa-solid fa-circle"></i><span>空闲</span></span>
             <span class="cps-busy-chip" id="cps-busy-chip" hidden role="status" aria-live="polite" aria-busy="false" title="当前没有正在执行的异步任务"><i class="fa-solid fa-circle-notch" aria-hidden="true"></i><span></span></span>
+            <button type="button" class="cps-header-btn cps-ci-light-btn" id="cps-chat-illust-toggle" data-action="ci-toggle-master" aria-pressed="false" title="聊天自然插图：已关闭（点击快速开启）">
+                <span class="cps-ci-dot" aria-hidden="true"></span><span>自然插图</span>
+            </button>
             <button type="button" class="cps-header-btn" data-action="open-ai" title="用当前酒馆 LLM 从标签库选词">
                 <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI 组词</span>
             </button>
@@ -109,6 +112,8 @@ export function buildShellTemplate() {
                             </div>
                             <span class="cps-tool-divider" aria-hidden="true"></span>
                             <div class="cps-tool-group cps-tool-group-clean cps-director-right-tools">
+                                <button type="button" class="cps-tool cps-tool-at-toggle is-active" id="cps-at-replace-toggle" data-action="toggle-at-replace" aria-pressed="true" title="出图/预览时静默展开 @名字 与 @快捷词（点击开关）"><i class="fa-solid fa-at"></i>替换</button>
+                                <button type="button" class="cps-tool" data-action="open-at-keywords" title="管理自定义 @快捷词与角色/服装别名"><i class="fa-solid fa-tags"></i>@词库</button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-undo" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled><i class="fa-solid fa-rotate-left"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-redo" title="重做 (Ctrl+Shift+Z)" aria-label="重做" disabled><i class="fa-solid fa-rotate-right"></i></button>
                                 <button type="button" class="cps-tool" data-action="clear-all" title="清空编辑区（可撤销）"><i class="fa-solid fa-trash-can"></i>清空</button>
@@ -136,8 +141,9 @@ export function buildShellTemplate() {
                         <div class="cps-editor-surface">
                             <div class="cps-director-blocks" id="cps-director-blocks" aria-label="导演积木三槽编辑区"></div>
                             <div class="cps-capsules" id="cps-editor-capsules" aria-label="标签胶囊" hidden></div>
-                            <textarea class="cps-editor-text" id="cps-editor-text" spellcheck="false" placeholder="输入英文提示词（MOSS 自然语言或 Danbooru 标签）。也可以切到积木或胶囊视图。" hidden></textarea>
+                            <textarea class="cps-editor-text" id="cps-editor-text" spellcheck="false" placeholder="输入英文提示词或 @角色名（MOSS 自然语言或 Danbooru 标签）。也可以切到积木或胶囊视图。" hidden></textarea>
                         </div>
+                        <div class="cps-at-hit-bar" id="cps-at-hit-bar" aria-label="命中的 @关键词" hidden></div>
                         <div class="cps-glossary" id="cps-editor-glossary" aria-label="中文匹配对照栏">
                             <div class="cps-glossary-head">
                                 <span class="cps-glossary-title"><i class="fa-solid fa-language" aria-hidden="true"></i>中文匹配对照</span>
@@ -177,6 +183,10 @@ export function buildShellTemplate() {
                                 <label class="cps-check cps-check-compact">
                                     <input type="checkbox" data-bind="ui.autoAddSearch" data-bind-type="boolean">
                                     <span>搜索的Tag自动加到提示词</span>
+                                </label>
+                                <label class="cps-check cps-check-compact" title="积木模式下点击标签时，按分类自动写入对应槽位（服饰→服装槽、场景/动作→剧情槽）">
+                                    <input type="checkbox" data-bind="ui.smartSlotByCategory" data-bind-type="boolean" checked>
+                                    <span>按分类智能进槽</span>
                                 </label>
                                 <label class="cps-check cps-check-compact">
                                     <input type="checkbox" data-bind="ui.showTagImages" data-bind-type="boolean">
@@ -232,7 +242,8 @@ export function buildShellTemplate() {
                         <button type="button" class="cps-btn cps-btn-ghost" data-action="batch-delete"><i class="fa-solid fa-trash-can"></i>批量删除</button>
                     </div>
                     <div class="cps-actionbar-group cps-actionbar-mid" id="cps-queue-detail"></div>
-                    <div class="cps-actionbar-group">
+                    <div class="cps-actionbar-group cps-actionbar-right">
+                        <div class="cps-quick-params-bar" id="cps-quick-params-bar" aria-label="快捷出图参数"></div>
                         <button type="button" class="cps-btn cps-btn-danger-outline" data-action="abort"><i class="fa-solid fa-stop"></i>中止生成</button>
                         <button type="button" class="cps-btn cps-btn-primary cps-generate-btn" data-action="generate" title="一键生成（Ctrl+Enter）"><i class="fa-solid fa-bolt"></i>一键生成</button>
                     </div>

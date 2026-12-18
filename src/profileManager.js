@@ -7,7 +7,10 @@
  * presets, history and image blobs) belongs to IndexedDB (db.js).
  */
 import {
+    DEFAULT_AI_ROUTING,
     DEFAULT_API_PROFILE,
+    DEFAULT_CHAT_ILLUSTRATION,
+    DEFAULT_CUSTOM_KEYWORDS,
     DEFAULT_FIXED_PRESET,
     DEFAULT_PROFILE,
     DEFAULT_RANDOM_RULES,
@@ -330,6 +333,9 @@ function buildDefaultSettings() {
         translation,
         apiProfiles: { [defaultApiProfile.id]: defaultApiProfile },
         activeApiProfileId: defaultApiProfile.id,
+        aiRouting: deepClone(DEFAULT_AI_ROUTING),
+        customKeywords: deepClone(DEFAULT_CUSTOM_KEYWORDS),
+        chatIllustration: deepClone(DEFAULT_CHAT_ILLUSTRATION),
         packs: {
             mirror: 'raw',
             customPrefix: '',
@@ -381,6 +387,12 @@ function buildDefaultSettings() {
             wardrobeQuickCollapsed: false,
             historyCharacterFilter: 'all',
             activeCharacterTab: 'profile',
+            atReplaceEnabled: true,
+            smartSlotByCategory: true,
+            lastSeed: -1,
+            lockLastSeed: false,
+            sceneRandomMagic: false,
+            sceneRandomNsfw: false,
         },
         extractPrefs: normalizeExtractPrefs(null),
         draft: {
@@ -506,6 +518,9 @@ export function initSettings({ force = false } = {}) {
     ensureApiProfiles(merged, current, {
         seedFromTranslation: !isPlainObject(current?.apiProfiles) || !Object.keys(current.apiProfiles).length,
     });
+    merged.aiRouting = normalizeAiRouting(current?.aiRouting ?? merged.aiRouting);
+    merged.customKeywords = normalizeCustomKeywords(current?.customKeywords ?? merged.customKeywords);
+    merged.chatIllustration = normalizeChatIllustrationSettings(current?.chatIllustration ?? merged.chatIllustration);
     merged.extractPrefs = normalizeExtractPrefs(current?.extractPrefs ?? merged.extractPrefs);
     const settings = ensureActiveReferences(merged);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
@@ -1142,12 +1157,14 @@ export function syncActiveApiProfile() {
 
 export function getApiProfiles() {
     const settings = getSettings();
+    if (!settings) return {};
     if (!isPlainObject(settings.apiProfiles)) settings.apiProfiles = {};
     return settings.apiProfiles;
 }
 
 export function getActiveApiProfile() {
     const settings = getSettings();
+    if (!settings) return null;
     const profiles = getApiProfiles();
     return profiles[settings.activeApiProfileId] || Object.values(profiles)[0] || null;
 }
@@ -1291,6 +1308,138 @@ export function importApiProfileBundle(input, { activate = true } = {}) {
     return { profiles: imported.map((item) => item.profile), active };
 }
 
+const AI_ROUTING_FEATURE_KEYS = [
+    'storyPrompt',
+    'chatIllustration',
+    'extractWardrobe',
+    'translateRewrite',
+    'stylePolishSplit',
+    'aiCompose',
+];
+
+export function normalizeAiRouting(input) {
+    const raw = isPlainObject(input) ? input : {};
+    const mode = ['default', 'llm', 'per_feature'].includes(raw.mode) ? raw.mode : 'default';
+    const allowedRetries = [0, 1, 2, 3, 5];
+    const parsedRetry = Number(raw.maxRetries);
+    const maxRetries = allowedRetries.includes(parsedRetry) ? parsedRetry : 3;
+    const rawFeatures = isPlainObject(raw.features) ? raw.features : {};
+    const features = {};
+    for (const key of AI_ROUTING_FEATURE_KEYS) {
+        const entry = isPlainObject(rawFeatures[key]) ? rawFeatures[key] : {};
+        features[key] = {
+            target: String(entry.target || 'default').trim() || 'default',
+            retry: entry.retry !== false,
+        };
+    }
+    return { mode, maxRetries, features };
+}
+
+export function getAiRoutingSettings() {
+    const settings = getSettings();
+    if (!settings) return normalizeAiRouting(null);
+    if (!isPlainObject(settings.aiRouting)) {
+        settings.aiRouting = normalizeAiRouting(null);
+    }
+    return settings.aiRouting;
+}
+
+export function saveAiRoutingSettings(patch = {}) {
+    const settings = getSettings();
+    const current = normalizeAiRouting(settings.aiRouting);
+    const mergedFeatures = { ...current.features };
+    if (isPlainObject(patch.features)) {
+        for (const [key, val] of Object.entries(patch.features)) {
+            if (!AI_ROUTING_FEATURE_KEYS.includes(key)) continue;
+            mergedFeatures[key] = { ...mergedFeatures[key], ...(isPlainObject(val) ? val : {}) };
+        }
+    }
+    settings.aiRouting = normalizeAiRouting({
+        ...current,
+        ...patch,
+        features: mergedFeatures,
+    });
+    saveSettingsSoon();
+    notifySettingsChange('ai-routing');
+    return settings.aiRouting;
+}
+
+export function normalizeCustomKeywords(list) {
+    const raw = Array.isArray(list) ? list : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const alias = String(item.alias || item.name || '').replace(/^@+/, '').replace(/\s+/g, ' ').trim();
+        const replacement = String(item.replacement ?? item.value ?? '').trim();
+        if (!alias) continue;
+        const key = alias.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+            id: String(item.id || makeId('kw')),
+            alias,
+            replacement,
+            note: String(item.note || '').trim(),
+        });
+    }
+    return out;
+}
+
+export function getCustomKeywords() {
+    const settings = getSettings();
+    if (!settings) return [];
+    if (!Array.isArray(settings.customKeywords)) {
+        settings.customKeywords = [];
+    }
+    return settings.customKeywords;
+}
+
+export function saveCustomKeywords(list) {
+    const settings = getSettings();
+    settings.customKeywords = normalizeCustomKeywords(list);
+    saveSettingsSoon();
+    notifySettingsChange('custom-keywords');
+    return settings.customKeywords;
+}
+
+export function normalizeChatIllustrationSettings(input) {
+    const raw = isPlainObject(input) ? input : {};
+    const def = DEFAULT_CHAT_ILLUSTRATION;
+    return {
+        enabled: raw.enabled === true,
+        triggerMode: raw.triggerMode === 'auto' ? 'auto' : 'manual',
+        layoutMode: raw.layoutMode === 'gallery' ? 'gallery' : 'inline',
+        countMode: ['1', '2', '3', 'custom', 'smart'].includes(String(raw.countMode || '')) ? String(raw.countMode) : '1',
+        customCount: clampNumber(raw.customCount, 1, 4, 1),
+        smartMaxCount: clampNumber(raw.smartMaxCount, 1, 4, 3),
+        autoAddNewChar: raw.autoAddNewChar === true,
+        collapsePolicy: ['all_open', 'latest2', 'all_collapsed'].includes(raw.collapsePolicy) ? raw.collapsePolicy : 'latest2',
+        systemPrompt: String(raw.systemPrompt ?? def.systemPrompt),
+        userPrompt: String(raw.userPrompt ?? def.userPrompt),
+    };
+}
+
+export function getChatIllustrationSettings() {
+    const settings = getSettings();
+    if (!settings) return normalizeChatIllustrationSettings(null);
+    if (!isPlainObject(settings.chatIllustration)) {
+        settings.chatIllustration = normalizeChatIllustrationSettings(null);
+    }
+    return settings.chatIllustration;
+}
+
+export function saveChatIllustrationSettings(patch = {}) {
+    const settings = getSettings();
+    settings.chatIllustration = normalizeChatIllustrationSettings({
+        ...getChatIllustrationSettings(),
+        ...(isPlainObject(patch) ? patch : {}),
+    });
+    saveSettingsSoon();
+    notifySettingsChange('chat-illustration');
+    return settings.chatIllustration;
+}
+
 export function getPackSettings() {
     const settings = getSettings();
     const current = settings.packs && typeof settings.packs === 'object' ? settings.packs : {};
@@ -1410,6 +1559,9 @@ export function replaceSettings(nextSettings) {
     const settings = mergeDefaults(buildDefaultSettings(), nextSettings);
     settings.randomRules = normalizeRandomRules(nextSettings?.randomRules || settings.randomRules);
     settings.translation = normalizeTranslationSettings(settings.translation);
+    settings.aiRouting = normalizeAiRouting(nextSettings?.aiRouting ?? settings.aiRouting);
+    settings.customKeywords = normalizeCustomKeywords(nextSettings?.customKeywords ?? settings.customKeywords);
+    settings.chatIllustration = normalizeChatIllustrationSettings(nextSettings?.chatIllustration ?? settings.chatIllustration);
     settings.extractPrefs = normalizeExtractPrefs(nextSettings?.extractPrefs ?? settings.extractPrefs);
     if (isPlainObject(settings.profiles)) {
         const normalizedProfiles = {};

@@ -14,12 +14,15 @@ import {
     getActiveApiProfile,
     getTranslationSettings,
     saveTranslationSettings,
+    getAiRoutingSettings,
+    saveAiRoutingSettings,
 } from '../profileManager.js';
 import {
     PLACEHOLDERS,
     validateWorkflowJson,
 } from '../workflowEngine.js';
 import {
+    AI_FEATURES,
     describeAiRoute,
     resolveApiEndpoints,
     formatApiEndpointsPreview,
@@ -76,6 +79,7 @@ export const settingsMethods = {
                 <span class="cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}" id="cps-settings-status-line">${htmlValue(this.connectionStatusShort())}</span>
             </div>
             ${this.globalServicesSectionHtml(tr)}
+            ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
             ${this.profileSectionHtml(profile, profileList, workflow, fixed)}
             <div class="cps-profile-group-note"><i class="fa-solid fa-layer-group"></i><span>以下模块均随当前配置档案独立保存与切换</span></div>
 
@@ -437,22 +441,76 @@ export const settingsMethods = {
             </div>`;
     },
 
-    aiSettingsSectionHtml(tr) {
-        return this.settingsSection('ai', '全局 AI / 副 API 设置', '插件内所有 AI 功能（AI 组词、翻译、世界书/数据库提取、风格转换）统一优先使用此处配置；聊天片段会发送给所选服务。', `
-                ${this.apiProfileBarHtml()}
+    aiRoutingPanelHtml() {
+        const routing = getAiRoutingSettings();
+        const profiles = Object.values(getApiProfiles());
+        const retryOptions = [
+            { v: 0, l: '0 次（不重试）' },
+            { v: 1, l: '1 次' },
+            { v: 2, l: '2 次' },
+            { v: 3, l: '3 次（默认）' },
+            { v: 5, l: '5 次' },
+        ];
+        const featureRows = AI_FEATURES.map((feat) => {
+            const cur = routing.features?.[feat.key] || { target: 'default', retry: true };
+            return `
+                <div class="cps-ai-routing-row" data-feature-key="${htmlValue(feat.key)}">
+                    <div class="cps-ai-routing-label">
+                        <b>${htmlValue(feat.label)}</b>
+                        <span class="cps-ai-routing-tip" title="${htmlValue(feat.hint)}" aria-label="${htmlValue(feat.hint)}">?</span>
+                    </div>
+                    <select class="cps-input cps-select cps-select-sm" data-ai-route-target="${htmlValue(feat.key)}">
+                        <option value="default" ${selectedValue(cur.target, 'default')}>跟随默认副 API</option>
+                        <option value="llm" ${selectedValue(cur.target, 'llm')}>使用酒馆主 API</option>
+                        ${profiles.map((p) => `<option value="${htmlValue(p.id)}" ${selectedValue(cur.target, p.id)}>${htmlValue(p.name)}${p.model ? ` · ${htmlValue(p.model)}` : ''}</option>`).join('')}
+                    </select>
+                    <label class="cps-check cps-check-compact cps-ai-routing-retry">
+                        <input type="checkbox" data-ai-route-retry="${htmlValue(feat.key)}" ${checkbox(cur.retry !== false)}>
+                        <span>重试</span>
+                    </label>
+                </div>`;
+        }).join('');
+        return `
+            <div class="cps-ai-routing-panel" id="cps-ai-routing-panel">
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
-                        <label for="cps-translation-provider">AI 服务模式</label>
+                        <label for="cps-ai-routing-mode">API 来源（分功能路由）</label>
+                        <select id="cps-ai-routing-mode" class="cps-input cps-select" data-ai-route-mode>
+                            <option value="default" ${selectedValue(routing.mode, 'default')}>统一使用默认副 API 预设</option>
+                            <option value="llm" ${selectedValue(routing.mode, 'llm')}>统一使用酒馆主 API</option>
+                            <option value="per_feature" ${selectedValue(routing.mode, 'per_feature')}>按功能独立分配</option>
+                        </select>
+                        <span class="cps-help">可为「剧情生词 / 自然插图 / 翻译改写 / 风格转换」等分别指定不同 API 预设。</span>
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-ai-max-retries">最大重试次数</label>
+                        <select id="cps-ai-max-retries" class="cps-input cps-select" data-ai-route-retries>
+                            ${retryOptions.map((o) => `<option value="${o.v}" ${Number(routing.maxRetries) === o.v ? 'selected' : ''}>${htmlValue(o.l)}</option>`).join('')}
+                        </select>
+                        <span class="cps-help">网络波动、超时或格式异常时自动指数退避重试。</span>
+                    </div>
+                </div>
+                <div class="cps-ai-routing-list" id="cps-ai-routing-list" ${routing.mode === 'per_feature' ? '' : 'hidden'}>${featureRows}</div>
+            </div>`;
+    },
+
+    aiSettingsSectionHtml(tr) {
+        return this.settingsSection('ai', '全局 AI / 副 API 设置', '插件内所有 AI 功能（剧情生词、自然插图、AI 组词、翻译、提取、风格转换）统一经由本路由层调度。', `
+                ${this.apiProfileBarHtml()}
+                ${this.aiRoutingPanelHtml()}
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <div class="cps-field">
+                        <label for="cps-translation-provider">当前预设服务模式</label>
                         <select id="cps-translation-provider" class="cps-input cps-select" data-bind="translation.provider" data-bind-type="string">
                             <option value="api" ${selectedValue(tr.provider, 'api')}>副 API（OpenAI 兼容接口）</option>
                             <option value="llm" ${selectedValue(tr.provider, 'llm')}>酒馆当前 LLM</option>
                         </select>
-                        <span class="cps-help">选「副 API」时，插件内所有 AI 功能都只调用下面配置的服务，绝不绕回酒馆主 LLM；选「酒馆当前 LLM」时全部走 generateQuietPrompt。</span>
+                        <span class="cps-help">选「副 API」时，本预设调用下方 OpenAI 兼容接口；选「酒馆当前 LLM」时走 generateQuietPrompt。</span>
                     </div>
                     <div class="cps-field">
                         <label for="cps-ai-chat-count">AI 读取最近聊天条数</label>
                         <input id="cps-ai-chat-count" class="cps-input" type="number" min="1" max="30" step="1" data-bind="ui.aiChatCount" data-bind-type="number" value="${htmlValue(this.uiState().aiChatCount || 6)}">
-                        <span class="cps-help">用于「AI 辅助组词」读取聊天剧情。</span>
+                        <span class="cps-help">用于「剧情生词 / AI 辅助组词」读取聊天剧情。</span>
                     </div>
                 </div>
                 <div id="cps-translation-api-fields" class="cps-ai-api-fields">
@@ -660,6 +718,9 @@ export const settingsMethods = {
 
     aiHooks() {
         return {
+            onRetry: ({ attempt, maxRetries, taskName }) => {
+                toast(`${taskName || 'AI'} 请求异常，正在第 ${attempt}/${maxRetries} 次自动重试…`, 'info', { duration: 2500 });
+            },
             onFallback: ({ error, taskName, model }) => {
                 toast(`副 API 调用失败，已回退到酒馆当前 LLM（${taskName || 'AI'} · ${model}）：${error?.message || error}`, 'warning');
             },

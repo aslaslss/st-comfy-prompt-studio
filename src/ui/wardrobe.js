@@ -26,6 +26,9 @@ import {
     requestAiCompletion,
 } from '../stIntegration.js';
 import {
+    bindUnifiedImageGestures,
+} from '../imageActions.js';
+import {
     OUTFIT_PARTS,
     OUTFIT_PART_IDS,
     CHARACTER_GENDERS,
@@ -41,6 +44,7 @@ import {
     normalizeCharacterSourceType,
     normalizeCharacter,
     normalizeOutfit,
+    normalizeAliases,
     normalizeBoundLora,
     buildOutfitOnlyPrompt,
     normalizeMossAppearanceText,
@@ -489,6 +493,7 @@ export const wardrobeMethods = {
                     <label class="cps-field"><span>所属角色卡</span><select id="cps-char-bound-card" class="cps-input cps-select">${this.characterBoundCardOptionsHtml(existing || draft)}</select></label>
                     <label class="cps-field"><span>来源类型</span><select id="cps-char-source-type" class="cps-input cps-select">${CHARACTER_SOURCE_TYPES.map((item) => `<option value="${item.id}" ${selectedValue(draft.sourceType, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
                     <label class="cps-field"><span>来源名称（可选）</span><input id="cps-char-source-name" class="cps-input" type="text" value="${htmlValue(draft.sourceName)}" placeholder="例如 世界书：雨夜学园 / 手动"></label>
+                    <label class="cps-field cps-field-wide"><span>@触发别名（逗号分隔，支持英文带空格名）</span><input id="cps-char-aliases" class="cps-input" type="text" value="${htmlValue((draft.aliases || []).join(', '))}" placeholder="例如 采薇, Gu Caiwei, 大小姐"></label>
                     <label class="cps-field cps-field-wide"><span>一句话介绍</span><input id="cps-char-summary" class="cps-input" type="text" value="${htmlValue(draft.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
                     <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）</span><textarea id="cps-char-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(draft.appearance)}</textarea></label>
                     <div class="cps-field cps-field-wide"><span>推荐服装（角色自带）</span><div class="cps-char-rec-list">${outfitChecks}</div></div>
@@ -530,6 +535,7 @@ export const wardrobeMethods = {
                 ...(existing || {}),
                 id: existing?.id || makeWardrobeId('char'),
                 name,
+                aliases: normalizeAliases(modal.body.querySelector('#cps-char-aliases')?.value || ''),
                 gender: normalizeGender(modal.body.querySelector('#cps-char-gender').value),
                 style: normalizeCharacterStyle(modal.body.querySelector('#cps-char-style').value),
                 sourceType: normalizeCharacterSourceType(modal.body.querySelector('#cps-char-source-type').value),
@@ -626,7 +632,7 @@ export const wardrobeMethods = {
                     temperature: 0.3,
                     maxTokens: 800,
                     taskName: '风格转换',
-                    config: getTranslationSettings(),
+                    featureKey: 'stylePolishSplit',
                     responseLength: 500,
                     quietName: 'Comfy Prompt Studio Style',
                     hooks: this.aiHooks(),
@@ -885,6 +891,72 @@ export const wardrobeMethods = {
             ${this.quickWorkbenchHtml()}`;
         rootEl.scrollTop = scroll;
         this.updateQuickWorkbenchStatus();
+        if (activeCharacter) this.bindWardrobeDetailImageGestures(activeCharacter);
+    },
+
+    bindWardrobeDetailImageGestures(character) {
+        const detailEl = this.root?.querySelector('#cps-character-detail');
+        if (!detailEl || !character) return;
+        const coverFrame = detailEl.querySelector('#cps-character-cover-frame');
+        if (coverFrame) {
+            const cover = this.characterCoverInfo(character);
+            if (cover?.blob) {
+                bindUnifiedImageGestures(coverFrame, {
+                    selector: '.cps-detail-cover-img',
+                    onTap: () => this.openUnifiedLightbox({
+                        items: [{
+                            historyId: cover.record?.id || '',
+                            record: cover.record || null,
+                            blob: cover.originalBlob || cover.blob,
+                            characterId: character.id,
+                            caption: `${character.name} · 角色封面`,
+                        }],
+                        index: 0,
+                        onChanged: () => this.afterHistoryMutated(),
+                    }),
+                    onLongPress: () => this.openQuickImageEditDrawer({
+                        historyId: cover.record?.id || '',
+                        record: cover.record || null,
+                        characterId: character.id,
+                        onChanged: () => this.afterHistoryMutated(),
+                    }),
+                });
+            }
+        }
+        const galleryGrid = detailEl.querySelector('.cps-role-gallery-grid');
+        if (galleryGrid) {
+            const records = this.historyRecordsForCharacter(character.id);
+            bindUnifiedImageGestures(galleryGrid, {
+                selector: '.cps-role-gallery-item',
+                onTap: (itemEl) => {
+                    const hid = itemEl.dataset.historyId || '';
+                    const idx = Math.max(0, records.findIndex((r) => r.id === hid));
+                    this.openUnifiedLightbox({
+                        items: records.map((r) => ({
+                            historyId: r.id,
+                            record: r,
+                            blob: r.images?.[0]?.blob || r.images?.[0]?.thumbBlob,
+                            characterId: character.id,
+                            caption: `${character.name} · seed ${r.seed}`,
+                        })),
+                        index: idx,
+                        onChanged: () => this.afterHistoryMutated(),
+                    });
+                },
+                onLongPress: (itemEl) => {
+                    const hid = itemEl.dataset.historyId || '';
+                    const rec = records.find((r) => r.id === hid);
+                    if (!rec) return;
+                    this.openQuickImageEditDrawer({ historyId: rec.id, record: rec, characterId: character.id, onChanged: () => this.afterHistoryMutated() });
+                },
+                onDelete: (itemEl) => {
+                    const hid = itemEl.dataset.historyId || '';
+                    const rec = records.find((r) => r.id === hid);
+                    if (!rec) return;
+                    this.instantDeleteImageFlow({ historyId: rec.id, record: rec, onChanged: () => this.afterHistoryMutated() });
+                },
+            });
+        }
     },
 
     filterChip(label, value, active, action, { count = null, part = null } = {}) {
@@ -1083,10 +1155,11 @@ export const wardrobeMethods = {
         return `<div class="cps-role-gallery-grid">${records.map((record) => {
             const image = record.images?.[0];
             const url = image ? this.trackUrl(image.thumbBlob || image.blob, this.wardrobeRenderUrls) : '';
-            return `<button type="button" class="cps-role-gallery-item" data-action="character-gallery-open" data-history-id="${htmlValue(record.id)}" data-character-id="${htmlValue(character.id)}" title="点击查看大图与操作">
+            return `<div class="cps-role-gallery-item" data-history-id="${htmlValue(record.id)}" data-character-id="${htmlValue(character.id)}" data-cps-img-action="1" title="单击高清看图 · 长按/右键快捷修改">
+                <button type="button" class="cps-img-instant-del" data-cps-img-delete="1" title="极速删图（5秒内可撤销）" aria-label="删除此图"><i class="fa-solid fa-xmark"></i></button>
                 ${url ? `<img src="${htmlValue(url)}" alt="角色图库图片" loading="lazy">` : '<span class="cps-role-gallery-missing"><i class="fa-solid fa-image-slash"></i></span>'}
                 <span class="cps-role-gallery-meta">seed ${htmlValue(record.seed)}</span>
-            </button>`;
+            </div>`;
         }).join('')}</div>`;
     },
 
@@ -1156,6 +1229,7 @@ export const wardrobeMethods = {
                                 <label class="cps-field"><span>默认风格</span><select id="cps-char-detail-style" class="cps-input cps-select">${CHARACTER_STYLES.map((item) => `<option value="${item.id}" ${selectedValue(character.style, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select></label>
                                 <label class="cps-field"><span>来源</span><input class="cps-input" type="text" value="${htmlValue(character.sourceName || sourceTypeLabel(character.sourceType))}" readonly></label>
                                 <label class="cps-field"><span>所属角色卡</span><select id="cps-char-detail-bound-card" class="cps-input cps-select">${this.characterBoundCardOptionsHtml(character)}</select></label>
+                                <label class="cps-field cps-field-wide"><span>@触发别名（逗号分隔，支持英文带空格名）</span><input id="cps-char-detail-aliases" class="cps-input" type="text" value="${htmlValue((character.aliases || []).join(', '))}" placeholder="例如 采薇, Gu Caiwei, 大小姐"></label>
                                 <label class="cps-field cps-field-wide"><span>一句话简介</span><input id="cps-char-detail-summary" class="cps-input" type="text" value="${htmlValue(character.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
                                 <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）</span><textarea id="cps-char-detail-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(character.appearance)}</textarea></label>
                             </div>
@@ -1515,6 +1589,7 @@ export const wardrobeMethods = {
                                 <label class="cps-field"><span>风格</span><select id="cps-outfit-style" class="cps-input cps-select">${CHARACTER_STYLES.map((style) => `<option value="${style.id}" ${selectedValue(draft.style, style.id)}>${htmlValue(style.label)}</option>`).join('')}</select></label>
                             </div>
                             <label class="cps-field"><span>来源角色</span><input id="cps-outfit-source-input" class="cps-input" type="text" value="${htmlValue(draft.sourceCharacterName || '')}" readonly placeholder="无（独立服装）"></label>
+                            <label class="cps-field"><span>@触发别名（逗号分隔，用于提示词 @服装名 快捷替换）</span><input id="cps-outfit-aliases" class="cps-input" type="text" value="${htmlValue((draft.aliases || []).join(', '))}" placeholder="例如 月白汉服, 校服"></label>
                             <label class="cps-field"><span>服装描述 / 提示词</span><textarea id="cps-outfit-prompt" class="cps-input" rows="5" placeholder="例如：月白色交领汉服，宽袖长裙，腰间系淡青色丝带。">${htmlValue(draft.prompt)}</textarea></label>
                             <div class="cps-meta" id="cps-outfit-detail-meta">${state.record ? `上次更新：${htmlValue(formatDateTime(state.record.updatedAt))}` : '新建后会自动保存到衣柜数据库'}</div>
                         </div>
@@ -1540,6 +1615,7 @@ export const wardrobeMethods = {
                 ...base,
                 id: base.id || makeWardrobeId('outfit'),
                 name,
+                aliases: normalizeAliases(modal.body.querySelector('#cps-outfit-aliases')?.value || ''),
                 category,
                 style,
                 prompt,
@@ -2111,6 +2187,7 @@ export const wardrobeMethods = {
         const updated = normalizeCharacter({
             ...character,
             name,
+            aliases: normalizeAliases(this.root?.querySelector('#cps-char-detail-aliases')?.value || ''),
             gender: normalizeGender(this.root?.querySelector('#cps-char-detail-gender')?.value),
             style: normalizeCharacterStyle(this.root?.querySelector('#cps-char-detail-style')?.value),
             summary: String(this.root?.querySelector('#cps-char-detail-summary')?.value || '').trim(),

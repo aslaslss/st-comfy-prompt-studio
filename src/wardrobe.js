@@ -317,14 +317,37 @@ export function countUnboundCharacters(characters) {
     return (characters || []).filter((character) => !characterBoundCardKey(character)).length;
 }
 
+export function normalizeAliases(input, primaryName = '') {
+    const rawList = Array.isArray(input)
+        ? input
+        : typeof input === 'string'
+            ? input.split(/[,，\n;|]+/)
+            : [];
+    const seen = new Set();
+    const out = [];
+    const push = (val) => {
+        const clean = String(val || '').replace(/^@+/, '').replace(/\s+/g, ' ').trim();
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(clean);
+    };
+    if (primaryName) push(primaryName);
+    for (const item of rawList) push(item);
+    return out;
+}
+
 export function normalizeCharacter(raw = {}) {
     const source = raw && typeof raw === 'object' ? raw : {};
     const now = new Date().toISOString();
     const recommended = Array.isArray(source.recommendedOutfitIds) ? source.recommendedOutfitIds : [];
     const boundCardKey = normalizeStCardKey(source.boundCardKey);
+    const name = String(source.name || '未命名角色').trim() || '未命名角色';
     return {
         id: String(source.id || makeWardrobeId('char')),
-        name: String(source.name || '未命名角色').trim() || '未命名角色',
+        name,
+        aliases: normalizeAliases(source.aliases, name),
         gender: normalizeGender(source.gender),
         style: normalizeCharacterStyle(source.style),
         appearance: String(source.appearance || '').trim(),
@@ -349,9 +372,11 @@ export function normalizeOutfit(raw = {}) {
     const now = new Date().toISOString();
     const category = String(source.category || '').trim().toLowerCase();
     const prompt = String(source.prompt || '').trim();
+    const name = String(source.name || '未命名服装').trim() || '未命名服装';
     return {
         id: String(source.id || makeWardrobeId('outfit')),
-        name: String(source.name || '未命名服装').trim() || '未命名服装',
+        name,
+        aliases: normalizeAliases(source.aliases, name),
         category: OUTFIT_PART_IDS.includes(category) ? category : (category === 'other' ? 'other' : classifyOutfitPart(`${source.name || ''} ${prompt}`)),
         prompt,
         style: normalizeOutfitStyle(source.style, 'moss'),

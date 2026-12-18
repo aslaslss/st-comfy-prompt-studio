@@ -5,15 +5,22 @@
  * fixed-prompt textareas, including caret coordinate measurement and keyboard
  * navigation. Mixed into PromptStudioApp.prototype via Object.assign.
  */
-import { saveDraftText } from '../profileManager.js';
+import { saveDraftText, getCustomKeywords } from '../profileManager.js';
 import { parsePrompt } from '../promptParser.js';
 import { analyzeCompletion, searchTags, applyCompletion } from '../tagAutocomplete.js';
+import {
+    collectAtEntries,
+    analyzeAtCompletion,
+    searchAtEntries,
+    applyAtCompletion,
+} from '../atKeywordEngine.js';
 import { htmlValue } from './helpers.js';
 
 export const autocompleteMethods = {
     isAutocompleteTarget(el) {
-        if (!el || el.tagName !== 'TEXTAREA') return false;
+        if (!el || el.tagName !== 'TEXTAREA' || el.readOnly || el.disabled) return false;
         if (el.id === 'cps-editor-text') return true;
+        if (el.id === 'cps-slot-character' || el.id === 'cps-slot-outfit' || el.id === 'cps-slot-scene') return true;
         return el.matches?.('#cps-fixed-pre, #cps-fixed-post, #cps-fixed-negative, .cps-fixed-textarea[data-bind^="fixed."]');
     },
 
@@ -148,12 +155,43 @@ export const autocompleteMethods = {
             this.closeAutocomplete();
             return;
         }
-        if (!this.uiState().autoMatch || this.ac.composing || document.activeElement !== target) {
+        if (this.ac.composing || document.activeElement !== target) {
             this.closeAutocomplete();
             return;
         }
         const text = target.value || '';
         const caret = typeof target.selectionStart === 'number' ? target.selectionStart : text.length;
+
+        // 1. Dedicated @keyword autocomplete (works even if tag autoMatch is off, on editor + 3 slots)
+        const isMainOrSlot = target.id === 'cps-editor-text' || target.id.startsWith('cps-slot-');
+        if (isMainOrSlot) {
+            const atInfo = analyzeAtCompletion(text, caret);
+            if (atInfo.active) {
+                const entries = collectAtEntries({
+                    characters: this.characters || [],
+                    outfits: this.outfits || [],
+                    customKeywords: getCustomKeywords(),
+                    currentCardKey: this.currentStCardKey?.() || '',
+                });
+                const atItems = searchAtEntries(entries, atInfo.query, { limit: 25 });
+                if (atItems.length) {
+                    this.ac.open = true;
+                    this.ac.mode = 'at';
+                    this.ac.target = target;
+                    this.ac.items = atItems;
+                    this.ac.index = 0;
+                    this.ac.context = atInfo;
+                    this.renderAutocomplete();
+                    return;
+                }
+            }
+        }
+
+        // 2. Standard tag library autocomplete
+        if (!this.uiState().autoMatch) {
+            this.closeAutocomplete();
+            return;
+        }
         const info = analyzeCompletion(text, caret);
         if (!info.active) {
             this.closeAutocomplete();
@@ -165,6 +203,7 @@ export const autocompleteMethods = {
             return;
         }
         this.ac.open = true;
+        this.ac.mode = 'tag';
         this.ac.target = target;
         this.ac.items = items;
         this.ac.index = 0;
@@ -178,11 +217,19 @@ export const autocompleteMethods = {
         if (!el) return;
         el.hidden = false;
         const list = el.querySelector('.cps-ac-list');
-        list.innerHTML = ac.items.map((item, index) => `
-            <div class="cps-ac-row ${index === ac.index ? 'is-active' : ''}" role="option" aria-selected="${index === ac.index ? 'true' : 'false'}" data-ac-index="${index}">
-                <span class="cps-ac-en">${htmlValue(item.en)}</span>
-                <span class="cps-ac-zh">${htmlValue(item.zh || '')}</span>
-            </div>`).join('');
+        if (ac.mode === 'at') {
+            list.innerHTML = ac.items.map((item, index) => `
+                <div class="cps-ac-row cps-ac-row-at ${index === ac.index ? 'is-active' : ''}" role="option" aria-selected="${index === ac.index ? 'true' : 'false'}" data-ac-index="${index}">
+                    <span class="cps-ac-en"><b>@${htmlValue(item.alias)}</b></span>
+                    <span class="cps-ac-zh">${item.pinned ? '★ ' : ''}${htmlValue(item.categoryLabel || '')}</span>
+                </div>`).join('');
+        } else {
+            list.innerHTML = ac.items.map((item, index) => `
+                <div class="cps-ac-row ${index === ac.index ? 'is-active' : ''}" role="option" aria-selected="${index === ac.index ? 'true' : 'false'}" data-ac-index="${index}">
+                    <span class="cps-ac-en">${htmlValue(item.en)}</span>
+                    <span class="cps-ac-zh">${htmlValue(item.zh || '')}</span>
+                </div>`).join('');
+        }
         this.positionAutocomplete();
     },
 
@@ -260,12 +307,20 @@ export const autocompleteMethods = {
         const ac = this.ac;
         const entry = ac.items[index];
         const target = ac.target;
+        const mode = ac.mode;
+        const ctx = ac.context;
         if (!entry || !target || !target.isConnected) {
             this.closeAutocomplete();
             return;
         }
-        const caret = typeof target.selectionStart === 'number' ? target.selectionStart : (target.value || '').length;
-        const result = applyCompletion(target.value, caret, entry);
+        let result;
+        if (mode === 'at') {
+            const applied = applyAtCompletion(target.value, ctx, entry.alias);
+            result = { changed: true, text: applied.text, caret: applied.caret };
+        } else {
+            const caret = typeof target.selectionStart === 'number' ? target.selectionStart : (target.value || '').length;
+            result = applyCompletion(target.value, caret, entry);
+        }
         this.closeAutocomplete();
         if (!result.changed) return;
         target.value = result.text;
@@ -281,9 +336,13 @@ export const autocompleteMethods = {
             this.editorTags = parsePrompt(result.text);
             this.updateEditorMeta();
             this.renderCapsules();
+            this.renderAtHitBar?.();
             this.refreshLibrarySelection();
             this.saveDraftDebounced.cancel();
             saveDraftText(result.text);
+        } else if (target.id === 'cps-slot-character' || target.id === 'cps-slot-outfit' || target.id === 'cps-slot-scene') {
+            const slot = target.id.replace('cps-slot-', '');
+            this.onDirectorSlotInput?.(slot, result.text);
         } else if (target.matches?.('[data-bind]')) {
             this.applyDataBinding(target);
         }

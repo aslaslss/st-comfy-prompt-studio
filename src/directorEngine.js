@@ -112,9 +112,38 @@ export function stripDirectorTweakFromText(text, tweakId) {
         .trim();
 }
 
+export const OUTFIT_CONNECTORS = Object.freeze([
+    { id: 'wearing', label: ', wearing ', value: ', wearing ' },
+    { id: 'dressed_in', label: ', dressed in ', value: ', dressed in ' },
+    { id: 'holding', label: ', holding ', value: ', holding ' },
+    { id: 'comma', label: '仅逗号 (, )', value: ', ' },
+]);
+
+export const SCENE_CONNECTORS = Object.freeze([
+    { id: 'comma', label: '自动逗号 (, )', value: ', ' },
+    { id: 'in', label: ', in ', value: ', in ' },
+    { id: 'at', label: ', at ', value: ', at ' },
+    { id: 'standing_in', label: ', standing in ', value: ', standing in ' },
+    { id: 'sitting_in', label: ', sitting in ', value: ', sitting in ' },
+    { id: 'under', label: ', under ', value: ', under ' },
+]);
+
+function formatConnectorJoin(left, connector, right) {
+    const a = String(left || '').trim().replace(/,+$/, '').trim();
+    const b = String(right || '').trim().replace(/^,+/, '').trim();
+    if (!a) return b;
+    if (!b) return a;
+    const conn = String(connector ?? ', ');
+    if (!conn || conn === ', ') return `${a}, ${b}`;
+    const normalized = conn.startsWith(',') ? conn : `, ${conn.trim()} `;
+    const withSpace = normalized.endsWith(' ') ? normalized : `${normalized} `;
+    return `${a}${withSpace}${b}`;
+}
+
 /**
  * Composes the 3 director slots into a single prompt string.
- * MOSS mode uses natural `, wearing ` bridging and skips redundant connectors when a slot is empty.
+ * MOSS mode supports customizable inter-slot connectors (never mutating raw textarea text)
+ * and multi-actor per-character outfit binding ("分身防串衣").
  */
 export function composeDirectorPrompt({
     character = '',
@@ -122,6 +151,9 @@ export function composeDirectorPrompt({
     scene = '',
     style = 'moss',
     activeTweaks = [],
+    connectorOutfit = ', wearing ',
+    connectorScene = ', ',
+    actors = null,
 } = {}) {
     const mode = normalizeDirectorStyle(style, 'moss');
     const rawChar = String(character || '').trim();
@@ -139,21 +171,47 @@ export function composeDirectorPrompt({
         rawScene = joinPromptFragments([rawScene, ...tweakPhrases]);
     }
 
+    const validActors = Array.isArray(actors) && actors.length >= 2
+        ? actors.filter((a) => a && (String(a.character || '').trim() || String(a.outfit || '').trim()))
+        : [];
+
     if (mode === 'moss') {
-        const cleanChar = rawChar ? normalizeMossAppearanceText(rawChar) : '';
-        const cleanOutfit = rawOutfit ? normalizeMossOutfitText(stripOutfitWearingText(rawOutfit)) : '';
         const cleanScene = rawScene ? normalizeMossAppearanceText(rawScene) : '';
         let subject = '';
-        if (cleanChar && cleanOutfit) {
-            subject = endsWithWearing(cleanChar)
-                ? `${cleanChar} ${cleanOutfit}`
-                : `${cleanChar}, wearing ${cleanOutfit}`;
+        if (validActors.length >= 2) {
+            const actorParts = validActors.map((actor) => {
+                const c = actor.character ? normalizeMossAppearanceText(actor.character) : '';
+                const o = actor.outfit ? normalizeMossOutfitText(stripOutfitWearingText(actor.outfit)) : '';
+                if (c && o) {
+                    return endsWithWearing(c) ? `${c} ${o}` : formatConnectorJoin(c, connectorOutfit || ', wearing ', o);
+                }
+                return c || o;
+            }).filter(Boolean);
+            subject = actorParts.join('; ');
         } else {
-            subject = cleanChar || cleanOutfit;
+            const cleanChar = rawChar ? normalizeMossAppearanceText(rawChar) : '';
+            const cleanOutfit = rawOutfit ? normalizeMossOutfitText(stripOutfitWearingText(rawOutfit)) : '';
+            if (cleanChar && cleanOutfit) {
+                subject = endsWithWearing(cleanChar)
+                    ? `${cleanChar} ${cleanOutfit}`
+                    : formatConnectorJoin(cleanChar, connectorOutfit || ', wearing ', cleanOutfit);
+            } else {
+                subject = cleanChar || cleanOutfit;
+            }
         }
-        return joinPromptFragments([subject, cleanScene]);
+        if (subject && cleanScene) {
+            return formatConnectorJoin(subject, connectorScene || ', ', cleanScene);
+        }
+        return subject || cleanScene;
     }
 
+    if (validActors.length >= 2) {
+        const actorFrags = validActors.flatMap((actor) => [
+            String(actor.character || '').trim(),
+            actor.outfit ? stripOutfitWearingText(actor.outfit) : '',
+        ]);
+        return joinPromptFragments([...actorFrags, rawScene]);
+    }
     const cleanOutfit = rawOutfit ? stripOutfitWearingText(rawOutfit) : '';
     return joinPromptFragments([rawChar, cleanOutfit, rawScene]);
 }
@@ -387,4 +445,130 @@ export function buildDirectorZhTranslatePrompts({ text = '', style = 'moss' } = 
             : `Translate the Chinese description into concise comma-separated ${mode.toUpperCase()} English tags (no quotes, no explanation).`,
         userPrompt: String(text || '').trim(),
     };
+}
+
+export function buildSceneMergePrompts({ sceneText = '', style = 'moss' } = {}) {
+    const mode = normalizeDirectorStyle(style, 'moss');
+    return {
+        systemPrompt: [
+            'You are a ComfyUI scene prompt writer.',
+            mode === 'moss'
+                ? 'Merge the loose English/Chinese tags or fragments into ONE cohesive, natural MOSS English scene/action/lighting phrase (no trailing period, no character appearance, no clothing, no quotes, no markdown).'
+                : `Organize and polish these scene/action/lighting tags into clean comma-separated ${mode.toUpperCase()} tags (no character appearance, no clothing, no quotes).`,
+            'Return ONLY the final scene prompt text.',
+        ].join('\n'),
+        userPrompt: String(sceneText || '').trim(),
+    };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Targeted 13-category randomization & smart slot routing (v1.5.0)           */
+/* -------------------------------------------------------------------------- */
+
+const BULK_DANBOORU_THRESHOLD = 3000;
+const CHARACTER_CAT_RE = /(?:^|[\s/])(?:人物|角色|外貌|脸|发型|character|person)(?:$|[\s/])/i;
+const OUTFIT_NORMAL_CAT_RE = /(?:服饰|服装|穿搭|衣柜|clothes|outfit|costume)/i;
+const OUTFIT_GUFENG_CAT_RE = /(?:汉服|古装|古风服饰|hanfu)/i;
+const SCENE_CORE_CAT_RE = /(?:表情动作|表情|动作|姿势|画面|构图|环境|场景|背景|物品|道具|镜头|视角|光影|氛围|pose|expression|action|scene|background|environment|object|camera|lighting)/i;
+const MAGIC_CAT_RE = /(?:魔法|魔幻|法术|奇幻|magic|fantasy)/i;
+const NSFW_CAT_RE = /(?:nsfw|r18|r-18|成人|色情|限制级|露骨|性爱)/i;
+
+function formatTagForStyle(en, style = 'moss') {
+    const raw = String(en || '').trim();
+    if (!raw) return '';
+    const mode = normalizeDirectorStyle(style, 'moss');
+    if (mode === 'moss' || mode === 'anima') {
+        return raw.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+    return raw;
+}
+
+function buildCategoryCountMap(tags = []) {
+    const counts = new Map();
+    for (const tag of tags || []) {
+        const cid = String(tag?.categoryId || '');
+        if (!cid) continue;
+        counts.set(cid, (counts.get(cid) || 0) + 1);
+    }
+    return counts;
+}
+
+function isBlockedBulkCategory(category, countMap) {
+    const name = String(category?.name || '');
+    if (/danbooru/i.test(name) && (countMap.get(category.id) || 0) > 500) return true;
+    return (countMap.get(category.id) || 0) > BULK_DANBOORU_THRESHOLD;
+}
+
+function sampleUnique(list, count, rng = Math.random) {
+    const pool = [...list];
+    const out = [];
+    const n = Math.min(pool.length, Math.max(0, Number(count) || 0));
+    for (let i = 0; i < n; i += 1) {
+        const idx = Math.floor(rng() * pool.length);
+        out.push(pool.splice(idx, 1)[0]);
+    }
+    return out;
+}
+
+/**
+ * Maps a tag's category name to the target director slot ('character' | 'outfit' | 'scene').
+ */
+export function classifyTagSlotByCategory(categoryName = '') {
+    const name = String(categoryName || '').trim();
+    if (!name) return 'scene';
+    if (OUTFIT_NORMAL_CAT_RE.test(name) || OUTFIT_GUFENG_CAT_RE.test(name)) return 'outfit';
+    if (CHARACTER_CAT_RE.test(name)) return 'character';
+    return 'scene';
+}
+
+/**
+ * Picks random outfit tags from the Tag Library (normal: 服饰, gufeng: 汉服).
+ * Hard-blocks bulk Danbooru categories.
+ */
+export function pickRandomOutfitFromTags(tags = [], categories = [], { style = 'moss', gufeng = false, count = 2, rng = Math.random } = {}) {
+    const countMap = buildCategoryCountMap(tags);
+    const targetRe = gufeng ? OUTFIT_GUFENG_CAT_RE : OUTFIT_NORMAL_CAT_RE;
+    const allowedCatIds = new Set(
+        (categories || [])
+            .filter((cat) => cat && !isBlockedBulkCategory(cat, countMap) && targetRe.test(String(cat.name || '')))
+            .map((cat) => cat.id),
+    );
+    const pool = (tags || []).filter((tag) => tag?.en && allowedCatIds.has(tag.categoryId));
+    const picked = sampleUnique(pool, count, rng);
+    return picked.map((tag) => formatTagForStyle(tag.en, style)).filter(Boolean);
+}
+
+/**
+ * Picks random scene tags strictly from the 6 core scene categories
+ * (表情动作 / 画面 / 环境 / 场景 / 物品 / 镜头) plus optional 魔法系 / NSFW.
+ * Hard-blocks 人物 and >3000-tag bulk Danbooru categories.
+ */
+export function pickRandomSceneFromTags(
+    tags = [],
+    categories = [],
+    { style = 'moss', count = 4, allowMagic = false, allowNsfw = false, rng = Math.random } = {},
+) {
+    const countMap = buildCategoryCountMap(tags);
+    const allowedCatIds = new Set();
+    for (const cat of categories || []) {
+        if (!cat || isBlockedBulkCategory(cat, countMap)) continue;
+        const name = String(cat.name || '').trim();
+        if (!name) continue;
+        if (CHARACTER_CAT_RE.test(name)) continue;
+        if (OUTFIT_NORMAL_CAT_RE.test(name) || OUTFIT_GUFENG_CAT_RE.test(name)) continue;
+        if (NSFW_CAT_RE.test(name)) {
+            if (allowNsfw) allowedCatIds.add(cat.id);
+            continue;
+        }
+        if (MAGIC_CAT_RE.test(name)) {
+            if (allowMagic) allowedCatIds.add(cat.id);
+            continue;
+        }
+        if (SCENE_CORE_CAT_RE.test(name)) {
+            allowedCatIds.add(cat.id);
+        }
+    }
+    const pool = (tags || []).filter((tag) => tag?.en && allowedCatIds.has(tag.categoryId));
+    const picked = sampleUnique(pool, count, rng);
+    return picked.map((tag) => formatTagForStyle(tag.en, style)).filter(Boolean);
 }

@@ -1215,7 +1215,7 @@ export const extractWizardMethods = {
                 temperature: 0.2,
                 maxTokens: Math.max(2048, Number(cfg.maxTokens) || 2048),
                 taskName: '人物与衣柜提取',
-                config: cfg,
+                featureKey: 'extractWardrobe',
                 responseLength: 1800,
                 quietName: 'Comfy Prompt Studio Extract',
                 hooks: this.aiHooks(),

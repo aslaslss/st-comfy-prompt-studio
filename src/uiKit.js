@@ -200,6 +200,7 @@ export function toast(message, type = 'info', options = {}) {
     item.className = `cps-toast cps-toast-${type}`;
     item.id = id;
     const icon = type === 'error' ? 'fa-circle-xmark' : type === 'warning' ? 'fa-triangle-exclamation' : type === 'success' ? 'fa-circle-check' : 'fa-circle-info';
+    const hasAction = Boolean(options.actionLabel && typeof options.onAction === 'function');
     item.innerHTML = `
         <i class="fa-solid ${icon} cps-toast-icon" aria-hidden="true"></i>
         <div class="cps-toast-main">
@@ -207,6 +208,7 @@ export function toast(message, type = 'info', options = {}) {
             <div class="cps-toast-message"></div>
             ${options.hint ? `<div class="cps-toast-hint"></div>` : ''}
         </div>
+        ${hasAction ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs cps-toast-action">${escapeHtml(options.actionLabel)}</button>` : ''}
         <button type="button" class="cps-toast-close" aria-label="关闭提示"><i class="fa-solid fa-xmark"></i></button>`;
     item.querySelector('.cps-toast-message').textContent = String(message ?? '');
     if (options.hint) item.querySelector('.cps-toast-hint').textContent = options.hint;
@@ -215,10 +217,19 @@ export function toast(message, type = 'info', options = {}) {
         item.classList.add('is-leaving');
         setTimeout(() => item.remove(), 180);
     };
+    if (hasAction) {
+        item.querySelector('.cps-toast-action')?.addEventListener('click', () => {
+            try {
+                options.onAction();
+            } finally {
+                remove();
+            }
+        });
+    }
     item.querySelector('.cps-toast-close').addEventListener('click', remove);
     stack.appendChild(item);
     while (stack.children.length > 4) stack.firstElementChild?.remove();
-    const timeout = options.timeout ?? (type === 'error' ? 8000 : type === 'warning' ? 6000 : 4000);
+    const timeout = options.duration ?? options.timeout ?? (type === 'error' ? 8000 : type === 'warning' ? 6000 : 4000);
     if (timeout > 0) setTimeout(remove, timeout);
     return remove;
 }

@@ -5,12 +5,23 @@
  * smart natural-language footer & Solo Shield.
  */
 import {
-    getTranslationSettings,
     getRandomRules,
-    saveRandomRules,
-    setUiState,
+    getCustomKeywords,
+    saveCustomKeywords,
+    makeId,
 } from '../profileManager.js';
-import { saveCharacter, saveOutfit } from '../db.js';
+import {
+    saveCharacter,
+    saveOutfit,
+    getScenePresets,
+    saveScenePreset,
+    deleteScenePreset,
+} from '../db.js';
+import {
+    collectAtEntries,
+    findAtMatches,
+    expandAtKeywords,
+} from '../atKeywordEngine.js';
 import {
     parsePrompt,
     serializeTagsForPrompt,
@@ -47,6 +58,8 @@ import { htmlValue, truncateText, isCjk } from './helpers.js';
 import {
     DIRECTOR_STYLES,
     DIRECTOR_TWEAKS,
+    OUTFIT_CONNECTORS,
+    SCENE_CONNECTORS,
     normalizeDirectorStyle,
     getDirectorTweakText,
     stripDirectorTweakFromText,
@@ -61,6 +74,9 @@ import {
     buildDirectorRewritePrompts,
     buildDirectorZhOverviewPrompts,
     buildDirectorZhTranslatePrompts,
+    buildSceneMergePrompts,
+    pickRandomOutfitFromTags,
+    pickRandomSceneFromTags,
 } from '../directorEngine.js';
 
 function cleanAiPlainText(raw) {
@@ -80,10 +96,17 @@ export const directorMethods = {
             outfit: '',
             scene: '',
             characterLocked: false,
+            outfitLocked: false,
+            sceneLocked: false,
+            connectorOutfit: ', wearing ',
+            connectorScene: ', ',
             characterNames: [],
             outfitNames: [],
             activeTweaks: [],
+            actors: [],
+            activeActorIndex: 0,
         };
+        this.atTempOverrides = {};
         this.directorSlotsCollapsed = {
             character: false,
             outfit: false,
@@ -116,9 +139,15 @@ export const directorMethods = {
                 outfit: String(this.directorSlots.outfit || ''),
                 scene: String(this.directorSlots.scene || ''),
                 characterLocked: Boolean(this.directorSlots.characterLocked),
+                outfitLocked: Boolean(this.directorSlots.outfitLocked),
+                sceneLocked: Boolean(this.directorSlots.sceneLocked),
+                connectorOutfit: String(this.directorSlots.connectorOutfit || ', wearing '),
+                connectorScene: String(this.directorSlots.connectorScene || ', '),
                 characterNames: [...(this.directorSlots.characterNames || [])],
                 outfitNames: [...(this.directorSlots.outfitNames || [])],
                 activeTweaks: [...(this.directorSlots.activeTweaks || [])],
+                actors: (this.directorSlots.actors || []).map((a) => ({ ...a })),
+                activeActorIndex: Number(this.directorSlots.activeActorIndex) || 0,
             },
             classifyIds: [...(this.pendingClassifyCharacterIds || [])],
         };
@@ -137,9 +166,15 @@ export const directorMethods = {
             outfit: String(snapshot.slots?.outfit || ''),
             scene: String(snapshot.slots?.scene || ''),
             characterLocked: Boolean(snapshot.slots?.characterLocked),
+            outfitLocked: Boolean(snapshot.slots?.outfitLocked),
+            sceneLocked: Boolean(snapshot.slots?.sceneLocked),
+            connectorOutfit: String(snapshot.slots?.connectorOutfit || ', wearing '),
+            connectorScene: String(snapshot.slots?.connectorScene || ', '),
             characterNames: [...(snapshot.slots?.characterNames || [])],
             outfitNames: [...(snapshot.slots?.outfitNames || [])],
             activeTweaks: [...(snapshot.slots?.activeTweaks || [])],
+            actors: (snapshot.slots?.actors || []).map((a) => ({ ...a })),
+            activeActorIndex: Number(snapshot.slots?.activeActorIndex) || 0,
         };
         this.pendingClassifyCharacterIds = [...(snapshot.classifyIds || [])];
         this._directorSyncing = true;
@@ -149,6 +184,7 @@ export const directorMethods = {
             this._directorSyncing = false;
         }
         this.renderDirectorBlocks();
+        this.renderAtHitBar();
         this.renderDirectorClassifyBar();
         this.renderQuickClassify?.();
         this.updateDirectorUndoButtons();
@@ -194,12 +230,18 @@ export const directorMethods = {
 
     syncEditorFromDirectorSlots({ pushUndo = false, renderBlocks = false } = {}) {
         if (pushUndo) this.pushDirectorUndoSnapshot();
+        const actors = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2
+            ? this.directorSlots.actors
+            : null;
         const composed = composeDirectorPrompt({
             character: this.directorSlots.character,
             outfit: this.directorSlots.outfit,
             scene: this.directorSlots.scene,
             style: this.directorStyle(),
             activeTweaks: this.directorSlots.activeTweaks,
+            connectorOutfit: this.directorSlots.connectorOutfit || ', wearing ',
+            connectorScene: this.directorSlots.connectorScene || ', ',
+            actors,
         });
         this._directorSyncing = true;
         try {
@@ -208,6 +250,7 @@ export const directorMethods = {
             this._directorSyncing = false;
         }
         if (renderBlocks) this.renderDirectorBlocks();
+        this.renderAtHitBar();
         this.updateDirectorUndoButtons();
     },
 
@@ -269,10 +312,25 @@ export const directorMethods = {
         const s = this.directorSlots;
         const col = this.directorSlotsCollapsed;
         const style = this.directorStyle();
+        const isMoss = style === 'moss';
+        const ui = this.uiState();
+
+        const multiActor = Array.isArray(s.actors) && s.actors.length >= 2;
+        const activeIdx = multiActor ? Math.max(0, Math.min(s.actors.length - 1, Number(s.activeActorIndex) || 0)) : 0;
+        const currentActor = multiActor ? s.actors[activeIdx] : null;
+        const displayChar = multiActor ? (currentActor?.character || '') : (s.character || '');
+        const displayOutfit = multiActor ? (currentActor?.outfit || '') : (s.outfit || '');
+
+        const actorTabsHtml = multiActor
+            ? `<div class="cps-dir-actor-tabs" role="tablist" aria-label="多人分身防串衣">
+                ${s.actors.map((a, idx) => `<button type="button" class="cps-dir-actor-tab ${idx === activeIdx ? 'is-active' : ''}" data-action="director-select-actor" data-actor-index="${idx}">${htmlValue(a.name || `人物 ${idx + 1}`)}</button>`).join('')}
+                <span class="cps-meta">各自独立服装 · 共享下方剧情槽</span>
+               </div>`
+            : '';
 
         const charBadges = (s.characterNames || []).length
             ? s.characterNames.map((n) => `<span class="cps-slot-badge">${htmlValue(n)}</span>`).join('')
-            : '<span class="cps-slot-hint">未选角色</span>';
+            : '<span class="cps-slot-hint">未选角色（支持 @角色名）</span>';
 
         const outfitBadges = (s.outfitNames || []).length
             ? s.outfitNames.map((n) => `<span class="cps-slot-badge is-outfit">${htmlValue(n)}</span>`).join('')
@@ -284,6 +342,28 @@ export const directorMethods = {
             return `<button type="button" class="cps-tweak-chip ${active ? 'is-active' : ''}" data-action="director-toggle-tweak" data-tweak="${item.id}" aria-pressed="${active ? 'true' : 'false'}" title="${htmlValue(getDirectorTweakText(item.id, style))}">${htmlValue(item.label)}</button>`;
         }).join('');
 
+        const hasChar = Boolean(displayChar.trim());
+        const hasOutfit = Boolean(displayOutfit.trim());
+        const hasScene = Boolean(String(s.scene || '').trim());
+        const connOutfitVal = s.connectorOutfit || ', wearing ';
+        const connSceneVal = s.connectorScene || ', ';
+        const connOutfitLabel = OUTFIT_CONNECTORS.find((c) => c.value === connOutfitVal)?.label || connOutfitVal;
+        const connSceneLabel = SCENE_CONNECTORS.find((c) => c.value === connSceneVal)?.label || connSceneVal;
+
+        const connOutfitHtml = isMoss ? `
+            <div class="cps-slot-connector ${hasChar && hasOutfit ? '' : 'is-dim'}">
+                <button type="button" class="cps-connector-pill" data-action="director-connector-menu" data-connector="outfit" title="MOSS 槽间连接词（不污染输入框原文）">
+                    <span>${htmlValue(connOutfitLabel)}</span><i class="fa-solid fa-caret-down"></i>
+                </button>
+            </div>` : '';
+
+        const connSceneHtml = isMoss ? `
+            <div class="cps-slot-connector ${(hasChar || hasOutfit) && hasScene ? '' : 'is-dim'}">
+                <button type="button" class="cps-connector-pill" data-action="director-connector-menu" data-connector="scene" title="MOSS 槽间连接词（不污染输入框原文）">
+                    <span>${htmlValue(connSceneLabel)}</span><i class="fa-solid fa-caret-down"></i>
+                </button>
+            </div>` : '';
+
         root.innerHTML = `
             <div class="cps-dir-blocks-top">
                 <span class="cps-meta">三段积木自动按 <b>${htmlValue(style.toUpperCase())}</b> 风格无损拼接</span>
@@ -291,16 +371,17 @@ export const directorMethods = {
                     <i class="fa-solid fa-wand-sparkles" aria-hidden="true"></i>AI 精准拆槽
                 </button>
             </div>
+            ${actorTabsHtml}
 
             <div class="cps-dir-slot cps-dir-slot-char ${s.characterLocked ? 'is-locked' : ''} ${col.character ? 'is-collapsed' : ''}" data-slot="character">
                 <div class="cps-dir-slot-head">
                     <button type="button" class="cps-dir-slot-title" data-action="director-toggle-slot" data-slot="character">
                         <i class="fa-solid fa-user" aria-hidden="true"></i>
-                        <b>角色槽</b>
+                        <b>${multiActor ? `角色槽 · ${htmlValue(currentActor?.name || '')}` : '角色槽'}</b>
                         <span class="cps-slot-badges">${charBadges}</span>
                     </button>
                     <div class="cps-dir-slot-actions">
-                        <button type="button" class="cps-slot-btn ${s.characterLocked ? 'is-active' : ''}" data-action="director-lock-char" title="${s.characterLocked ? '已锁定：换装/随机/只补场景不会修改角色槽' : '锁定角色槽'}">
+                        <button type="button" class="cps-slot-btn ${s.characterLocked ? 'is-active' : ''}" data-action="director-lock-slot" data-slot="character" title="${s.characterLocked ? '已锁定：随机/换装/只补场景不会修改角色槽' : '锁定角色槽'}">
                             <i class="fa-solid ${s.characterLocked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>${s.characterLocked ? '已锁' : '锁定'}
                         </button>
                         <button type="button" class="cps-slot-btn" data-action="director-pick-character">换人</button>
@@ -309,46 +390,63 @@ export const directorMethods = {
                     </div>
                 </div>
                 <div class="cps-dir-slot-body" ${col.character ? 'hidden' : ''}>
-                    <textarea id="cps-slot-character" class="cps-input cps-slot-textarea" rows="2" placeholder="人物外貌、发型、瞳色、气质（如：a slender young woman with long silver hair and amber eyes）" ${s.characterLocked ? 'readonly' : ''}>${htmlValue(s.character)}</textarea>
+                    <textarea id="cps-slot-character" class="cps-input cps-slot-textarea" rows="2" placeholder="人物外貌、发型、瞳色、气质，或输入 @角色名 自动联想" ${s.characterLocked ? 'readonly' : ''}>${htmlValue(displayChar)}</textarea>
                 </div>
             </div>
+            ${connOutfitHtml}
 
-            <div class="cps-dir-slot cps-dir-slot-outfit ${col.outfit ? 'is-collapsed' : ''}" data-slot="outfit">
+            <div class="cps-dir-slot cps-dir-slot-outfit ${s.outfitLocked ? 'is-locked' : ''} ${col.outfit ? 'is-collapsed' : ''}" data-slot="outfit">
                 <div class="cps-dir-slot-head">
                     <button type="button" class="cps-dir-slot-title" data-action="director-toggle-slot" data-slot="outfit">
                         <i class="fa-solid fa-shirt" aria-hidden="true"></i>
-                        <b>服装槽</b>
+                        <b>${multiActor ? `服装槽 · ${htmlValue(currentActor?.name || '')}` : '服装槽'}</b>
                         <span class="cps-slot-badges">${outfitBadges}</span>
                     </button>
                     <div class="cps-dir-slot-actions">
+                        <button type="button" class="cps-slot-btn ${s.outfitLocked ? 'is-active' : ''}" data-action="director-lock-slot" data-slot="outfit" title="锁定服装槽（随机时跳过）">
+                            <i class="fa-solid ${s.outfitLocked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>${s.outfitLocked ? '已锁' : '锁定'}
+                        </button>
                         <button type="button" class="cps-slot-btn" data-action="director-pick-outfit">换装</button>
                         <button type="button" class="cps-slot-btn" data-action="director-random-outfit">随机换装</button>
+                        <button type="button" class="cps-slot-btn" data-action="director-random-outfit-tag" title="从标签库「服饰 / 汉服」分类抽取随机穿搭">Tag抽服饰</button>
                         <button type="button" class="cps-slot-btn" data-action="director-save-outfit">存为衣柜</button>
                         <button type="button" class="cps-slot-btn" data-action="director-clear-slot" data-slot="outfit">清空</button>
                     </div>
                 </div>
                 <div class="cps-dir-slot-body" ${col.outfit ? 'hidden' : ''}>
-                    <textarea id="cps-slot-outfit" class="cps-input cps-slot-textarea" rows="2" placeholder="纯服装与配饰描述，不需要写 wearing（拼接 MOSS 时会自动衔接）">${htmlValue(s.outfit)}</textarea>
+                    <textarea id="cps-slot-outfit" class="cps-input cps-slot-textarea" rows="2" placeholder="纯服装与配饰描述，不需要写 wearing（拼接 MOSS 时会自动衔接）" ${s.outfitLocked ? 'readonly' : ''}>${htmlValue(displayOutfit)}</textarea>
                 </div>
             </div>
+            ${connSceneHtml}
 
-            <div class="cps-dir-slot cps-dir-slot-scene ${col.scene ? 'is-collapsed' : ''}" data-slot="scene">
+            <div class="cps-dir-slot cps-dir-slot-scene ${s.sceneLocked ? 'is-locked' : ''} ${col.scene ? 'is-collapsed' : ''}" data-slot="scene">
                 <div class="cps-dir-slot-head">
                     <button type="button" class="cps-dir-slot-title" data-action="director-toggle-slot" data-slot="scene">
                         <i class="fa-solid fa-clapperboard" aria-hidden="true"></i>
                         <b>剧情 / 动作 / 场景槽</b>
-                        <span class="cps-slot-hint">点击下方标签库或导演微调自动注入此处</span>
+                        <span class="cps-slot-hint">支持定向随机、散词融句与片场预设</span>
                     </button>
                     <div class="cps-dir-slot-actions">
+                        <button type="button" class="cps-slot-btn ${s.sceneLocked ? 'is-active' : ''}" data-action="director-lock-slot" data-slot="scene" title="锁定剧情槽（随机时跳过）">
+                            <i class="fa-solid ${s.sceneLocked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>${s.sceneLocked ? '已锁' : '锁定'}
+                        </button>
+                        <button type="button" class="cps-slot-btn" data-action="director-random-scene-pool" title="仅从表情动作/画面/环境/场景/物品/镜头 6 类随机抽取（屏蔽人物与大词库）">🎲 随机场景</button>
+                        <button type="button" class="cps-slot-btn" data-action="director-merge-scene" title="用 AI 将剧情槽散词融合为流畅 MOSS 画面句（不动角色与服装）">✨ 散词融句</button>
+                        <button type="button" class="cps-slot-btn" data-action="director-pick-scene-preset">换片场</button>
+                        <button type="button" class="cps-slot-btn" data-action="director-save-scene-preset">存为片场</button>
                         <button type="button" class="cps-slot-btn ${this.directorTweaksOpen ? 'is-active' : ''}" data-action="director-toggle-tweaks">
-                            <i class="fa-solid fa-sliders" aria-hidden="true"></i>微调胶囊${activeTweakSet.size ? ` (${activeTweakSet.size})` : ''}
+                            <i class="fa-solid fa-sliders" aria-hidden="true"></i>微调${activeTweakSet.size ? ` (${activeTweakSet.size})` : ''}
                         </button>
                         <button type="button" class="cps-slot-btn" data-action="director-clear-slot" data-slot="scene">清空</button>
                     </div>
                 </div>
                 <div class="cps-dir-slot-body" ${col.scene ? 'hidden' : ''}>
+                    <div class="cps-dir-scene-rand-opts">
+                        <label class="cps-check cps-check-compact"><input type="checkbox" data-bind="ui.sceneRandomMagic" data-bind-type="boolean" ${ui.sceneRandomMagic ? 'checked' : ''}><span>含魔法系</span></label>
+                        <label class="cps-check cps-check-compact"><input type="checkbox" data-bind="ui.sceneRandomNsfw" data-bind-type="boolean" ${ui.sceneRandomNsfw ? 'checked' : ''}><span>含 NSFW</span></label>
+                    </div>
                     <div class="cps-dir-tweaks-bar" ${this.directorTweaksOpen ? '' : 'hidden'}>${tweaksHtml}</div>
-                    <textarea id="cps-slot-scene" class="cps-input cps-slot-textarea" rows="2" placeholder="姿势、表情、剧情动作、构图景别、光影与环境背景">${htmlValue(s.scene)}</textarea>
+                    <textarea id="cps-slot-scene" class="cps-input cps-slot-textarea" rows="2" placeholder="姿势、表情、剧情动作、构图景别、光影与环境背景（支持 @快捷词）" ${s.sceneLocked ? 'readonly' : ''}>${htmlValue(s.scene)}</textarea>
                 </div>
             </div>`;
     },
@@ -356,9 +454,17 @@ export const directorMethods = {
     onDirectorSlotInput(slot, value) {
         if (!['character', 'outfit', 'scene'].includes(slot)) return;
         if (slot === 'character' && this.directorSlots.characterLocked) return;
-        this.directorSlots[slot] = value;
-        if (slot === 'character' && !value.trim()) this.directorSlots.characterNames = [];
-        if (slot === 'outfit' && !value.trim()) this.directorSlots.outfitNames = [];
+        if (slot === 'outfit' && this.directorSlots.outfitLocked) return;
+        if (slot === 'scene' && this.directorSlots.sceneLocked) return;
+        const multiActor = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2;
+        if (multiActor && (slot === 'character' || slot === 'outfit')) {
+            const idx = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
+            this.directorSlots.actors[idx][slot] = value;
+        } else {
+            this.directorSlots[slot] = value;
+            if (slot === 'character' && !value.trim()) this.directorSlots.characterNames = [];
+            if (slot === 'outfit' && !value.trim()) this.directorSlots.outfitNames = [];
+        }
         this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: false });
     },
 
@@ -500,7 +606,7 @@ export const directorMethods = {
             temperature: 0.3,
             maxTokens: 512,
             taskName: '中文导演指令译入',
-            config: getTranslationSettings(),
+            featureKey: 'translateRewrite',
             quietName: 'Comfy Prompt Studio Director Translate',
             hooks: this.aiHooks(),
         }));
@@ -531,7 +637,7 @@ export const directorMethods = {
             temperature: 0.25,
             maxTokens: 1200,
             taskName: 'AI 局部改写提示词',
-            config: getTranslationSettings(),
+            featureKey: 'translateRewrite',
             quietName: 'Comfy Prompt Studio Director Rewrite',
             hooks: this.aiHooks(),
         }));
@@ -573,7 +679,7 @@ export const directorMethods = {
             temperature: 0.15,
             maxTokens: 1000,
             taskName: 'AI 精准拆槽',
-            config: getTranslationSettings(),
+            featureKey: 'stylePolishSplit',
             quietName: 'Comfy Prompt Studio Director Split',
             hooks: this.aiHooks(),
         }));
@@ -585,10 +691,43 @@ export const directorMethods = {
         if (!this.directorSlots.characterLocked) {
             this.directorSlots.character = String(parsed.character || '').trim();
         }
-        this.directorSlots.outfit = stripOutfitWearingText(String(parsed.outfit || '').trim());
-        this.directorSlots.scene = String(parsed.scene || '').trim();
+        if (!this.directorSlots.outfitLocked) {
+            this.directorSlots.outfit = stripOutfitWearingText(String(parsed.outfit || '').trim());
+        }
+        if (!this.directorSlots.sceneLocked) {
+            this.directorSlots.scene = String(parsed.scene || '').trim();
+        }
         this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
         toast('已完成 AI 精准拆槽。', 'success');
+    },
+
+    async directorMergeSceneFlow() {
+        if (this.directorSlots.sceneLocked) {
+            toast('剧情槽已锁定，请先解锁再执行散词融句。', 'warning');
+            return;
+        }
+        const sceneText = String(this.directorSlots.scene || '').trim();
+        if (!sceneText) {
+            toast('剧情/动作/场景槽是空的，请先填入散词或点选标签。', 'info');
+            return;
+        }
+        const prompts = buildSceneMergePrompts({ sceneText, style: this.directorStyle() });
+        const raw = await this.withBusy('散词融句', () => requestAiCompletion({
+            systemPrompt: prompts.systemPrompt,
+            userPrompt: prompts.userPrompt,
+            temperature: 0.35,
+            maxTokens: 600,
+            taskName: '剧情槽散词融句',
+            featureKey: 'stylePolishSplit',
+            quietName: 'Comfy Prompt Studio Scene Merge',
+            hooks: this.aiHooks(),
+        }));
+        const merged = cleanAiPlainText(raw);
+        if (!merged) throw new Error('AI 未返回有效融句结果。');
+        this.pushDirectorUndoSnapshot();
+        this.directorSlots.scene = merged;
+        this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+        toast('已完成剧情槽散词融句（可 Ctrl+Z 撤销）。', 'success');
     },
 
     async directorStyleConvertOrPolish({ targetStyle = '', mode = 'convert' } = {}) {
@@ -606,7 +745,7 @@ export const directorMethods = {
             temperature: mode === 'polish' ? 0.45 : 0.2,
             maxTokens: 1200,
             taskName: label,
-            config: getTranslationSettings(),
+            featureKey: 'stylePolishSplit',
             quietName: 'Comfy Prompt Studio Style Convert',
             hooks: this.aiHooks(),
         }));
@@ -635,7 +774,7 @@ export const directorMethods = {
             temperature: 0.2,
             maxTokens: 420,
             taskName: '一键中文速览',
-            config: getTranslationSettings(),
+            featureKey: 'translateRewrite',
             quietName: 'Comfy Prompt Studio Zh Overview',
             hooks: this.aiHooks(),
         }));
@@ -659,7 +798,6 @@ export const directorMethods = {
             outfits: this.outfits.slice(0, 40),
             extra: 'Focus strictly on pose, expression, action, lighting, framing and scene background.',
             allowAllCharacters: true,
-            config: getTranslationSettings(),
             hooks: this.aiHooks(),
         }));
         const scene = String(result?.scenePrompt || '').trim();
@@ -676,19 +814,84 @@ export const directorMethods = {
     /* ---- Random Inspiration Actions ---- */
 
     directorRandomOutfitFlow() {
+        if (this.directorSlots.outfitLocked) {
+            toast('服装槽已锁定，跳过随机换装。', 'info');
+            return;
+        }
         if (!this.outfits.length) {
             toast('衣柜还没有服装预设，请先添加或提取服装。', 'info');
             return;
         }
         const pick = this.outfits[Math.floor(Math.random() * this.outfits.length)];
         this.pushDirectorUndoSnapshot();
-        this.directorSlots.outfit = stripOutfitWearingText(outfitPromptText(pick));
+        const text = stripOutfitWearingText(outfitPromptText(pick));
+        const multiActor = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2;
+        if (multiActor) {
+            const idx = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
+            this.directorSlots.actors[idx].outfit = text;
+        } else {
+            this.directorSlots.outfit = text;
+        }
         this.directorSlots.outfitNames = [pick.name || '随机服装'];
         this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
         toast(`已随机换装：${pick.name}（未动角色槽）`, 'success');
     },
 
+    directorRandomOutfitFromTagsFlow(gufeng = false) {
+        if (this.directorSlots.outfitLocked) {
+            toast('服装槽已锁定，跳过随机抽服饰。', 'info');
+            return;
+        }
+        const picked = pickRandomOutfitFromTags(this.tags || [], this.categories || [], {
+            style: this.directorStyle(),
+            gufeng,
+            count: 2,
+        });
+        if (!picked.length) {
+            toast(`标签库中未找到「${gufeng ? '汉服' : '服饰'}」分类标签，请先导入词库。`, 'info');
+            return;
+        }
+        this.pushDirectorUndoSnapshot();
+        const text = picked.join(', ');
+        const multiActor = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2;
+        if (multiActor) {
+            const idx = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
+            this.directorSlots.actors[idx].outfit = text;
+        } else {
+            this.directorSlots.outfit = text;
+        }
+        this.directorSlots.outfitNames = [gufeng ? '随机汉服 Tag' : '随机服饰 Tag'];
+        this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+        toast(`已从 Tag 池抽取服饰：${text}`, 'success');
+    },
+
+    directorRandomSceneFromPoolFlow() {
+        if (this.directorSlots.sceneLocked) {
+            toast('剧情槽已锁定，跳过随机场景。', 'info');
+            return;
+        }
+        const ui = this.uiState();
+        const picked = pickRandomSceneFromTags(this.tags || [], this.categories || [], {
+            style: this.directorStyle(),
+            count: 4,
+            allowMagic: Boolean(ui.sceneRandomMagic),
+            allowNsfw: Boolean(ui.sceneRandomNsfw),
+        });
+        if (!picked.length) {
+            this.directorRandomSceneFlow();
+            return;
+        }
+        this.pushDirectorUndoSnapshot();
+        this.directorSlots.scene = picked.join(', ');
+        this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+        toast(`已定向随机场景（6 类安全池）：${picked.join(', ')}`, 'success');
+    },
+
     directorRandomSceneFlow() {
+        if (this.directorSlots.sceneLocked) {
+            toast('剧情槽已锁定，跳过随机场景。', 'info');
+            return;
+        }
         const picks = [...DIRECTOR_TWEAKS].sort(() => Math.random() - 0.5).slice(0, 2);
         const style = this.directorStyle();
         this.pushDirectorUndoSnapshot();
@@ -696,6 +899,234 @@ export const directorMethods = {
         this.directorSlots.scene = joinPromptFragments(picks.map((p) => getDirectorTweakText(p.id, style)));
         this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
         toast(`已随机生成镜头与氛围：${picks.map((p) => p.label).join(' + ')}`, 'success');
+    },
+
+    /* ---- Scene Presets (片场预设) ---- */
+
+    async directorSaveScenePresetFlow() {
+        const scene = String(this.directorSlots.scene || '').trim();
+        if (!scene) {
+            toast('剧情/动作/场景槽为空，先填写内容再存为片场。', 'info');
+            return;
+        }
+        const name = await promptDialog({
+            title: '存为片场预设',
+            message: '保存当前剧情槽文本、槽间连接词与微调胶囊，方便一键切换不同片场。',
+            placeholder: '例如：雨夜车站回眸',
+            confirmText: '保存片场',
+        });
+        if (!name || !name.trim()) return;
+        const saved = await saveScenePreset({
+            name: name.trim(),
+            scene,
+            connectorScene: this.directorSlots.connectorScene || ', ',
+            tweaks: [...(this.directorSlots.activeTweaks || [])],
+        });
+        toast(`已保存片场预设「${saved.name}」。`, 'success');
+    },
+
+    async directorPickScenePresetFlow(anchorEl) {
+        const list = await getScenePresets().catch(() => []);
+        const itemsHtml = list.length
+            ? list.map((p) => `
+                <div class="cps-dir-pick-row" data-scene-preset-id="${htmlValue(p.id)}">
+                    <div class="cps-dir-pick-meta">
+                        <b>${htmlValue(p.name)}</b>
+                        <span>${htmlValue(truncateText(p.scene, 56))}</span>
+                    </div>
+                    <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-scene-preset-del="${htmlValue(p.id)}" title="删除片场">×</button>
+                </div>`).join('')
+            : '<div class="cps-dir-pick-empty">还没有保存过片场预设，点击「存为片场」创建。</div>';
+        const pop = this.openDirectorPopover('scene-preset', anchorEl, `
+            <div class="cps-dir-picker-head"><b>切换片场预设</b></div>
+            <div class="cps-dir-picker-list">${itemsHtml}</div>`, { wide: true });
+        if (!pop) return;
+        pop.addEventListener('click', async (e) => {
+            const delBtn = e.target.closest?.('[data-scene-preset-del]');
+            if (delBtn) {
+                e.stopPropagation();
+                await deleteScenePreset(delBtn.dataset.scenePresetDel).catch(() => {});
+                this.closeDirectorPopover();
+                toast('已删除片场预设。', 'info');
+                return;
+            }
+            const row = e.target.closest?.('[data-scene-preset-id]');
+            if (!row) return;
+            const preset = list.find((p) => p.id === row.dataset.scenePresetId);
+            if (!preset) return;
+            this.closeDirectorPopover();
+            if (this.directorSlots.sceneLocked) {
+                toast('剧情槽已锁定，请先解锁再切换片场。', 'warning');
+                return;
+            }
+            this.pushDirectorUndoSnapshot();
+            this.directorSlots.scene = preset.scene || '';
+            this.directorSlots.connectorScene = preset.connectorScene || ', ';
+            this.directorSlots.activeTweaks = [...(preset.tweaks || [])];
+            this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+            toast(`已切换片场：${preset.name}`, 'success');
+        });
+    },
+
+    /* ---- @Keyword Hit Bar, Edit Popover & Manager Modal ---- */
+
+    getAtEntries() {
+        return collectAtEntries({
+            characters: this.characters || [],
+            outfits: this.outfits || [],
+            customKeywords: getCustomKeywords(),
+            currentCardKey: this.currentStCardKey?.() || '',
+        });
+    },
+
+    resolveEditorPromptWithAt(rawText) {
+        const enabled = this.uiState().atReplaceEnabled !== false;
+        const entries = this.getAtEntries();
+        return expandAtKeywords(rawText, entries, {
+            enabled,
+            tempOverrides: this.atTempOverrides || {},
+        });
+    },
+
+    renderAtHitBar() {
+        const bar = this.root?.querySelector('#cps-at-hit-bar');
+        if (!bar) return;
+        const enabled = this.uiState().atReplaceEnabled !== false;
+        const toggleBtn = this.root?.querySelector('#cps-at-replace-toggle');
+        if (toggleBtn) {
+            toggleBtn.classList.toggle('is-active', enabled);
+            toggleBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        }
+        const matches = findAtMatches(this.editorText || '', this.getAtEntries());
+        if (!matches.length) {
+            bar.hidden = true;
+            bar.innerHTML = '';
+            return;
+        }
+        const seen = new Set();
+        const unique = [];
+        for (const m of matches) {
+            if (seen.has(m.entry.aliasLower)) continue;
+            seen.add(m.entry.aliasLower);
+            unique.push(m);
+        }
+        bar.hidden = false;
+        bar.innerHTML = `
+            <span class="cps-meta">${enabled ? '后台自动展开' : '已暂停展开'}：</span>
+            ${unique.map((m) => {
+                const ov = this.atTempOverrides?.[m.entry.aliasLower] !== undefined;
+                return `<button type="button" class="cps-at-chip ${ov ? 'is-overridden' : ''}" data-action="at-hit-popover" data-at-alias="${htmlValue(m.entry.alias)}" title="点击查看或编辑替换内容">
+                    <span>🔗 @${htmlValue(m.entry.alias)}</span>
+                    <span class="cps-meta">→ ${htmlValue(m.entry.categoryLabel)}${ov ? ' (临时覆盖)' : ''}</span>
+                </button>`;
+            }).join('')}`;
+    },
+
+    openAtHitPopover(alias, anchorEl) {
+        const entries = this.getAtEntries();
+        const entry = entries.find((e) => e.aliasLower === String(alias || '').toLowerCase());
+        if (!entry) return;
+        const currentVal = this.atTempOverrides?.[entry.aliasLower] ?? entry.replacement;
+        const pop = this.openDirectorPopover(`at-${entry.aliasLower}`, anchorEl, `
+            <div class="cps-dir-picker-head"><b>@${htmlValue(entry.alias)}</b><span class="cps-meta">${htmlValue(entry.categoryLabel)}</span></div>
+            <textarea class="cps-input" id="cps-at-pop-val" rows="3">${htmlValue(currentVal)}</textarea>
+            <div class="cps-btn-row cps-btn-row-wrap" style="margin-top:8px">
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-at-act="temp">本次临时覆盖</button>
+                <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-at-act="save">写回词库</button>
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-at-act="expand">展开为完整词</button>
+            </div>`, { wide: true });
+        if (!pop) return;
+        pop.addEventListener('click', async (e) => {
+            const act = e.target.closest?.('[data-at-act]')?.dataset.atAct;
+            if (!act) return;
+            const val = String(pop.querySelector('#cps-at-pop-val')?.value || '').trim();
+            this.closeDirectorPopover();
+            if (act === 'temp') {
+                this.atTempOverrides[entry.aliasLower] = val;
+                this.renderAtHitBar();
+                toast(`已设置 @${entry.alias} 本次临时覆盖。`, 'success');
+            } else if (act === 'save') {
+                delete this.atTempOverrides[entry.aliasLower];
+                if (entry.kind === 'character' && entry.sourceObj) {
+                    await saveCharacter(normalizeCharacter({ ...entry.sourceObj, appearance: val, updatedAt: new Date().toISOString() }));
+                    await this.reloadWardrobeData?.();
+                } else if (entry.kind === 'outfit' && entry.sourceObj) {
+                    await saveOutfit(normalizeOutfit({ ...entry.sourceObj, prompt: val, updatedAt: new Date().toISOString() }));
+                    await this.reloadWardrobeData?.();
+                } else if (entry.kind === 'custom') {
+                    const list = getCustomKeywords().map((k) => (k.alias.toLowerCase() === entry.aliasLower ? { ...k, replacement: val } : k));
+                    saveCustomKeywords(list);
+                }
+                this.renderAtHitBar();
+                toast(`已将 @${entry.alias} 写回词库。`, 'success');
+            } else if (act === 'expand') {
+                this.pushDirectorUndoSnapshot();
+                const exp = expandAtKeywords(this.editorText || '', [entry], { enabled: true, tempOverrides: { [entry.aliasLower]: val } });
+                this.setEditorText(exp.text, { skipUndo: true });
+                this.renderDirectorBlocks();
+                this.renderAtHitBar();
+                toast(`已将 @${entry.alias} 展开为完整提示词。`, 'success');
+            }
+        });
+    },
+
+    openAtKeywordsModal() {
+        const renderBody = () => {
+            const list = getCustomKeywords();
+            const rows = list.length
+                ? list.map((k) => `
+                    <div class="cps-at-kw-row" data-kw-id="${htmlValue(k.id)}">
+                        <b>@${htmlValue(k.alias)}</b>
+                        <span class="cps-meta">${htmlValue(truncateText(k.replacement, 60))}</span>
+                        <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-kw-del="${htmlValue(k.id)}" title="删除">×</button>
+                    </div>`).join('')
+                : '<div class="cps-inline-empty cps-inline-empty-sm">还没有自定义 @快捷词（角色与服装名称/别名已自动生效）。</div>';
+            return `
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <div class="cps-field">
+                        <label for="cps-at-new-alias">快捷词名称（无需输入 @，支持含空格英文名）</label>
+                        <input id="cps-at-new-alias" class="cps-input" type="text" placeholder="例如：胶片感 / Gu Caiwei">
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-at-new-val">展开后的英文提示词</label>
+                        <input id="cps-at-new-val" class="cps-input" type="text" placeholder="例如：35mm film grain, kodak portra 400, soft halation">
+                    </div>
+                </div>
+                <div class="cps-form-actions cps-form-actions-left" style="margin:8px 0 12px">
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-kw-add><i class="fa-solid fa-plus"></i>添加快捷词</button>
+                </div>
+                <div class="cps-at-kw-list">${rows}</div>`;
+        };
+        const modal = this.openAppDialog({
+            title: '@ 关键词与快捷词管理',
+            subtitle: '角色库与衣柜的所有名称及别名会自动注册为 @关键词；这里可添加画风/镜头/光影等自定义快捷词。',
+            wide: true,
+            body: renderBody(),
+        });
+        modal.body.addEventListener('click', (e) => {
+            if (e.target.closest?.('[data-kw-add]')) {
+                const alias = String(modal.body.querySelector('#cps-at-new-alias')?.value || '').trim();
+                const replacement = String(modal.body.querySelector('#cps-at-new-val')?.value || '').trim();
+                if (!alias || !replacement) {
+                    toast('请填写快捷词名称与展开内容。', 'warning');
+                    return;
+                }
+                const next = [...getCustomKeywords(), { id: makeId('kw'), alias, replacement }];
+                saveCustomKeywords(next);
+                modal.body.innerHTML = renderBody();
+                this.renderAtHitBar();
+                toast(`已添加 @${alias.replace(/^@+/, '')}。`, 'success');
+                return;
+            }
+            const del = e.target.closest?.('[data-kw-del]');
+            if (del) {
+                const next = getCustomKeywords().filter((k) => k.id !== del.dataset.kwDel);
+                saveCustomKeywords(next);
+                modal.body.innerHTML = renderBody();
+                this.renderAtHitBar();
+                toast('已删除自定义快捷词。', 'info');
+            }
+        });
     },
 
     /* ---- Save Back to Character / Wardrobe (反哺入库) ---- */
@@ -815,9 +1246,13 @@ export const directorMethods = {
 
     openFinalPromptPreview() {
         const fixed = this.currentFixed?.() || {};
-        const editorPositive = serializeTagsForPrompt(this.editorTags);
-        const charCount = (this.pendingClassifyCharacterIds || []).filter((id) => Boolean(this.activeCharacter?.(id))).length;
-        const withSolo = applySoloShield(editorPositive, {
+        const rawPositive = serializeTagsForPrompt(this.editorTags);
+        const expanded = this.resolveEditorPromptWithAt(rawPositive);
+        const charCount = new Set([
+            ...(this.pendingClassifyCharacterIds || []).filter((id) => Boolean(this.activeCharacter?.(id))),
+            ...(expanded.matchedCharacterIds || []),
+        ]).size;
+        const withSolo = applySoloShield(expanded.text, {
             enabled: Boolean(this.uiState().directorSoloLock),
             style: this.directorStyle(),
             characterCount: charCount,
@@ -1109,6 +1544,19 @@ export const directorMethods = {
                 this.directorSlots.character = joinPromptFragments(pickedChars.map((c) => c.appearance).filter(Boolean));
                 this.directorSlots.characterNames = pickedChars.map((c) => c.name);
                 this.pendingClassifyCharacterIds = pickedChars.map((c) => c.id);
+                if (pickedChars.length >= 2) {
+                    const prevMap = new Map((this.directorSlots.actors || []).map((a) => [a.characterId, a]));
+                    this.directorSlots.actors = pickedChars.map((c) => ({
+                        characterId: c.id,
+                        name: c.name,
+                        character: c.appearance || '',
+                        outfit: prevMap.get(c.id)?.outfit || '',
+                    }));
+                    this.directorSlots.activeActorIndex = 0;
+                } else {
+                    this.directorSlots.actors = [];
+                    this.directorSlots.activeActorIndex = 0;
+                }
                 // Append bound LoRA trigger words if enabled
                 const triggers = [];
                 for (const c of pickedChars) {
@@ -1124,7 +1572,7 @@ export const directorMethods = {
                 this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
                 this.renderDirectorClassifyBar();
                 this.renderQuickClassify?.();
-                toast(`已写入角色：${pickedChars.map((c) => c.name).join('、')}`, 'success');
+                toast(`已写入角色：${pickedChars.map((c) => c.name).join('、')}${pickedChars.length >= 2 ? '（已启用分身防串衣）' : ''}`, 'success');
             }
         });
     },
@@ -1217,10 +1665,20 @@ export const directorMethods = {
                     toast('未选中任何服装。', 'info');
                     return;
                 }
+                if (this.directorSlots.outfitLocked) {
+                    toast('服装槽已锁定，请先解锁再换装。', 'warning');
+                    return;
+                }
                 this.pushDirectorUndoSnapshot();
                 const moss = this.directorStyle() === 'moss';
-                const composed = composePureOutfitPrompt(picked, { moss });
-                this.directorSlots.outfit = stripOutfitWearingText(composed);
+                const composed = stripOutfitWearingText(composePureOutfitPrompt(picked, { moss }));
+                const multiActor = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2;
+                if (multiActor) {
+                    const idx = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
+                    this.directorSlots.actors[idx].outfit = composed;
+                } else {
+                    this.directorSlots.outfit = composed;
+                }
                 this.directorSlots.outfitNames = picked.map((o) => o.name);
                 this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
                 toast(`已写入服装槽：${picked.map((o) => o.name).join(' + ')}`, 'success');
@@ -1268,20 +1726,64 @@ export const directorMethods = {
                 return true;
             }
             case 'director-lock-char':
-                this.directorSlots.characterLocked = !this.directorSlots.characterLocked;
+            case 'director-lock-slot': {
+                const slot = el.dataset.slot || 'character';
+                const key = slot === 'outfit' ? 'outfitLocked' : slot === 'scene' ? 'sceneLocked' : 'characterLocked';
+                const label = slot === 'outfit' ? '服装槽' : slot === 'scene' ? '剧情槽' : '角色槽';
+                this.directorSlots[key] = !this.directorSlots[key];
                 this.renderDirectorBlocks();
-                toast(this.directorSlots.characterLocked ? '角色槽已锁定。' : '角色槽已解锁。', 'info');
+                toast(this.directorSlots[key] ? `${label}已锁定。` : `${label}已解锁。`, 'info');
                 return true;
+            }
+            case 'director-select-actor': {
+                const idx = Number(el.dataset.actorIndex) || 0;
+                this.directorSlots.activeActorIndex = idx;
+                this.renderDirectorBlocks();
+                return true;
+            }
+            case 'director-connector-menu': {
+                const kind = el.dataset.connector === 'scene' ? 'scene' : 'outfit';
+                const list = kind === 'scene' ? SCENE_CONNECTORS : OUTFIT_CONNECTORS;
+                const cur = kind === 'scene' ? (this.directorSlots.connectorScene || ', ') : (this.directorSlots.connectorOutfit || ', wearing ');
+                const pop = this.openDirectorPopover(`conn-${kind}`, el, `
+                    ${list.map((c) => `<button type="button" class="cps-dir-menu-item ${c.value === cur ? 'is-current' : ''}" data-conn-val="${htmlValue(c.value)}"><div><b>${htmlValue(c.label)}</b></div></button>`).join('')}
+                    ${kind === 'scene' ? '<button type="button" class="cps-dir-menu-item" data-conn-custom><div><b>自定义连接短语…</b></div></button>' : ''}`);
+                if (!pop) return true;
+                pop.addEventListener('click', async (ev) => {
+                    const customBtn = ev.target.closest?.('[data-conn-custom]');
+                    if (customBtn) {
+                        this.closeDirectorPopover();
+                        const val = await promptDialog({ title: '自定义槽间连接词', placeholder: '例如：, leaning against ', confirmText: '应用' });
+                        if (val !== null) {
+                            this.directorSlots.connectorScene = val || ', ';
+                            this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+                        }
+                        return;
+                    }
+                    const btn = ev.target.closest?.('[data-conn-val]');
+                    if (!btn) return;
+                    this.closeDirectorPopover();
+                    if (kind === 'scene') this.directorSlots.connectorScene = btn.dataset.connVal;
+                    else this.directorSlots.connectorOutfit = btn.dataset.connVal;
+                    this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+                });
+                return true;
+            }
             case 'director-clear-slot': {
                 const slot = el.dataset.slot;
                 if (!['character', 'outfit', 'scene'].includes(slot)) return true;
-                if (slot === 'character' && this.directorSlots.characterLocked) {
-                    toast('角色槽已锁定，请先解锁再清空。', 'warning');
+                if ((slot === 'character' && this.directorSlots.characterLocked)
+                    || (slot === 'outfit' && this.directorSlots.outfitLocked)
+                    || (slot === 'scene' && this.directorSlots.sceneLocked)) {
+                    toast('该槽位已锁定，请先解锁再清空。', 'warning');
                     return true;
                 }
                 this.pushDirectorUndoSnapshot();
                 this.directorSlots[slot] = '';
-                if (slot === 'character') this.directorSlots.characterNames = [];
+                if (slot === 'character') {
+                    this.directorSlots.characterNames = [];
+                    this.directorSlots.actors = [];
+                }
                 if (slot === 'outfit') this.directorSlots.outfitNames = [];
                 if (slot === 'scene') this.directorSlots.activeTweaks = [];
                 this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
@@ -1297,8 +1799,45 @@ export const directorMethods = {
             case 'director-ai-split':
                 await this.directorAiSplit();
                 return true;
+            case 'director-merge-scene':
+                await this.directorMergeSceneFlow();
+                return true;
             case 'director-random-outfit':
                 this.directorRandomOutfitFlow();
+                return true;
+            case 'director-random-outfit-tag': {
+                const pop = this.openDirectorPopover('rand-outfit-tag', el, `
+                    <button type="button" class="cps-dir-menu-item" data-rot="normal"><div><b>普通服饰池（服饰分类）</b><span>从标签库服饰分类随机抽 2 个</span></div></button>
+                    <button type="button" class="cps-dir-menu-item" data-rot="gufeng"><div><b>古风汉服池（汉服分类）</b><span>从标签库汉服分类随机抽 2 个</span></div></button>`);
+                if (pop) {
+                    pop.addEventListener('click', (ev) => {
+                        const btn = ev.target.closest?.('[data-rot]');
+                        if (!btn) return;
+                        this.closeDirectorPopover();
+                        this.directorRandomOutfitFromTagsFlow(btn.dataset.rot === 'gufeng');
+                    });
+                }
+                return true;
+            }
+            case 'director-random-scene-pool':
+                this.directorRandomSceneFromPoolFlow();
+                return true;
+            case 'director-save-scene-preset':
+                await this.directorSaveScenePresetFlow();
+                return true;
+            case 'director-pick-scene-preset':
+                await this.directorPickScenePresetFlow(el);
+                return true;
+            case 'toggle-at-replace':
+                this.saveUi({ atReplaceEnabled: this.uiState().atReplaceEnabled === false });
+                this.renderAtHitBar();
+                toast(this.uiState().atReplaceEnabled !== false ? '已开启 @关键词后台自动展开。' : '已暂停 @关键词后台展开。', 'info');
+                return true;
+            case 'open-at-keywords':
+                this.openAtKeywordsModal();
+                return true;
+            case 'at-hit-popover':
+                this.openAtHitPopover(el.dataset.atAlias, el);
                 return true;
             case 'director-save-character':
                 await this.directorSaveCharacterFlow();

@@ -34,6 +34,7 @@ import {
     formatDateTime,
     formatDuration,
 } from '../uiKit.js';
+import { bindUnifiedImageGestures } from '../imageActions.js';
 import { htmlValue } from './helpers.js';
 
 export const historyMethods = {
@@ -140,21 +141,62 @@ export const historyMethods = {
                 if (isOutfit) tags.push('<span class="cps-pill">服装静物</span>');
                 if (!charNames.length && !isOutfit) tags.push('<span class="cps-pill">未归类</span>');
                 return `
-                    <button type="button" class="cps-history-card" data-history-id="${htmlValue(record.id)}">
-                        <div class="cps-history-thumb">
+                    <div class="cps-history-card" data-history-id="${htmlValue(record.id)}" data-cps-img-action="1">
+                        <button type="button" class="cps-img-instant-del" data-cps-img-delete="1" data-history-id="${htmlValue(record.id)}" title="极速删图（5秒内可撤销）" aria-label="删除此图"><i class="fa-solid fa-xmark"></i></button>
+                        <div class="cps-history-thumb" data-history-thumb="1" title="单击高清看图 · 长按/右键快捷修改">
                             ${url ? `<img src="${htmlValue(url)}" alt="历史图片" loading="lazy">` : '<span><i class="fa-solid fa-image-slash"></i>无图片缓存</span>'}
                         </div>
-                        <div class="cps-history-copy">
+                        <button type="button" class="cps-history-copy" data-history-open-detail="1">
                             <b>${htmlValue(record.workflowName || '出图')} · seed ${htmlValue(record.seed)}</b>
                             <span class="cps-meta">${htmlValue(formatDateTime(record.createdAt))} · ${htmlValue(formatDuration(record.durationMs))} · ${htmlValue(record.profileName || '')}</span>
                             <span class="cps-history-tags">${tags.join('')}</span>
                             <span class="cps-history-prompt">${htmlValue(String(record.positive || '').slice(0, 100))}</span>
-                        </div>
-                    </button>`;
+                        </button>
+                    </div>`;
             }).join('');
+        };
+        const refreshRecords = async () => {
+            records = await getHistory();
+            this.historyCount = records.length;
+            this.updateStorageCountsUI();
+            await this.reloadWardrobeData().catch(() => {});
+            renderGrid();
         };
         if (records.length) {
             renderGrid();
+            bindUnifiedImageGestures(grid, {
+                selector: '[data-history-id]',
+                onTap: (card, event) => {
+                    const record = records.find((item) => item.id === card.dataset.historyId);
+                    if (!record) return;
+                    if (event?.target?.closest?.('[data-history-thumb]')) {
+                        const filtered = records.filter((item) => matchesFilter(item, filter));
+                        const idx = Math.max(0, filtered.findIndex((item) => item.id === record.id));
+                        this.openUnifiedLightbox({
+                            items: filtered.map((item) => ({
+                                historyId: item.id,
+                                record: item,
+                                blob: item.images?.[0]?.blob || item.images?.[0]?.thumbBlob,
+                                caption: `${item.workflowName || '出图'} · seed ${item.seed}`,
+                            })),
+                            index: idx,
+                            onChanged: refreshRecords,
+                        });
+                        return;
+                    }
+                    this.openHistoryDetail(record, { onChanged: refreshRecords });
+                },
+                onLongPress: (card) => {
+                    const record = records.find((item) => item.id === card.dataset.historyId);
+                    if (!record) return;
+                    this.openQuickImageEditDrawer({ historyId: record.id, record, onChanged: refreshRecords });
+                },
+                onDelete: (card) => {
+                    const record = records.find((item) => item.id === card.dataset.historyId);
+                    if (!record) return;
+                    this.instantDeleteImageFlow({ historyId: record.id, record, onChanged: refreshRecords });
+                },
+            });
             modal.body.addEventListener('click', (event) => {
                 const filterBtn = event.target.closest('[data-history-filter]');
                 if (filterBtn) {
@@ -162,20 +204,6 @@ export const historyMethods = {
                     this.historyFilter = filter;
                     setUiState({ historyCharacterFilter: filter });
                     renderGrid();
-                    return;
-                }
-                const card = event.target.closest('[data-history-id]');
-                if (!card) return;
-                const record = records.find((item) => item.id === card.dataset.historyId);
-                if (record) {
-                    this.openHistoryDetail(record, {
-                        onChanged: async () => {
-                            records = await getHistory();
-                            this.historyCount = records.length;
-                            await this.reloadWardrobeData().catch(() => {});
-                            renderGrid();
-                        },
-                    });
                 }
             });
         }

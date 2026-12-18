@@ -119,3 +119,65 @@ export const DEFAULT_API_PROFILE = {
     systemPrompt: 'Return only comma-separated Danbooru tags in English. No explanations, no quotes, no markdown.',
     fallbackToStLlm: false,
 };
+
+/**
+ * Per-feature AI routing & retry settings (v1.5.0).
+ * mode:
+ *  - 'default'     → follow active default API profile (legacy compatible)
+ *  - 'llm'         → force SillyTavern main LLM for all features
+ *  - 'per_feature' → each feature picks its own preset / ST LLM + retry toggle
+ */
+export const DEFAULT_AI_ROUTING = {
+    mode: 'default',
+    maxRetries: 3,
+    features: {
+        storyPrompt: { target: 'default', retry: true },
+        chatIllustration: { target: 'default', retry: true },
+        extractWardrobe: { target: 'default', retry: true },
+        translateRewrite: { target: 'default', retry: true },
+        stylePolishSplit: { target: 'default', retry: true },
+        aiCompose: { target: 'default', retry: true },
+    },
+};
+
+export const DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT = [
+    'You are a storyboard director generating ComfyUI illustration specs for a roleplay message.',
+    'CRITICAL RULES:',
+    '1. NEVER invent, alter, or rewrite physical appearance (hair, eyes, face, body, skin) for characters that exist in the provided Character Library. Reference them ONLY by matchedCharacterId and/or @CharacterName.',
+    '2. For outfits: if an existing outfit in the Outfit Library fits, output matchedOutfitId; otherwise output a pure garment description WITHOUT wearing/person nouns.',
+    '3. Return STRICT JSON ONLY (an array of {{count}} objects, no markdown code fences, no commentary):',
+    '[{"anchorParagraph":0,"anchorQuote":"short excerpt from that paragraph","title":"short Chinese caption","matchedCharacterIds":["char_id"],"characterMentions":["@Name"],"matchedOutfitId":"","outfitText":"","scenePrompt":"action, pose, expression, framing, lighting, setting in {{style}} style","newCharacters":[]}]',
+    '4. If a brand-new unnamed or unlisted character visibly appears, put {"name":"...","gender":"female|male|other","appearance":"..."} in newCharacters.',
+].join('\n');
+
+export const DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT = [
+    'Target illustration count: {{count}}',
+    'Prompt style: {{style}}',
+    '',
+    'Character Library (id | name | aliases):',
+    '{{characters}}',
+    '',
+    'Outfit Library (id | name | part):',
+    '{{outfits}}',
+    '',
+    'Recent chat context:',
+    '{{recent_chat}}',
+    '',
+    'Latest message to illustrate (paragraphs indexed from 0):',
+    '{{message}}',
+].join('\n');
+
+export const DEFAULT_CHAT_ILLUSTRATION = {
+    enabled: false,
+    triggerMode: 'manual', // 'manual' | 'auto'
+    layoutMode: 'inline', // 'inline' | 'gallery'
+    countMode: '1', // '1' | '2' | '3' | 'custom' | 'smart'
+    customCount: 1,
+    smartMaxCount: 3,
+    autoAddNewChar: false,
+    collapsePolicy: 'latest2', // 'all_open' | 'latest2' | 'all_collapsed'
+    systemPrompt: DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT,
+    userPrompt: DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT,
+};
+
+export const DEFAULT_CUSTOM_KEYWORDS = [];

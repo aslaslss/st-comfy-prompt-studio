@@ -39,6 +39,10 @@ import {
     saveRandomRules,
     getTranslationSettings,
     saveTranslationSettings,
+    getAiRoutingSettings,
+    saveAiRoutingSettings,
+    getChatIllustrationSettings,
+    saveChatIllustrationSettings,
     syncActiveApiProfile,
     getApiProfiles,
     getActiveApiProfile,
@@ -333,7 +337,10 @@ import { extractWizardMethods } from './ui/extractWizard.js';
 import { wardrobeMethods } from './ui/wardrobe.js';
 import { settingsMethods } from './ui/settings.js';
 import { directorMethods } from './ui/director.js';
-import { applySoloShield } from './directorEngine.js';
+import { applySoloShield, classifyTagSlotByCategory } from './directorEngine.js';
+import { imageActionMethods, bindUnifiedImageGestures } from './imageActions.js';
+import { chatIllustrationMethods } from './chatIllustration.js';
+import { DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT } from './defaultData.js';
 
 let activeApp = null;
 
@@ -488,6 +495,7 @@ export class PromptStudioApp {
             }
             this.countHistory().catch(() => {});
             this.updateHostIndicators();
+            this.initChatIllustrationHost?.();
             return this;
         })().catch((error) => {
             this.bootPromise = null;
@@ -628,6 +636,7 @@ export class PromptStudioApp {
             // ignore
         }
         this.unbindStCardEvents = null;
+        this.destroyChatIllustrationHost?.();
         if (this.onDocumentPointerDown) document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
         if (this.onWindowResize) window.removeEventListener('resize', this.onWindowResize);
         this.queue?.destroy?.();
@@ -935,16 +944,45 @@ export class PromptStudioApp {
         this.renderHeaderStatus();
         this.renderSidebar();
         this.renderEditor();
+        this.renderAtHitBar?.();
+        this.renderQuickParamsBar();
         this.renderLibraryControls();
         this.renderLibrary();
         this.renderPreview();
         this.updateProgressUI();
+        this.updateChatIllustHeaderToggle?.();
         if (this.uiState().activeTab === 'settings') {
             this.renderSettings({ preserveScroll: true });
         } else if (this.uiState().activeTab === 'wardrobe') {
             this.renderWardrobe();
         }
         this.updateHostIndicators();
+    }
+
+    renderQuickParamsBar() {
+        const bar = this.root?.querySelector('#cps-quick-params-bar');
+        if (!bar) return;
+        const profiles = Object.values(getProfiles() || {});
+        const activeProfile = this.currentProfile();
+        const sizes = getSizePresets() || [];
+        const currentWidth = Number(activeProfile?.gen?.width || 832);
+        const currentHeight = Number(activeProfile?.gen?.height || 1216);
+        const matchedSize = sizes.find((s) => Number(s.width) === currentWidth && Number(s.height) === currentHeight);
+        const ui = this.uiState();
+        const lockSeed = Boolean(ui.lockLastSeed);
+        const lastSeed = ui.lastSeed ? String(ui.lastSeed) : '';
+        bar.innerHTML = `
+            <select class="cps-qp-select" data-select-action="quick-profile-select" title="快速切换出图配置档案" aria-label="切换配置档案">
+                ${profiles.map((p) => `<option value="${htmlValue(p.id)}" ${p.id === activeProfile?.id ? 'selected' : ''}>${htmlValue(p.name || '未命名')}</option>`).join('')}
+            </select>
+            <select class="cps-qp-select" data-select-action="quick-size-select" title="快速切换画幅尺寸" aria-label="切换画幅">
+                ${!matchedSize ? `<option value="" selected>${currentWidth}×${currentHeight}</option>` : ''}
+                ${sizes.map((s) => `<option value="${htmlValue(s.id)}" ${matchedSize?.id === s.id ? 'selected' : ''}>${htmlValue(s.label || `${s.width}×${s.height}`)}</option>`).join('')}
+            </select>
+            <button type="button" class="cps-qp-seed-btn ${lockSeed ? 'is-locked' : ''}" data-action="quick-seed-toggle" title="${lockSeed ? `已锁定上次种子 ${lastSeed || '（尚无上次种子，下次出图后锁定）'}，点击切回随机` : '当前随机种子，点击锁定上次出图种子'}">
+                <i class="fa-solid ${lockSeed ? 'fa-lock' : 'fa-dice'}" aria-hidden="true"></i>
+                <span>${lockSeed ? (lastSeed ? `锁 ${lastSeed.slice(0, 8)}` : '锁上次') : '随机'}</span>
+            </button>`;
     }
 
     renderHeaderStatus() {
@@ -1285,7 +1323,14 @@ export class PromptStudioApp {
             const clean = cleanTagText(tagRecord.en);
             if (!clean) return;
             if (this.effectiveEditorMode?.() === 'blocks') {
-                this.directorSlots.scene = joinPromptFragments([this.directorSlots.scene, clean]);
+                let targetSlot = 'scene';
+                if (this.uiState().smartSlotByCategory !== false) {
+                    const cat = (this.categories || []).find((c) => c.id === tagRecord.categoryId);
+                    const routed = classifyTagSlotByCategory(cat?.name || '');
+                    if (routed === 'outfit') targetSlot = 'outfit';
+                    else if (routed === 'character' && !this.directorSlots?.characterLocked) targetSlot = 'character';
+                }
+                this.directorSlots[targetSlot] = joinPromptFragments([this.directorSlots[targetSlot], clean]);
                 this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
                 return;
             }
@@ -1594,7 +1639,8 @@ export class PromptStudioApp {
             <div class="cps-result-layout">
                 <div class="cps-result-images">
                     ${imageUrls.map((url, index) => `
-                        <div class="cps-result-image">
+                        <div class="cps-result-image" data-cps-img-action="1" data-preview-index="${index}" title="单击高清看图 · 长按/右键快捷修改">
+                            <button type="button" class="cps-img-instant-del" data-cps-img-delete="1" title="极速删图（5秒内可撤销）" aria-label="删除此图"><i class="fa-solid fa-xmark"></i></button>
                             ${url ? `<img src="${htmlValue(url)}" alt="生成结果 ${index + 1}" loading="lazy">` : `<div class="cps-image-missing"><i class="fa-solid fa-image-slash"></i>图片缓存不可用</div>`}
                             <div class="cps-result-image-tools">
                                 <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="result-download" data-index="${index}" title="下载这张图"><i class="fa-solid fa-download"></i></button>
@@ -1613,6 +1659,8 @@ export class PromptStudioApp {
                     ${record.triggerHits?.length ? `<div class="cps-result-trigger"><b>触发器命中</b><span>${record.triggerHits.map((name) => `<span class="cps-pill">${htmlValue(name)}</span>`).join(' ')}</span></div>` : ''}
                     <div class="cps-result-actions">
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="result-send-chat"><i class="fa-solid fa-comment"></i>发送到当前聊天</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="result-set-char-cover"><i class="fa-solid fa-user-check"></i>设为人物封面</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="result-set-outfit-cover"><i class="fa-solid fa-shirt"></i>设为服装封面</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="result-view-prompt"><i class="fa-solid fa-code"></i>查看最终提示词</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="result-regenerate"><i class="fa-solid fa-rotate-right"></i>重新生成</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="result-download"><i class="fa-solid fa-download"></i>下载图片</button>
@@ -1620,6 +1668,40 @@ export class PromptStudioApp {
                     ${record.warnings?.length ? `<div class="cps-inline-warning">${record.warnings.map((warning) => `<span>${htmlValue(warning)}</span>`).join('')}</div>` : ''}
                 </div>
             </div>`;
+        bindUnifiedImageGestures(body, {
+            selector: '.cps-result-image',
+            onTap: (imgWrap) => {
+                const idx = Number(imgWrap.dataset.previewIndex) || 0;
+                this.openUnifiedLightbox({
+                    items: images.map((img, i) => ({
+                        historyId: record.id,
+                        record,
+                        blob: img?.blob || img?.thumbBlob,
+                        caption: `${record.workflowName || '出图'} · seed ${record.seed} (${i + 1}/${images.length})`,
+                    })),
+                    index: idx,
+                    onChanged: () => this.afterHistoryMutated?.(),
+                });
+            },
+            onLongPress: () => {
+                this.openQuickImageEditDrawer({
+                    historyId: record.id,
+                    record,
+                    onChanged: () => this.afterHistoryMutated?.(),
+                });
+            },
+            onDelete: () => {
+                this.instantDeleteImageFlow({
+                    historyId: record.id,
+                    record,
+                    onChanged: () => {
+                        this.previewResult = null;
+                        this.revokePreviewUrls();
+                        this.renderPreview();
+                    },
+                });
+            },
+        });
     }
 
     updateProgressUI() {
@@ -1861,7 +1943,7 @@ export class PromptStudioApp {
         if (target.id === 'cps-slot-character' || target.id === 'cps-slot-outfit' || target.id === 'cps-slot-scene') {
             const slot = target.id.replace('cps-slot-', '');
             this.onDirectorSlotInput?.(slot, target.value);
-            if (slot === 'scene') this.scheduleAutocomplete(target);
+            this.scheduleAutocomplete(target);
             return;
         }
         if (target.id === 'cps-editor-text') {
@@ -1914,6 +1996,12 @@ export class PromptStudioApp {
             this.updateAiModelMenu();
             return;
         }
+        if (target.matches?.('[data-ci-bind]')) {
+            if (target.type === 'checkbox' || target.tagName === 'SELECT') return;
+            const key = target.dataset.ciBind;
+            if (key) saveChatIllustrationSettings({ [key]: target.value });
+            return;
+        }
         if (target.matches?.('[data-bind]')) {
             if (target.type === 'checkbox' || target.type === 'file') return;
             this.applyDataBinding(target);
@@ -1939,6 +2027,41 @@ export class PromptStudioApp {
             card?.classList.toggle('is-batch-selected', target.checked);
             this.renderLibraryControls();
             this.renderLibraryFooter(this.filteredTags());
+            return;
+        }
+        if (target.matches?.('[data-ai-route-mode]')) {
+            saveAiRoutingSettings({ mode: target.value });
+            this.renderSettings({ preserveScroll: true });
+            this.updateAiRouteBadges();
+            return;
+        }
+        if (target.matches?.('[data-ai-route-retries]')) {
+            saveAiRoutingSettings({ maxRetries: Number(target.value) });
+            return;
+        }
+        if (target.matches?.('[data-ai-route-target]')) {
+            const key = target.dataset.aiRouteTarget;
+            const routing = getAiRoutingSettings();
+            const current = routing.features?.[key] || {};
+            saveAiRoutingSettings({ features: { [key]: { ...current, target: target.value } } });
+            this.updateAiRouteBadges();
+            return;
+        }
+        if (target.matches?.('[data-ai-route-retry]')) {
+            const key = target.dataset.aiRouteRetry;
+            const routing = getAiRoutingSettings();
+            const current = routing.features?.[key] || {};
+            saveAiRoutingSettings({ features: { [key]: { ...current, retry: Boolean(target.checked) } } });
+            return;
+        }
+        if (target.matches?.('[data-ci-bind]')) {
+            const key = target.dataset.ciBind;
+            if (key) {
+                const val = target.type === 'checkbox' ? Boolean(target.checked) : target.value;
+                saveChatIllustrationSettings({ [key]: val });
+                this.updateChatIllustHeaderToggle?.();
+                if (key === 'enabled') this.renderSettings({ preserveScroll: true });
+            }
             return;
         }
         if (target.matches?.('[data-lora-field]')) {
@@ -2145,11 +2268,29 @@ export class PromptStudioApp {
         if (action === 'preset-sort') {
             this.presetSort = select.value;
             this.renderSidebar();
+            return;
+        }
+        if (action === 'quick-profile-select') {
+            const switched = await this.switchProfile(select.value);
+            this.renderQuickParamsBar();
+            if (switched) toast(`已切换配置档案「${this.currentProfile()?.name || ''}」。`, 'info');
+            return;
+        }
+        if (action === 'quick-size-select') {
+            const size = getSizePresets().find((item) => item.id === select.value);
+            const profile = this.currentProfile();
+            if (!profile || !size) return;
+            profile.gen.width = Number(size.width) || 832;
+            profile.gen.height = Number(size.height) || 1216;
+            profile.gen.sizePresetId = size.id;
+            saveSettingsSoon();
+            this.renderQuickParamsBar();
+            toast(`已切换画幅为 ${profile.gen.width}×${profile.gen.height}。`, 'info');
         }
     }
 
     async handleAction(action, el, event) {
-        if (action.startsWith('director-') && await this.handleDirectorAction?.(action, el)) return;
+        if ((action.startsWith('director-') || action === 'toggle-at-replace' || action === 'open-at-keywords' || action === 'at-hit-popover') && await this.handleDirectorAction?.(action, el)) return;
         switch (action) {
             case 'close-main':
                 return this.requestClose();
@@ -2547,6 +2688,59 @@ export class PromptStudioApp {
                 return this.toggleRandomMode();
             case 'random-rules':
                 return this.openRandomRulesDialog();
+            case 'ci-toggle-master': {
+                const cur = getChatIllustrationSettings();
+                const next = saveChatIllustrationSettings({ enabled: !cur.enabled });
+                this.updateChatIllustHeaderToggle?.();
+                if (this.uiState().activeTab === 'settings') this.renderSettings({ preserveScroll: true });
+                toast(next.enabled ? '已开启聊天自然插图。' : '已关闭聊天自然插图（不占用任何消息流资源）。', 'info');
+                return;
+            }
+            case 'ci-dry-run':
+                return this.runChatIllustrationDryRun?.();
+            case 'ci-reset-prompts': {
+                saveChatIllustrationSettings({
+                    systemPrompt: DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT,
+                    userPrompt: DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT,
+                });
+                this.renderSettings({ preserveScroll: true });
+                toast('已恢复聊天插图内置默认 System / User 提示词。', 'success');
+                return;
+            }
+            case 'ci-insert-var': {
+                const token = el.dataset.var || '';
+                const ta = this.root?.querySelector('#cps-ci-user-prompt');
+                if (ta && token) {
+                    const start = ta.selectionStart ?? ta.value.length;
+                    const end = ta.selectionEnd ?? ta.value.length;
+                    ta.value = `${ta.value.slice(0, start)}${token}${ta.value.slice(end)}`;
+                    ta.focus();
+                    ta.setSelectionRange(start + token.length, start + token.length);
+                    saveChatIllustrationSettings({ userPrompt: ta.value });
+                }
+                return;
+            }
+            case 'quick-seed-toggle': {
+                const nextLock = !Boolean(this.uiState().lockLastSeed);
+                this.saveUi({ lockLastSeed: nextLock });
+                this.renderQuickParamsBar();
+                toast(nextLock ? (this.uiState().lastSeed ? `已锁定上次种子 ${this.uiState().lastSeed}。` : '已开启锁上次种子（下次出图后锁定）。') : '已切回随机种子。', 'info');
+                return;
+            }
+            case 'result-set-char-cover':
+                return this.setImageAsCoverFlow?.({
+                    targetType: 'character',
+                    historyId: this.previewResult?.record?.id || '',
+                    record: this.previewResult?.record || null,
+                    blob: this.previewImage(0)?.blob || null,
+                });
+            case 'result-set-outfit-cover':
+                return this.setImageAsCoverFlow?.({
+                    targetType: 'outfit',
+                    historyId: this.previewResult?.record?.id || '',
+                    record: this.previewResult?.record || null,
+                    blob: this.previewImage(0)?.blob || null,
+                });
             case 'translate-tags':
                 return this.translateEditorTags();
             case 'translate-quick':
@@ -3352,9 +3546,8 @@ export class PromptStudioApp {
             toast('编辑区没有中文标签需要翻译。', 'info');
             return;
         }
-        const config = getTranslationSettings();
         const translationsResult = await this.withBusy('翻译编辑区标签', () => {
-            return translateTagList(cjkTags.map((tag) => tag.text), config, this.aiHooks());
+            return translateTagList(cjkTags.map((tag) => tag.text), null, this.aiHooks());
         });
         let cjkIndex = 0;
         let translatedCount = 0;
@@ -3406,8 +3599,7 @@ export class PromptStudioApp {
             toast('这个固定词框里没有中文内容，不需要翻译。', 'info');
             return;
         }
-        const config = getTranslationSettings();
-        const result = await this.withBusy('翻译固定提示词', () => translateTextToTags(value, config, this.aiHooks()));
+        const result = await this.withBusy('翻译固定提示词', () => translateTextToTags(value, null, this.aiHooks()));
         fixed[kind] = result.tags.join(', ');
         saveSettingsSoon();
         saveFixedPreset(fixed.id, { [kind]: fixed[kind] });
@@ -4371,7 +4563,6 @@ export class PromptStudioApp {
                     chatCount,
                     libraryTags: this.tags,
                     currentTags,
-                    config: getTranslationSettings(),
                     hooks: this.aiHooks(),
                 });
                 selected = result.tags;
@@ -4598,7 +4789,6 @@ export class PromptStudioApp {
                     outfits: outfitIndex,
                     extra,
                     allowAllCharacters: scopeMode !== 'card-only',
-                    config: getTranslationSettings(),
                     hooks: this.aiHooks(),
                 });
                 const state = await this.applyStoryPromptResult({
@@ -4983,7 +5173,10 @@ export class PromptStudioApp {
         const height = Math.round(Number(gen.height) || 0);
         const steps = Math.round(Number(gen.steps) || 0);
         const cfg = Number(gen.cfg);
-        let rawSeed = Number(gen.seed);
+        let rawSeed = options.overrideSeed !== undefined ? Number(options.overrideSeed) : Number(gen.seed);
+        if (options.overrideSeed === undefined && !isOutfitOnly && this.uiState().lockLastSeed && Number.isInteger(Number(this.uiState().lastSeed)) && Number(this.uiState().lastSeed) >= 0) {
+            rawSeed = Number(this.uiState().lastSeed);
+        }
         if (isOutfitOnly && options.regenerate) rawSeed = -1;
         if (!Number.isInteger(rawSeed) || rawSeed < -1) throw new Error('种子必须是 -1 或非负整数。');
         if (usage.has('%width%') && (!width || width < 64 || width > 8192)) throw new Error('宽度必须在 64 到 8192 之间。');
@@ -4998,9 +5191,16 @@ export class PromptStudioApp {
         const seedInfo = normalizeSeedForGeneration(rawSeed, rawSeed);
         if (!Number.isInteger(seedInfo.seed) || seedInfo.seed < 0) throw new Error('无法生成有效种子。');
 
-        const classifyCharacterIds = (Array.isArray(options.characterIds) ? options.characterIds : (this.pendingClassifyCharacterIds || []))
-            .map(String)
-            .filter((id) => Boolean(this.activeCharacter(id)));
+        const rawEditorSource = typeof options.overridePositive === 'string' ? options.overridePositive : this.editorText;
+        const atExpanded = (!isOutfitOnly && typeof this.resolveEditorPromptWithAt === 'function')
+            ? this.resolveEditorPromptWithAt(rawEditorSource)
+            : { text: rawEditorSource, matchedCharacterIds: [] };
+        const effectiveEditorText = atExpanded.text || rawEditorSource;
+        const classifySet = new Set([
+            ...(Array.isArray(options.characterIds) ? options.characterIds : (this.pendingClassifyCharacterIds || [])),
+            ...(atExpanded.matchedCharacterIds || []),
+        ].map(String).filter((id) => Boolean(this.activeCharacter(id))));
+        const classifyCharacterIds = Array.from(classifySet);
         const loraWarnings = [];
         let triggerResult = { matches: [], errors: [], enableLoraNames: [], replacedEditorText: '' };
         let loras = [];
@@ -5017,10 +5217,10 @@ export class PromptStudioApp {
             const characterName = getCharacterName();
             triggerResult = evaluateTriggers(fixedSnapshot.triggers, {
                 chatText: getLatestChatMessageText(),
-                editorText: this.editorText,
+                editorText: effectiveEditorText,
                 characterName,
             });
-            const editorTagsForGeneration = parsePrompt(triggerResult.replacedEditorText || this.editorText);
+            const editorTagsForGeneration = parsePrompt(triggerResult.replacedEditorText || effectiveEditorText);
             const enabledLoris = (profileSnapshot.loras || []).map((lora) => ({ ...lora }));
             // Character-bound LoRAs: auto-enabled when the character has the switch on.
             for (const characterId of classifyCharacterIds) {
@@ -5063,19 +5263,27 @@ export class PromptStudioApp {
             } else if (plan.overflowLoras?.length) {
                 throw new Error(`有 ${plan.overflowLoras.length} 个 LoRA 没有足够的 LoRALoader 节点，且「节点不够时拼入提示词」已关闭。`);
             }
-            assembled = assemblePrompts({
-                fixedPreset: fixedSnapshot,
-                editorTags: editorTagsForGeneration,
-                loras,
-                triggerResult,
-                extraPromptLoraTags,
-                fixLoraSyntax: profileSnapshot.fixLoraSyntax,
-            });
-            assembled.positive = applySoloShield(assembled.positive, {
-                enabled: Boolean(this.uiState().directorSoloLock),
-                style: this.directorStyle(),
-                characterCount: classifyCharacterIds.length,
-            });
+            assembled = options.skipFixedPrompts
+                ? {
+                    positive: effectiveEditorText,
+                    negative: typeof options.overrideNegative === 'string' ? options.overrideNegative : (fixedSnapshot.negative || ''),
+                }
+                : assemblePrompts({
+                    fixedPreset: fixedSnapshot,
+                    editorTags: editorTagsForGeneration,
+                    loras,
+                    triggerResult,
+                    extraPromptLoraTags,
+                    fixLoraSyntax: profileSnapshot.fixLoraSyntax,
+                });
+            if (typeof options.overrideNegative === 'string') assembled.negative = options.overrideNegative;
+            if (!options.skipFixedPrompts) {
+                assembled.positive = applySoloShield(assembled.positive, {
+                    enabled: Boolean(this.uiState().directorSoloLock),
+                    style: this.directorStyle(),
+                    characterCount: classifyCharacterIds.length,
+                });
+            }
         }
         if (!assembled.positive && usage.has('%prompt%')) {
             toast('最终正面提示词是空的，ComfyUI 可能只按负面词生成。', 'warning');
@@ -5192,10 +5400,17 @@ export class PromptStudioApp {
                     action: match.rule.action,
                 })) || [],
                 warnings: [...warnings, ...imageWarnings],
-                mode: isOutfitOnly ? 'outfit-only' : 'standard',
+                mode: isOutfitOnly ? 'outfit-only' : (options.mode || 'standard'),
                 outfitId: isOutfitOnly && options.outfitId ? String(options.outfitId) : '',
                 characterIds: isOutfitOnly ? [] : classifyCharacterIds,
-                outfitIds: isOutfitOnly && options.outfitId ? [String(options.outfitId)] : [],
+                outfitIds: Array.isArray(options.outfitIds) ? options.outfitIds.map(String) : (isOutfitOnly && options.outfitId ? [String(options.outfitId)] : []),
+                workbenchSnapshot: this.buildWorkbenchSnapshot?.({
+                    positive: assembled.positive,
+                    negative: assembled.negative,
+                    editorText: rawEditorSource,
+                    characterIds: classifyCharacterIds,
+                    seed: seedInfo.seed,
+                }) || null,
                 images: images.map((image) => ({
                     filename: image.filename,
                     subfolder: image.subfolder,
@@ -5242,9 +5457,14 @@ export class PromptStudioApp {
 
     async onGenerationSuccess(result, options = {}) {
         const isOutfitOnly = options?.mode === 'outfit-only' || result?.record?.mode === 'outfit-only';
+        const silentPreview = Boolean(options?.silentPreview);
+        if (Number.isInteger(Number(result?.seed)) && Number(result.seed) >= 0) {
+            this.saveUi({ lastSeed: Number(result.seed) });
+            this.renderQuickParamsBar();
+        }
         if (!result.historyError) this.historyCount += 1;
         this.liveProgress = { stage: '出图完成', percent: 100, active: false, error: false, aborted: false };
-        if (!isOutfitOnly) {
+        if (!isOutfitOnly && !silentPreview) {
             this.previewResult = result;
             this.revokePreviewUrls();
             this.previewUrls = (result.images || []).map((image) => {
@@ -5472,6 +5692,8 @@ Object.assign(
     wardrobeMethods,
     settingsMethods,
     directorMethods,
+    imageActionMethods,
+    chatIllustrationMethods,
 );
 
 export function createStudio() {

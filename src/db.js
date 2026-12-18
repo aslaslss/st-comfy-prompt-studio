@@ -26,7 +26,9 @@ export const DB_NAME = 'st-comfy-prompt-studio';
 // v4: adds `history.characterIds` / `history.outfitIds` multiEntry indexes for
 // the character gallery, plus lightweight `thumbBlob` on history images and
 // cover/preview blobs on characters/outfits (all additive).
-export const DB_VERSION = 4;
+// v5: adds `scenePresets` store for director console scene presets and preserves
+// `workbenchSnapshot` on history records (all additive).
+export const DB_VERSION = 5;
 export const STORE_NAMES = Object.freeze({
     categories: 'categories',
     tags: 'tags',
@@ -35,6 +37,7 @@ export const STORE_NAMES = Object.freeze({
     meta: 'meta',
     characters: 'characters',
     outfits: 'outfits',
+    scenePresets: 'scenePresets',
 });
 
 const HISTORY_SOFT_LIMIT = 200;
@@ -104,6 +107,10 @@ function openDatabase() {
                 const store = db.createObjectStore(STORE_NAMES.outfits, { keyPath: 'id' });
                 store.createIndex('category', 'category', { unique: false });
                 store.createIndex('sourceCharacterId', 'sourceCharacterId', { unique: false });
+            }
+            if (!db.objectStoreNames.contains(STORE_NAMES.scenePresets)) {
+                const store = db.createObjectStore(STORE_NAMES.scenePresets, { keyPath: 'id' });
+                store.createIndex('updatedAt', 'updatedAt', { unique: false });
             }
         };
         request.onblocked = () => {
@@ -453,12 +460,44 @@ export async function getHistory() {
     return history.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
 }
 
+export async function getHistoryById(historyId) {
+    if (!historyId) return null;
+    return getRecord(STORE_NAMES.history, String(historyId));
+}
+
 export async function deleteHistory(historyId) {
     return deleteRecord(STORE_NAMES.history, historyId);
 }
 
 export async function clearHistory() {
     return clearStore(STORE_NAMES.history);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Director scene presets (片场预设)                                           */
+/* -------------------------------------------------------------------------- */
+
+export async function getScenePresets() {
+    const list = await getAll(STORE_NAMES.scenePresets);
+    return list.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+export async function saveScenePreset(preset) {
+    const now = Date.now();
+    const record = {
+        id: String(preset?.id || `scene_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
+        name: String(preset?.name || '未命名片场').trim() || '未命名片场',
+        scene: String(preset?.scene || '').trim(),
+        connectorScene: String(preset?.connectorScene || ', '),
+        tweaks: Array.isArray(preset?.tweaks) ? preset.tweaks.map(String).filter(Boolean) : [],
+        updatedAt: Number(preset?.updatedAt) || now,
+    };
+    await putRecord(STORE_NAMES.scenePresets, record);
+    return record;
+}
+
+export async function deleteScenePreset(presetId) {
+    return deleteRecord(STORE_NAMES.scenePresets, presetId);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -615,6 +654,7 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
     const promptPresets = await getAll(STORE_NAMES.promptPresets);
     const charactersRaw = await getAll(STORE_NAMES.characters);
     const outfitsRaw = await getAll(STORE_NAMES.outfits);
+    const scenePresets = await getAll(STORE_NAMES.scenePresets);
     const characters = [];
     for (const record of charactersRaw) {
         characters.push(await serializeBlobFields(record, CHARACTER_BLOB_FIELDS));
@@ -647,7 +687,7 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
         schemaVersion: 1,
         type: 'st-comfy-prompt-studio-backup',
         exportedAt: new Date().toISOString(),
-        data: { categories, tags, promptPresets, characters, outfits, history },
+        data: { categories, tags, promptPresets, characters, outfits, scenePresets, history },
     };
 }
 
@@ -669,6 +709,7 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     const promptPresets = normalizeArray(data.promptPresets);
     const charactersRaw = normalizeArray(data.characters);
     const outfitsRaw = normalizeArray(data.outfits);
+    const scenePresets = normalizeArray(data.scenePresets);
     const historyRaw = includeHistory ? normalizeArray(data.history) : [];
 
     for (const category of categories) {
@@ -736,6 +777,7 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     await clearStore(STORE_NAMES.promptPresets);
     await clearStore(STORE_NAMES.characters);
     await clearStore(STORE_NAMES.outfits);
+    await clearStore(STORE_NAMES.scenePresets);
     // When a backup intentionally excludes history, keep the local history so
     // a settings-only export/import does not silently destroy it.
     if (includeHistory) {
@@ -746,6 +788,7 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     if (promptPresets.length) await bulkPut(STORE_NAMES.promptPresets, promptPresets);
     if (characters.length) await bulkPut(STORE_NAMES.characters, characters);
     if (outfits.length) await bulkPut(STORE_NAMES.outfits, outfits);
+    if (scenePresets.length) await bulkPut(STORE_NAMES.scenePresets, scenePresets);
     if (includeHistory && history.length) await bulkPut(STORE_NAMES.history, history);
     await setMeta('seeded', true);
     await setMeta('importedAt', new Date().toISOString());
@@ -755,6 +798,7 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
         promptPresets: promptPresets.length,
         characters: characters.length,
         outfits: outfits.length,
+        scenePresets: scenePresets.length,
         history: history.length,
     };
 }
