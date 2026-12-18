@@ -332,6 +332,8 @@ import { randomRulesMethods } from './ui/randomRulesDialog.js';
 import { extractWizardMethods } from './ui/extractWizard.js';
 import { wardrobeMethods } from './ui/wardrobe.js';
 import { settingsMethods } from './ui/settings.js';
+import { directorMethods } from './ui/director.js';
+import { applySoloShield } from './directorEngine.js';
 
 let activeApp = null;
 
@@ -408,6 +410,7 @@ export class PromptStudioApp {
         this.aiModelMenuOpen = false;
         this.aiModelQuery = '';
         this.aiModelsLoading = false;
+        this.initDirectorState();
         this.aiTestingConnection = false;
         this.aiTestingTranslation = false;
         this.ac = {
@@ -616,6 +619,7 @@ export class PromptStudioApp {
         this.refreshCapsulesDebounced.cancel();
         this.validateWorkflowDebounced.cancel();
         this.closeAutocomplete();
+        this.closeDirectorPopover?.();
         this.combobox?.destroy();
         this.combobox = null;
         try {
@@ -1054,8 +1058,10 @@ export class PromptStudioApp {
         if (!this.root) return;
         const textarea = this.root.querySelector('#cps-editor-text');
         if (textarea && textarea.value !== this.editorText) textarea.value = this.editorText;
+        this.renderDirectorHeaderControls();
         this.applyEditorMode();
         this.updateEditorToolbarState();
+        this.renderDirectorBlocks();
         this.renderCapsules();
         this.updateEditorMeta();
         this.refreshLibrarySelection();
@@ -1077,15 +1083,20 @@ export class PromptStudioApp {
                 ? '当前随机写入模式：追加到编辑区（点击切换为替换编辑区）'
                 : '当前随机写入模式：替换编辑区（点击切换为追加到编辑区）';
         }
+        this.updateDirectorUndoButtons?.();
     }
 
     applyEditorMode() {
         if (!this.root) return;
-        const mode = this.uiState().editorMode === 'text' ? 'text' : 'capsule';
+        const mode = this.effectiveEditorMode();
+        const blocks = this.root.querySelector('#cps-director-blocks');
         const capsules = this.root.querySelector('#cps-editor-capsules');
         const textarea = this.root.querySelector('#cps-editor-text');
-        if (capsules) capsules.hidden = mode === 'text';
-        if (textarea) textarea.hidden = mode === 'capsule';
+        const auxBar = this.root.querySelector('#cps-capsule-aux-bar');
+        if (blocks) blocks.hidden = mode !== 'blocks';
+        if (capsules) capsules.hidden = mode !== 'capsule';
+        if (textarea) textarea.hidden = mode !== 'text';
+        if (auxBar) auxBar.hidden = mode !== 'capsule';
         const shell = this.root.querySelector('#cps-shell');
         shell?.querySelectorAll('[data-action="editor-mode"]').forEach((button) => {
             button.classList.toggle('is-active', button.dataset.mode === mode);
@@ -1126,6 +1137,7 @@ export class PromptStudioApp {
         const items = buildGlossaryItems(this.editorTags, this.tagIndex, this.tagLookup);
         const summary = summarizeGlossary(items);
         if (summaryEl) summaryEl.textContent = summary.text;
+        this.renderDirectorSmartFooter?.(summary);
         if (!items.length) {
             list.innerHTML = '<span class="cps-glossary-empty">编辑区还没有 Tag，写入后会在这里实时显示中文对照。</span>';
             return;
@@ -1249,6 +1261,7 @@ export class PromptStudioApp {
     onEditorTextInput(value) {
         this.editorText = value;
         this.editorTags = parsePrompt(value);
+        this.syncDirectorSlotsFromText?.(value);
         this.syncQuickEditorText();
         this.updateEditorMeta();
         this.saveDraftDebounced(value);
@@ -1260,16 +1273,25 @@ export class PromptStudioApp {
         const indexes = this.editorTags
             .map((tag, index) => ({ tag, index }))
             .filter(({ tag }) => normalizeTagKey(tag.text) === key || normalizeTagKey(tag.text.replace(/^<lora:/, '')) === key);
+        this.pushDirectorUndoSnapshot?.();
         if (indexes.length) {
             for (const { index } of indexes.reverse()) {
                 this.editorTags.splice(index, 1);
             }
+            this.syncEditorFromTags();
+            this.syncDirectorSlotsFromText?.(this.editorText);
+            if (this.effectiveEditorMode?.() === 'blocks') this.renderDirectorBlocks?.();
         } else {
             const clean = cleanTagText(tagRecord.en);
             if (!clean) return;
+            if (this.effectiveEditorMode?.() === 'blocks') {
+                this.directorSlots.scene = joinPromptFragments([this.directorSlots.scene, clean]);
+                this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
+                return;
+            }
             this.editorTags.push(createTag(clean, 1));
+            this.syncEditorFromTags();
         }
-        this.syncEditorFromTags();
     }
 
     addTagsToEditor(texts, { weight = 1 } = {}) {
@@ -1688,6 +1710,21 @@ export class PromptStudioApp {
     onRootKeyDown(event) {
         const target = event.target;
         if (this.handleAutocompleteKeyDown(event)) return;
+        if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+            const k = String(event.key || '').toLowerCase();
+            const isTypingField = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+            if (k === 'z' && !isTypingField) {
+                event.preventDefault();
+                if (event.shiftKey) this.directorRedo?.();
+                else this.directorUndo?.();
+                return;
+            }
+            if (k === 'y' && !isTypingField) {
+                event.preventDefault();
+                this.directorRedo?.();
+                return;
+            }
+        }
         if (target.id === 'cps-translation-model') {
             if (event.key === 'Escape') {
                 this.aiModelMenuOpen = false;
@@ -1747,6 +1784,9 @@ export class PromptStudioApp {
     }
 
     onRootClick(event) {
+        if (this.directorPopoverEl && !event.target.closest?.('.cps-dir-popover') && !event.target.closest?.('[data-action^="director-"]')) {
+            this.closeDirectorPopover();
+        }
         if (this.aiModelMenuOpen && !event.target.closest?.('.cps-ai-combo')) {
             this.aiModelMenuOpen = false;
             this.updateAiModelMenu();
@@ -1818,6 +1858,12 @@ export class PromptStudioApp {
 
     onRootInput(event) {
         const target = event.target;
+        if (target.id === 'cps-slot-character' || target.id === 'cps-slot-outfit' || target.id === 'cps-slot-scene') {
+            const slot = target.id.replace('cps-slot-', '');
+            this.onDirectorSlotInput?.(slot, target.value);
+            if (slot === 'scene') this.scheduleAutocomplete(target);
+            return;
+        }
         if (target.id === 'cps-editor-text') {
             this.onEditorTextInput(target.value);
             this.scheduleAutocomplete(target);
@@ -2103,6 +2149,7 @@ export class PromptStudioApp {
     }
 
     async handleAction(action, el, event) {
+        if (action.startsWith('director-') && await this.handleDirectorAction?.(action, el)) return;
         switch (action) {
             case 'close-main':
                 return this.requestClose();
@@ -2154,12 +2201,16 @@ export class PromptStudioApp {
                 return;
             }
             case 'editor-mode': {
-                this.saveUi({ editorMode: el.dataset.mode === 'text' ? 'text' : 'capsule' });
+                const nextMode = ['blocks', 'text', 'capsule'].includes(el.dataset.mode) ? el.dataset.mode : 'blocks';
+                if (nextMode === 'blocks') this.syncDirectorSlotsFromText?.(this.editorText);
+                this.saveUi({ editorMode: nextMode, editorModeUserPicked: true });
                 this.applyEditorMode();
-                if (el.dataset.mode === 'text') this.root.querySelector('#cps-editor-text')?.focus();
+                if (nextMode === 'blocks') this.renderDirectorBlocks?.();
+                if (nextMode === 'text') this.root.querySelector('#cps-editor-text')?.focus();
                 return;
             }
             case 'clear-disabled': {
+                this.pushDirectorUndoSnapshot?.();
                 const before = this.editorTags.length;
                 this.editorTags = this.editorTags.filter((tag) => tag.weight > 0);
                 const removed = before - this.editorTags.length;
@@ -2168,19 +2219,27 @@ export class PromptStudioApp {
                 return;
             }
             case 'clear-all': {
-                if (!this.editorTags.length) {
+                if (!this.editorTags.length && !this.editorText.trim()) {
                     toast('编辑区已经是空的。', 'info');
                     return;
                 }
-                const confirmed = await confirmDialog({
-                    title: '清空编辑区',
-                    message: '会移除所有标签，包括已禁用的标签。这个操作可以撤销吗？可以重新载入预设，但当前文本不会自动备份。',
-                    confirmText: '清空',
-                    danger: true,
-                });
-                if (!confirmed) return;
-                this.setEditorText('');
-                toast('编辑区已清空。', 'success');
+                this.pushDirectorUndoSnapshot?.();
+                if (!this.directorSlots.characterLocked) {
+                    this.directorSlots.character = '';
+                    this.directorSlots.characterNames = [];
+                }
+                this.directorSlots.outfit = '';
+                this.directorSlots.outfitNames = [];
+                this.directorSlots.scene = '';
+                this.directorSlots.activeTweaks = [];
+                if (this.directorSlots.characterLocked && this.directorSlots.character) {
+                    this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
+                    toast('已清空服装与剧情槽（角色槽已锁定，可撤销）。', 'success');
+                } else {
+                    this.setEditorText('', { skipUndo: true, skipSlotSync: true });
+                    this.renderDirectorBlocks?.();
+                    toast('编辑区已清空（可点击撤销或 Ctrl+Z 恢复）。', 'success');
+                }
                 return;
             }
             case 'toggle-cap-delete': {
@@ -2462,6 +2521,8 @@ export class PromptStudioApp {
                 return this.abortGeneration();
             case 'quick-remove-character':
                 this.removePendingClassifyCharacter(el.dataset.id || '');
+                this.renderDirectorClassifyBar?.();
+                this.renderDirectorSmartFooter?.();
                 return;
             case 'quick-add-character':
                 return this.openQuickClassifyDialog();
@@ -2712,13 +2773,21 @@ export class PromptStudioApp {
 
     /* Editor preset CRUD lives in ./ui/presets.js */
 
-    setEditorText(text) {
-        this.editorText = String(text ?? '');
+    setEditorText(text, { skipUndo = false, skipSlotSync = false } = {}) {
+        const next = String(text ?? '');
+        if (!skipUndo && next !== this.editorText) {
+            this.pushDirectorUndoSnapshot?.();
+        }
+        this.editorText = next;
         this.editorTags = parsePrompt(this.editorText);
+        if (!skipSlotSync) {
+            this.syncDirectorSlotsFromText?.(this.editorText);
+        }
         this.saveDraftDebounced(this.editorText);
         const textarea = this.root?.querySelector('#cps-editor-text');
         if (textarea) textarea.value = this.editorText;
         this.syncQuickEditorText();
+        this.renderDirectorBlocks?.();
         this.renderCapsules();
         this.updateEditorMeta();
         this.refreshLibrarySelection();
@@ -3322,23 +3391,7 @@ export class PromptStudioApp {
     }
 
     async translateQuick() {
-        const input = this.root?.querySelector('#cps-quick-zh');
-        const text = String(input?.value || '').trim();
-        if (!text) {
-            input?.focus();
-            toast('先在输入框里写一个中文词。', 'info');
-            return;
-        }
-        const config = getTranslationSettings();
-        const result = await this.withBusy('翻译中文标签', () => translateTextToTags(text, config, this.aiHooks()));
-        const added = this.addTagsToEditor(result.tags);
-        if (input) input.value = '';
-        if (added) {
-            toast(`已译入 ${added} 个英文标签：${result.tags.join(', ')}`, 'success');
-        } else {
-            toast('翻译成功，但这些标签已经在编辑区里。', 'info', { hint: result.tags.join(', ') });
-        }
-        input?.focus();
+        return this.executeDirectorCommandBar();
     }
 
     async translateFixedField(kind) {
@@ -5018,6 +5071,11 @@ export class PromptStudioApp {
                 extraPromptLoraTags,
                 fixLoraSyntax: profileSnapshot.fixLoraSyntax,
             });
+            assembled.positive = applySoloShield(assembled.positive, {
+                enabled: Boolean(this.uiState().directorSoloLock),
+                style: this.directorStyle(),
+                characterCount: classifyCharacterIds.length,
+            });
         }
         if (!assembled.positive && usage.has('%prompt%')) {
             toast('最终正面提示词是空的，ComfyUI 可能只按负面词生成。', 'warning');
@@ -5413,6 +5471,7 @@ Object.assign(
     extractWizardMethods,
     wardrobeMethods,
     settingsMethods,
+    directorMethods,
 );
 
 export function createStudio() {
