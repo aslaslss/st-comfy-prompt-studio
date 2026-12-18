@@ -1,0 +1,928 @@
+/**
+ * Settings tab rendering, ComfyUI connection status, profile/workflow/fixed/LoRA
+ * sections, and Global AI / secondary API configuration mixed onto
+ * PromptStudioApp.prototype.
+ */
+import {
+    getSettings,
+    getProfiles,
+    getWorkflows,
+    getFixedPresets,
+    getSizePresets,
+    saveActiveProfileNow,
+    getApiProfiles,
+    getActiveApiProfile,
+    getTranslationSettings,
+    saveTranslationSettings,
+} from '../profileManager.js';
+import {
+    PLACEHOLDERS,
+    validateWorkflowJson,
+} from '../workflowEngine.js';
+import {
+    describeAiRoute,
+    resolveApiEndpoints,
+    formatApiEndpointsPreview,
+    fetchModelList,
+    testAiConnection,
+} from '../stIntegration.js';
+import { comboControlHtml } from '../combobox.js';
+import {
+    toast,
+    formatDateTime,
+    formatRelativeTime,
+} from '../uiKit.js';
+import {
+    htmlValue,
+    checkbox,
+    selectedValue,
+    normalizeUrlOrEmpty,
+} from './helpers.js';
+
+export const settingsMethods = {
+    renderSettings({ preserveScroll = true } = {}) {
+        const root = this.root?.querySelector('#cps-settings-root');
+        if (!root) return;
+        this.combobox?.close();
+        const previousScroll = preserveScroll ? root.scrollTop : 0;
+        const previousWorkflow = this.workflowDirty ? root.querySelector('#cps-workflow-json')?.value : null;
+        this.settings = getSettings();
+        const profile = this.currentProfile();
+        const workflow = this.currentWorkflow();
+        const fixed = this.currentFixed();
+        const caps = this.capabilities();
+        if (!profile) {
+            root.innerHTML = `
+                <div class="cps-settings-empty">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                    <b>没有可用的配置档案</b>
+                    <p>重新载入酒馆页面，或在设置初始化后新建一个配置档案。</p>
+                </div>`;
+            return;
+        }
+        const profileList = Object.values(getProfiles());
+        const workflowList = Object.values(getWorkflows());
+        const fixedList = Object.values(getFixedPresets());
+        const sizes = getSizePresets();
+        const tr = this.settings.translation;
+        if (this.uiState().globalServiceCollapsed) this.collapsedSections.add('global-services');
+        else this.collapsedSections.delete('global-services');
+        root.innerHTML = `
+            <div class="cps-settings-head">
+                <div>
+                    <b>出图设置</b>
+                    <span class="cps-meta">当前档案：${htmlValue(profile.name)} · 所有改动自动保存在酒馆设置中</span>
+                </div>
+                <span class="cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}" id="cps-settings-status-line">${htmlValue(this.connectionStatusShort())}</span>
+            </div>
+            ${this.globalServicesSectionHtml(tr)}
+            ${this.profileSectionHtml(profile, profileList, workflow, fixed)}
+            <div class="cps-profile-group-note"><i class="fa-solid fa-layer-group"></i><span>以下模块均随当前配置档案独立保存与切换</span></div>
+
+
+
+            ${this.settingsSection('models', '模型与采样覆盖', '这些是与工作流占位符对应的一套生成方案；切换档案会整套切换。', `
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <div class="cps-field">
+                        <label for="cps-model">模型文件</label>
+                        ${comboControlHtml({ inputId: 'cps-model', value: profile.gen.model, placeholder: 'Checkpoint: 或 UNet: ...', list: 'models', inputAttrs: 'data-bind="profile.gen.model" data-bind-type="string"' })}
+                        <span class="cps-help">同时兼容 Checkpoint 与 UNetLoader；显示前缀在注入时会自动去掉。</span>
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-sampler">采样方法</label>
+                        ${comboControlHtml({ inputId: 'cps-sampler', value: profile.gen.sampler, placeholder: 'euler', list: 'samplers', inputAttrs: 'data-bind="profile.gen.sampler" data-bind-type="string"' })}
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-scheduler">调度器</label>
+                        ${comboControlHtml({ inputId: 'cps-scheduler', value: profile.gen.scheduler, placeholder: 'normal', list: 'schedulers', inputAttrs: 'data-bind="profile.gen.scheduler" data-bind-type="string"' })}
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-vae">VAE</label>
+                        ${comboControlHtml({ inputId: 'cps-vae', value: profile.gen.vae, placeholder: 'Automatic 或具体 VAE 文件', list: 'vaes', inputAttrs: 'data-bind="profile.gen.vae" data-bind-type="string"' })}
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-clip">CLIP</label>
+                        ${comboControlHtml({ inputId: 'cps-clip', value: profile.gen.clip, placeholder: 'CLIPLoader.clip_name', list: 'clips', inputAttrs: 'data-bind="profile.gen.clip" data-bind-type="string"' })}
+                        <span class="cps-help">DualCLIPLoader 需要两份不同文件时，建议在工作流里手动填；%clip% 只能给一个值。</span>
+                    </div>
+                    <div class="cps-field cps-field-note">
+                        <label>缓存状态</label>
+                        <p class="cps-note">${this.cacheIsFresh()
+        ? `已缓存 ${caps.models?.length || 0} 个模型、${caps.samplers?.length || 0} 个采样器、${caps.loras?.length || 0} 个 LoRA。`
+        : '还没有可用缓存。点「连接刷新数据」拉取 /object_info；也可以手动输入文件名。'}</p>
+                    </div>
+                </div>`)}
+
+            ${this.settingsSection('generation', '生成参数', '宽高与步数等会写入 %width% / %height% / %steps% / %cfg% / %seed%。', `
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <div class="cps-field">
+                        <label for="cps-size-select">预设尺寸</label>
+                        <div class="cps-input-row">
+                            <select id="cps-size-select" class="cps-input cps-select" data-select-action="size-preset-apply">
+                                <option value="">自定义尺寸</option>
+                                ${sizes.map((size) => `<option value="${htmlValue(size.id)}" ${selectedValue(profile.gen.sizePresetId, size.id)}>${htmlValue(size.label)} — ${size.width}×${size.height}</option>`).join('')}
+                            </select>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="add-size-preset"><i class="fa-solid fa-plus"></i>新增预设</button>
+                        </div>
+                    </div>
+                    <div class="cps-field">
+                        <label>宽高 <span class="cps-meta" id="cps-aspect-note"></span></label>
+                        <div class="cps-input-row">
+                            <input id="cps-width" class="cps-input cps-input-xs" type="number" min="64" max="8192" step="8" data-bind="profile.gen.width" data-bind-type="number" value="${htmlValue(profile.gen.width)}" aria-label="宽度">
+                            <span class="cps-meta">×</span>
+                            <input id="cps-height" class="cps-input cps-input-xs" type="number" min="64" max="8192" step="8" data-bind="profile.gen.height" data-bind-type="number" value="${htmlValue(profile.gen.height)}" aria-label="高度">
+                            <button type="button" class="cps-icon-btn" data-action="swap-size" title="宽高互换"><i class="fa-solid fa-right-left"></i></button>
+                        </div>
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-steps">步数</label>
+                        <input id="cps-steps" class="cps-input" type="number" min="1" max="500" step="1" data-bind="profile.gen.steps" data-bind-type="number" value="${htmlValue(profile.gen.steps)}">
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-cfg">CFG <span class="cps-meta">支持小数</span></label>
+                        <input id="cps-cfg" class="cps-input" type="number" min="0" max="100" step="0.1" data-bind="profile.gen.cfg" data-bind-type="number" value="${htmlValue(profile.gen.cfg)}">
+                        <span class="cps-help">Flux 蒸馏模型常用 1；常规模型通常 5–7。</span>
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-seed">种子 seed</label>
+                        <div class="cps-input-row">
+                            <input id="cps-seed" class="cps-input" type="number" step="1" data-bind="profile.gen.seed" data-bind-type="number" value="${htmlValue(profile.gen.seed)}">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="seed-randomize">设为 -1（随机）</button>
+                        </div>
+                        <span class="cps-help" id="cps-seed-hint"></span>
+                    </div>
+                    <div class="cps-field cps-field-note">
+                        <label>常用比例</label>
+                        <p class="cps-note">1024×1024 适合 SDXL 方形；832×1216 适合竖图；1216×832 适合横图。宽高不是 8 的倍数时，ComfyUI 可能自动对齐。</p>
+                    </div>
+                </div>`)}
+
+            ${this.settingsSection('fixed', '固定提示词与触发器', '这套固定词和触发器会随档案一起切换；编辑后即时保存。', `
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-fixed-select">固定提示词预设</label>
+                        <select id="cps-fixed-select" class="cps-input cps-select" data-select-action="fixed-select">
+                            ${fixedList.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(fixed?.id, item.id)}>${htmlValue(item.name)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="cps-btn-row cps-btn-row-wrap">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="fixed-new"><i class="fa-solid fa-plus"></i>新建</button>
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="fixed-save"><i class="fa-solid fa-floppy-disk"></i>保存整套</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="fixed-rename"><i class="fa-solid fa-pen"></i>重命名</button>
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="fixed-delete"><i class="fa-solid fa-trash-can"></i>删除</button>
+                    </div>
+                </div>
+                <div class="cps-trigger-row">
+                    <label class="cps-switch">
+                        <input type="checkbox" data-bind="fixed.triggers.enabled" data-bind-type="boolean" ${checkbox(fixed?.triggers?.enabled !== false)}>
+                        <span class="cps-switch-track"></span>
+                    </label>
+                    <div class="cps-trigger-copy">
+                        <b>提示词触发器</b>
+                        <span class="cps-meta">读聊天/编辑区/角色名，命中后追加固定词、替换词或启用 LoRA。</span>
+                    </div>
+                    <span class="cps-pill cps-pill-accent" id="cps-trigger-badge"></span>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="fixed-write-triggers"><i class="fa-solid fa-list-check"></i>编写触发器</button>
+                </div>
+                ${this.fixedPromptField(fixed, 'pre', '固定正面提示词（前置）', '总在动态标签之前；适合放画质和风格基础词。')}
+                ${this.fixedPromptField(fixed, 'post', '后置固定正面提示词（后置）', '总在动态标签之后；适合放画面收尾、统一氛围。')}
+                ${this.fixedPromptField(fixed, 'negative', '固定负面提示词', '与触发器追加的负面词合并后写入 %negative_prompt%。')}
+                <div class="cps-form-actions cps-form-actions-left">
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="fixed-save"><i class="fa-solid fa-floppy-disk"></i>保存固定词预设</button>
+                    <span class="cps-meta">编辑内容会即时写入设置，保存按钮用于确认更新时间和整套内容。</span>
+                </div>`)}
+
+            ${this.settingsSection('lora', 'LoRA 堆叠', '启用的 LoRA 会优先填入工作流中的 LoRALoader；没有可用节点时按兼容设置拼入提示词。', `
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-lora-search">添加 LoRA</label>
+                        <div class="cps-input-row cps-lora-add-row">
+                            ${comboControlHtml({ inputId: 'cps-lora-search', placeholder: '可搜索，也可手动输入文件名', list: 'loras' })}
+                            <button type="button" class="cps-btn cps-btn-primary" data-action="lora-add"><i class="fa-solid fa-plus"></i>添加</button>
+                        </div>
+                        <span class="cps-help">列表来自 ComfyUI 的 LoraLoader / rgthree；刷新连接后更新。</span>
+                    </div>
+                    <div class="cps-field cps-field-note">
+                        <label>兼容设置</label>
+                        <label class="cps-check"><input type="checkbox" data-bind="profile.fixLoraSyntax" data-bind-type="boolean" ${checkbox(profile.fixLoraSyntax)}><span>修复 LoRA 语法（自动补全缺失强度）</span></label>
+                        <label class="cps-check"><input type="checkbox" data-bind="profile.fallbackPromptLoras" data-bind-type="boolean" ${checkbox(profile.fallbackPromptLoras)}><span>节点不够时把 &lt;lora:...&gt; 拼入提示词</span></label>
+                    </div>
+                </div>
+                <div class="cps-lora-list">
+                    ${this.loraRowsHtml(profile)}
+                </div>`)}
+
+            ${this.settingsSection('workflow', '工作流', '这里编辑的是 ComfyUI 的 API Format。占位符可在「简易修改」里一键绑定。', `
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-workflow-select">工作流预设</label>
+                        <select id="cps-workflow-select" class="cps-input cps-select" data-select-action="workflow-select">
+                            ${workflowList.length
+        ? workflowList.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(workflow?.id, item.id)}>${htmlValue(item.name)}</option>`).join('')
+        : '<option value="">还没有工作流，请导入 API JSON</option>'}
+                        </select>
+                    </div>
+                    <div class="cps-btn-row cps-btn-row-wrap">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-rename" ${workflow ? '' : 'disabled'}><i class="fa-solid fa-pen"></i>重命名</button>
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="workflow-delete" ${workflow ? '' : 'disabled'}><i class="fa-solid fa-trash-can"></i>删除</button>
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="workflow-import"><i class="fa-solid fa-file-import"></i>导入 API JSON</button>
+                    </div>
+                </div>
+                <div class="cps-workflow-status-row">
+                    <span class="cps-status" id="cps-workflow-status">正在检查…</span>
+                    <span class="cps-meta" id="cps-workflow-dirty"></span>
+                </div>
+                <textarea id="cps-workflow-json" class="cps-code-editor" spellcheck="false" aria-label="工作表 JSON">${htmlValue(workflow ? JSON.stringify(workflow.json, null, 2) : '')}</textarea>
+                <div class="cps-workflow-warning" id="cps-workflow-warning"></div>
+                <div class="cps-form-actions cps-form-actions-left">
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="workflow-save"><i class="fa-solid fa-floppy-disk"></i>保存工作流</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-simple-map"><i class="fa-solid fa-list"></i>简易修改</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-visualize"><i class="fa-solid fa-diagram-project"></i>可视化</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-format"><i class="fa-solid fa-align-left"></i>格式化</button>
+                </div>
+                <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}
+
+            ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
+                <div class="cps-storage-summary">
+                    <span class="cps-pill">分类 <b id="cps-storage-category-count">${this.categories.length}</b></span>
+                    <span class="cps-pill">标签 <b id="cps-storage-tag-count">${this.tags.length}</b></span>
+                    <span class="cps-pill">编辑预设 <b id="cps-storage-preset-count">${this.presets.length}</b></span>
+                    <span class="cps-pill">历史 <b id="cps-storage-history-count">${this.historyCount}</b></span>
+                </div>
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <div class="cps-field">
+                        <label>全量备份导出</label>
+                        <label class="cps-check"><input type="checkbox" id="cps-export-include-history" ${checkbox(this.exportIncludeHistory)}><span>包含生图历史</span></label>
+                        <label class="cps-check"><input type="checkbox" id="cps-export-include-images" ${checkbox(this.exportIncludeImages)}><span>包含历史图片（体积可能很大）</span></label>
+                        <div class="cps-btn-row">
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="export-data"><i class="fa-solid fa-file-export"></i>导出全量 JSON</button>
+                        </div>
+                    </div>
+                    <div class="cps-field">
+                        <label>全量备份恢复</label>
+                        <p class="cps-note">导入会覆盖当前扩展设置和 IndexedDB 中的标签库、预设与历史。建议先导出当前备份。</p>
+                        <div class="cps-btn-row">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="import-data"><i class="fa-solid fa-file-import"></i>选择备份文件导入</button>
+                            <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="clear-history"><i class="fa-solid fa-broom"></i>清空生图历史</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="cps-note-block">
+                    <b>存储边界</b>
+                    <p>导出的全量 JSON 可跨浏览器恢复；设置中的翻译 API Key 也会包含在备份里，请妥善保管。卸载扩展不会自动删除 IndexedDB，除非在扩展管理器里执行「Clean extension data」。</p>
+                </div>`)}
+        `;
+        if (previousWorkflow !== null && previousWorkflow !== undefined) {
+            const textarea = root.querySelector('#cps-workflow-json');
+            if (textarea) {
+                textarea.value = previousWorkflow;
+                this.workflowDirty = true;
+            }
+        }
+        root.scrollTop = previousScroll;
+        this.updateWorkflowValidationUI();
+        this.updateConnectionStatusUI();
+        this.updateFixedTriggerBadge();
+        this.updateTranslationFieldsVisibility();
+        this.updateAspectNote();
+        this.updateSeedHint();
+        this.updateStorageCountsUI();
+        this.renderLibraryControls();
+    },
+
+    connectionSectionHtml() {
+        return this.settingsSection('connection', 'ComfyUI 连接', '数据刷新后，下面的模型与采样器下拉框会自动填充。', `
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-api-url">API 地址</label>
+                        <div class="cps-input-row">
+                            <input id="cps-api-url" class="cps-input" type="url" data-bind="connection.apiUrl" data-bind-type="string" value="${htmlValue(this.settings.connection.apiUrl)}" placeholder="http://127.0.0.1:8188">
+                            <button type="button" class="cps-btn cps-btn-primary" data-action="connection-refresh"><i class="fa-solid fa-rotate"></i>连接刷新数据</button>
+                        </div>
+                        <span class="cps-help">直连 ComfyUI 时通常填 http://127.0.0.1:8188；局域网换成对应 IP。</span>
+                    </div>
+                </div>
+                <div class="cps-connection-status" id="cps-connection-status">
+                    <span class="cps-dot" id="cps-connection-dot"></span>
+                    <div><b id="cps-connection-status-text"></b><span class="cps-meta" id="cps-connection-detail"></span></div>
+                </div>
+                <div class="cps-settings-grid cps-settings-grid-3">
+                    <div class="cps-field">
+                        <label for="cps-concurrency-number">并发请求上限 <span class="cps-meta">1–10</span></label>
+                        <div class="cps-input-row">
+                            <input id="cps-concurrency-range" type="range" min="1" max="10" step="1" data-bind="connection.concurrency" data-bind-type="number" value="${htmlValue(this.settings.connection.concurrency)}">
+                            <input id="cps-concurrency-number" class="cps-input cps-input-xs" type="number" min="1" max="10" step="1" data-bind="connection.concurrency" data-bind-type="number" value="${htmlValue(this.settings.connection.concurrency)}">
+                        </div>
+                        <span class="cps-help">超过上限的请求会留在前端队列里，按顺序提交。</span>
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-timeout">请求超时时间（秒）</label>
+                        <input id="cps-timeout" class="cps-input" type="number" min="30" max="7200" step="30" data-bind="connection.timeoutSec" data-bind-type="number" value="${htmlValue(this.settings.connection.timeoutSec)}">
+                        <span class="cps-help">默认 1800 秒（30 分钟）。超时只停止前端等待，不会自动删除 ComfyUI 上的任务。</span>
+                    </div>
+                    <div class="cps-field cps-field-note">
+                        <label>跨域提示</label>
+                        <p class="cps-note">如果刷新时报「Failed to fetch」，给 ComfyUI 启动参数加 <code>--enable-cors-header "*"</code> 后重启。浏览器直连时这一步几乎必须。</p>
+                    </div>
+                </div>`);
+    },
+
+    globalServiceSummary() {
+        const conn = this.connectionError
+            ? 'ComfyUI 连接异常'
+            : this.cacheIsFresh()
+                ? `ComfyUI 已连 · ${this.capabilities().models?.length || 0}模型`
+                : 'ComfyUI 未连接';
+        const tr = getSettings().translation || {};
+        const ai = tr.provider === 'api'
+            ? (tr.apiUrl && tr.model ? '副 API 就绪' : '副 API 未配置')
+            : '酒馆 LLM 就绪';
+        return `${conn} | ${ai}`;
+    },
+
+    globalServicesSectionHtml(tr) {
+        const collapsed = this.collapsedSections.has('global-services') || Boolean(this.uiState().globalServiceCollapsed);
+        return `
+            <section class="cps-settings-section cps-global-services ${collapsed ? 'is-collapsed' : ''}" data-section="global-services">
+                <div class="cps-settings-section-head">
+                    <div>
+                        <b>全局服务（全档案共用）</b>
+                        <span class="cps-meta" id="cps-global-summary">${htmlValue(this.globalServiceSummary())}</span>
+                    </div>
+                    <button type="button" class="cps-icon-btn" data-action="toggle-settings-section" data-section="global-services" title="折叠/展开">
+                        <i class="fa-solid fa-chevron-${collapsed ? 'down' : 'up'}"></i>
+                    </button>
+                </div>
+                <div class="cps-settings-section-body">
+                    <div class="cps-global-services-note"><i class="fa-solid fa-globe"></i>以下连接配置所有配置档案共用；切换配置档案不会改变这里的 ComfyUI 地址与全局 AI 服务。</div>
+                    ${this.connectionSectionHtml()}
+                    ${this.aiSettingsSectionHtml(tr)}
+                </div>
+            </section>`;
+    },
+
+    profileSectionHtml(profile, profileList, workflow, fixed) {
+        return this.settingsSection('profile', '配置档案', '一套工作流 + 固定提示词 + 模型参数，对应一条出图管线。', `
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-profile-select">当前配置档案</label>
+                        <select id="cps-profile-select" class="cps-input cps-select" data-select-action="profile-select">
+                            ${profileList.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(profile.id, item.id)}>${htmlValue(item.name)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="cps-btn-row cps-btn-row-wrap">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-new"><i class="fa-solid fa-plus"></i>新建</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-duplicate"><i class="fa-solid fa-copy"></i>复制</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-rename"><i class="fa-solid fa-pen"></i>重命名</button>
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="profile-delete"><i class="fa-solid fa-trash-can"></i>删除</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-import"><i class="fa-solid fa-file-import"></i>导入档案</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="profile-export"><i class="fa-solid fa-file-export"></i>导出档案</button>
+                    </div>
+                </div>
+                <div class="cps-profile-save-row">
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="profile-save" id="cps-profile-save"><i class="fa-solid fa-floppy-disk"></i>保存当前档案</button>
+                    <span class="cps-profile-dirty ${this.profileDirty ? 'is-dirty' : ''}" id="cps-profile-dirty"><i class="fa-solid fa-circle" aria-hidden="true"></i>有未保存修改</span>
+                    <span class="cps-meta" id="cps-profile-updated">${profile.updatedAt ? `上次保存：${htmlValue(formatDateTime(profile.updatedAt))}` : '尚未手动保存（修改会自动暂存）'}</span>
+                </div>
+                <div class="cps-meta-line">
+                    <span>工作流：${workflow ? htmlValue(workflow.name) : '未绑定'}</span>
+                    <span>固定词：${fixed ? htmlValue(fixed.name) : '未绑定'}</span>
+                    <span>LoRA：${profile.loras?.length || 0} 个</span>
+                </div>`);
+    },
+
+    markProfileDirty() {
+        if (this.profileDirty) return;
+        this.profileDirty = true;
+        this.root?.querySelector('#cps-profile-dirty')?.classList.add('is-dirty');
+    },
+
+    clearProfileDirty() {
+        this.profileDirty = false;
+        this.root?.querySelector('#cps-profile-dirty')?.classList.remove('is-dirty');
+    },
+
+    async saveCurrentProfileFlow() {
+        const profile = saveActiveProfileNow();
+        this.clearProfileDirty();
+        const updatedEl = this.root?.querySelector('#cps-profile-updated');
+        if (updatedEl) updatedEl.textContent = `上次保存：${formatDateTime(profile.updatedAt)}`;
+        toast(`已保存配置档案「${profile.name}」。`, 'success', { hint: `更新时间 ${formatDateTime(profile.updatedAt)}` });
+    },
+
+    apiProfileBarHtml() {
+        const profiles = Object.values(getApiProfiles());
+        const active = getActiveApiProfile();
+        return `
+            <div class="cps-api-profile-bar" id="cps-api-profile-bar">
+                <div class="cps-settings-row">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-api-profile-select">API 配置档案</label>
+                        <select id="cps-api-profile-select" class="cps-input cps-select" data-select-action="api-profile-select">
+                            ${profiles.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(active?.id, item.id)}>${htmlValue(item.name)}${item.provider === 'api' && item.model ? ` · ${htmlValue(item.model)}` : ''}</option>`).join('')}
+                        </select>
+                        <span class="cps-help">切换配置会立即把该套服务地址、Key、模型缓存与参数写入当前生效的全局 AI 设置。</span>
+                    </div>
+                    <div class="cps-btn-row cps-btn-row-wrap">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="api-profile-save"><i class="fa-solid fa-floppy-disk"></i>保存配置</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-save-as"><i class="fa-solid fa-plus"></i>另存为</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-rename"><i class="fa-solid fa-pen"></i>重命名</button>
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="api-profile-delete"><i class="fa-solid fa-trash-can"></i>删除</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-export"><i class="fa-solid fa-file-export"></i>导出配置文件 (.json)</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-export-all"><i class="fa-solid fa-file-zipper"></i>导出全部配置 (.json)</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-import"><i class="fa-solid fa-file-import"></i>导入配置文件 (.json)</button>
+                    </div>
+                </div>
+                <div class="cps-api-profile-note">配置文件独立保存服务地址、Key、模型缓存与全部 AI 参数；导出的 .json 文件包含明文 API Key，请妥善保管，不要公开分享。</div>
+            </div>`;
+    },
+
+    aiSettingsSectionHtml(tr) {
+        return this.settingsSection('ai', '全局 AI / 副 API 设置', '插件内所有 AI 功能（AI 组词、翻译、世界书/数据库提取、风格转换）统一优先使用此处配置；聊天片段会发送给所选服务。', `
+                ${this.apiProfileBarHtml()}
+                <div class="cps-settings-grid cps-settings-grid-2">
+                    <div class="cps-field">
+                        <label for="cps-translation-provider">AI 服务模式</label>
+                        <select id="cps-translation-provider" class="cps-input cps-select" data-bind="translation.provider" data-bind-type="string">
+                            <option value="api" ${selectedValue(tr.provider, 'api')}>副 API（OpenAI 兼容接口）</option>
+                            <option value="llm" ${selectedValue(tr.provider, 'llm')}>酒馆当前 LLM</option>
+                        </select>
+                        <span class="cps-help">选「副 API」时，插件内所有 AI 功能都只调用下面配置的服务，绝不绕回酒馆主 LLM；选「酒馆当前 LLM」时全部走 generateQuietPrompt。</span>
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-ai-chat-count">AI 读取最近聊天条数</label>
+                        <input id="cps-ai-chat-count" class="cps-input" type="number" min="1" max="30" step="1" data-bind="ui.aiChatCount" data-bind-type="number" value="${htmlValue(this.uiState().aiChatCount || 6)}">
+                        <span class="cps-help">用于「AI 辅助组词」读取聊天剧情。</span>
+                    </div>
+                </div>
+                <div id="cps-translation-api-fields" class="cps-ai-api-fields">
+                    <div class="cps-ai-url-row">
+                        <div class="cps-field cps-field-grow">
+                            <label for="cps-translation-url">副 API 地址（Base URL）</label>
+                            <input id="cps-translation-url" class="cps-input" type="url" data-bind="translation.apiUrl" data-bind-type="string" value="${htmlValue(tr.apiUrl)}" placeholder="https://example.com 或 https://example.com/v1" spellcheck="false" autocomplete="off">
+                            <div class="cps-api-preview" id="cps-api-url-preview" aria-live="polite"></div>
+                        </div>
+                        <div class="cps-field cps-ai-path-mode-field">
+                            <label for="cps-translation-path-mode">路径模式</label>
+                            <select id="cps-translation-path-mode" class="cps-input cps-select" data-bind="translation.pathMode" data-bind-type="string">
+                                <option value="auto" ${selectedValue(tr.pathMode, 'auto')}>自动探测（默认）</option>
+                                <option value="none" ${selectedValue(tr.pathMode, 'none')}>不补 /v1（直接拼接）</option>
+                                <option value="v1" ${selectedValue(tr.pathMode, 'v1')}>自动补 /v1</option>
+                            </select>
+                            <span class="cps-help" id="cps-ai-path-hint">${tr.apiPathStyle ? `已记住路径：${tr.apiPathStyle === 'v1' ? '补 /v1' : '不补 /v1'}` : '自动探测在 404 时回退并记住成功路径'}</span>
+                        </div>
+                    </div>
+                    <div class="cps-settings-grid cps-settings-grid-2">
+                        <div class="cps-field">
+                            <label for="cps-translation-model">模型名</label>
+                            <div class="cps-ai-combo" id="cps-ai-model-combo">
+                                <div class="cps-ai-combo-row">
+                                    <input id="cps-translation-model" class="cps-input" type="text" data-bind="translation.model" data-bind-type="string" value="${htmlValue(tr.model)}" placeholder="gemini-2.5-flash / gpt-4o-mini / qwen2.5:7b" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="cps-ai-model-menu" aria-autocomplete="list">
+                                    <button type="button" class="cps-icon-btn cps-ai-combo-toggle" id="cps-ai-model-toggle" data-action="ai-model-toggle" title="展开/收起模型列表" aria-label="展开/收起模型列表" aria-expanded="false"><i class="fa-solid fa-chevron-down"></i></button>
+                                </div>
+                                <div class="cps-combo-menu" id="cps-ai-model-menu" role="listbox" hidden></div>
+                            </div>
+                            <div class="cps-ai-model-row">
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" id="cps-ai-models-fetch" data-action="ai-models-fetch"><i class="fa-solid fa-cloud-arrow-down"></i>拉取模型</button>
+                                <span class="cps-help" id="cps-ai-models-meta">${htmlValue(this.aiModelsMetaText())}</span>
+                            </div>
+                        </div>
+                        <div class="cps-field">
+                            <label for="cps-translation-key">API Key（可选）</label>
+                            <div class="cps-input-row">
+                                <input id="cps-translation-key" class="cps-input" type="password" data-bind="translation.apiKey" data-bind-type="string" value="${htmlValue(tr.apiKey)}" autocomplete="off">
+                                <button type="button" class="cps-icon-btn" data-action="toggle-api-key" title="显示/隐藏 Key"><i class="fa-solid fa-eye"></i></button>
+                            </div>
+                            <span class="cps-help">Key 会以明文写入酒馆的 settings.json、API 配置文件与全量备份；不建议在共享实例中使用。</span>
+                        </div>
+                    </div>
+                    <div class="cps-ai-advanced-row">
+                        <div class="cps-field">
+                            <label for="cps-translation-max-tokens">最大输出 Token (max_tokens)</label>
+                            <input id="cps-translation-max-tokens" class="cps-input" type="number" min="64" max="8192" step="64" data-bind="translation.maxTokens" data-bind-type="number" value="${htmlValue(tr.maxTokens)}">
+                        </div>
+                        <div class="cps-field">
+                            <label for="cps-translation-temperature">温度 (Temperature)</label>
+                            <input id="cps-translation-temperature" class="cps-input" type="number" min="0" max="2" step="0.1" data-bind="translation.temperature" data-bind-type="number" value="${htmlValue(tr.temperature)}">
+                        </div>
+                        <div class="cps-field">
+                            <label for="cps-translation-timeout">请求超时（秒）</label>
+                            <input id="cps-translation-timeout" class="cps-input" type="number" min="5" max="600" step="5" data-bind="translation.timeoutSec" data-bind-type="number" value="${htmlValue(tr.timeoutSec)}">
+                        </div>
+                    </div>
+                    <div class="cps-ai-fallback-row">
+                        <label class="cps-check"><input type="checkbox" id="cps-translation-fallback" data-bind="translation.fallbackToLLM" data-bind-type="boolean" ${checkbox(tr.fallbackToLLM)}><span>副 API 失败时自动回退到酒馆当前 LLM</span></label>
+                        <span class="cps-help">默认关闭：副 API 报错时不会静默消耗酒馆主模型额度。开启后失败会自动回退并弹出 Toast 提示。</span>
+                    </div>
+                    <div class="cps-field cps-field-note">
+                        <label>隐私与费用</label>
+                        <p class="cps-note">AI 组词会把聊天片段发送给所选服务；世界书 / 数据库提取会把所选条目发送给所选服务。使用外部接口时由你自己负责该服务的隐私与费用。</p>
+                    </div>
+                </div>
+                <div class="cps-field">
+                    <label for="cps-translation-system">翻译系统提示词</label>
+                    <textarea id="cps-translation-system" class="cps-input cps-textarea-sm" data-bind="translation.systemPrompt" data-bind-type="string">${htmlValue(tr.systemPrompt)}</textarea>
+                </div>
+                <div class="cps-form-actions cps-form-actions-left cps-ai-actions-row">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="ai-test-connection"><i class="fa-solid fa-plug-circle-check"></i>测试连接</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="translation-test"><i class="fa-solid fa-flask"></i>测试翻译</button>
+                    <span class="cps-ai-test-result" id="cps-ai-test-result" aria-live="polite"></span>
+                </div>
+                <div class="cps-ai-route-row">
+                    ${this.aiRouteBadgeHtml()}
+                    <span class="cps-meta">测试翻译会把“一个女孩在雨中”翻译成英文标签；测试连接会向当前模型发送一次极简握手请求并显示耗时。</span>
+                </div>`);
+    },
+
+    settingsSection(id, title, description, bodyHtml) {
+        const collapsed = this.collapsedSections.has(id);
+        return `
+            <section class="cps-settings-section ${collapsed ? 'is-collapsed' : ''}" data-section="${htmlValue(id)}">
+                <div class="cps-settings-section-head">
+                    <div>
+                        <b>${htmlValue(title)}</b>
+                        <span class="cps-meta">${htmlValue(description)}</span>
+                    </div>
+                    <button type="button" class="cps-icon-btn" data-action="toggle-settings-section" data-section="${htmlValue(id)}" title="折叠/展开">
+                        <i class="fa-solid fa-chevron-${collapsed ? 'down' : 'up'}"></i>
+                    </button>
+                </div>
+                <div class="cps-settings-section-body">${bodyHtml}</div>
+            </section>`;
+    },
+
+    fixedPromptField(fixed, key, label, help) {
+        const value = fixed?.[key] ?? '';
+        return `
+            <div class="cps-fixed-field">
+                <div class="cps-fixed-field-head">
+                    <label for="cps-fixed-${htmlValue(key)}">${htmlValue(label)}</label>
+                    <div class="cps-inline-actions">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="fixed-translate" data-kind="${htmlValue(key)}"><i class="fa-solid fa-language"></i>一键翻译</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="fixed-insert-tag" data-kind="${htmlValue(key)}"><i class="fa-solid fa-tags"></i>从标签库插入</button>
+                    </div>
+                </div>
+                <textarea id="cps-fixed-${htmlValue(key)}" class="cps-input cps-fixed-textarea" data-bind="fixed.${htmlValue(key)}" data-bind-type="string" placeholder="${htmlValue(help)}">${htmlValue(value)}</textarea>
+                <span class="cps-help">${htmlValue(help)}</span>
+            </div>`;
+    },
+
+    loraRowsHtml(profile) {
+        const loras = profile.loras || [];
+        if (!loras.length) {
+            return `<div class="cps-inline-empty"><i class="fa-solid fa-layer-group"></i>还没有 LoRA。连接刷新后从下拉框添加，或手动输入文件名。</div>`;
+        }
+        return loras.map((lora) => `
+            <article class="cps-lora-row" data-lora-id="${htmlValue(lora.id)}">
+                <label class="cps-switch" title="启用/禁用">
+                    <input type="checkbox" data-lora-id="${htmlValue(lora.id)}" data-lora-field="enabled" ${checkbox(lora.enabled)}>
+                    <span class="cps-switch-track"></span>
+                </label>
+                <div class="cps-lora-name" title="${htmlValue(lora.name)}">${htmlValue(lora.name)}</div>
+                <label class="cps-lora-strength"><span>M</span><input type="number" step="0.05" min="0" max="10" data-lora-id="${htmlValue(lora.id)}" data-lora-field="strengthModel" value="${htmlValue(lora.strengthModel)}"></label>
+                <label class="cps-lora-strength"><span>C</span><input type="number" step="0.05" min="0" max="10" data-lora-id="${htmlValue(lora.id)}" data-lora-field="strengthClip" value="${htmlValue(lora.strengthClip)}"></label>
+                <input class="cps-lora-trigger" type="text" data-lora-id="${htmlValue(lora.id)}" data-lora-field="trigger" value="${htmlValue(lora.trigger)}" placeholder="触发词（可选）" aria-label="LoRA 触发词">
+                <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="lora-remove" data-lora-id="${htmlValue(lora.id)}" title="移除"><i class="fa-solid fa-xmark"></i></button>
+            </article>`).join('');
+    },
+
+    cacheIsFresh() {
+        const caps = this.capabilities();
+        const current = normalizeUrlOrEmpty(getSettings().connection?.apiUrl);
+        return Boolean(caps?.fetchedAt) && Boolean(current) && normalizeUrlOrEmpty(caps.apiUrl) === current;
+    },
+
+    connectionStatusShort() {
+        if (this.connectionError) return '连接异常';
+        if (this.cacheIsFresh()) return `已缓存 ${this.capabilities().models?.length || 0} 个模型`;
+        return '尚未刷新连接';
+    },
+
+    updateConnectionStatusUI() {
+        const statusEl = this.root?.querySelector('#cps-connection-status');
+        if (!statusEl) return;
+        const cache = this.capabilities();
+        const fresh = this.cacheIsFresh();
+        const dot = this.root.querySelector('#cps-connection-dot');
+        const title = this.root.querySelector('#cps-connection-status-text');
+        const detail = this.root.querySelector('#cps-connection-detail');
+        dot?.classList.toggle('is-online', fresh);
+        dot?.classList.toggle('is-offline', !fresh);
+        if (title) {
+            title.textContent = this.connectionError ? '连接失败' : fresh ? '连接数据已缓存' : '尚未刷新连接';
+        }
+        if (detail) {
+            if (this.connectionError) {
+                detail.textContent = String(this.connectionError).split('\n')[0].slice(0, 220);
+            } else if (fresh) {
+                const fetched = formatDateTime(cache.fetchedAt);
+                detail.textContent = `${cache.checkpoints?.length || 0} 个 Checkpoint · ${cache.unets?.length || 0} 个 UNet · ${cache.samplers?.length || 0} 个采样器 · ${cache.loras?.length || 0} 个 LoRA · ${fetched}`;
+            } else {
+                detail.textContent = '点「连接刷新数据」测试连通性，并拉取 /object_info。';
+            }
+        }
+        const statusLine = this.root.querySelector('#cps-settings-status-line');
+        if (statusLine) {
+            statusLine.textContent = this.connectionStatusShort();
+            statusLine.className = `cps-status ${this.connectionError ? 'cps-status-error' : fresh ? 'cps-status-done' : ''}`;
+        }
+        this.updateHostIndicators();
+        this.updateGlobalServiceSummary();
+    },
+
+    updateGlobalServiceSummary() {
+        const el = this.root?.querySelector('#cps-global-summary');
+        if (!el) return;
+        const text = this.globalServiceSummary();
+        if (el.textContent !== text) el.textContent = text;
+    },
+
+    updateFixedTriggerBadge() {
+        const fixed = this.currentFixed();
+        const rules = fixed?.triggers?.rules || [];
+        const enabled = rules.filter((rule) => rule.enabled !== false).length;
+        const badge = this.root?.querySelector('#cps-trigger-badge');
+        if (badge) badge.textContent = `已启用 ${enabled}/${rules.length}`;
+    },
+
+    updateTranslationFieldsVisibility() {
+        const fields = this.root?.querySelector('#cps-translation-api-fields');
+        if (!fields) return;
+        const provider = getSettings().translation?.provider || 'llm';
+        fields.hidden = provider !== 'api';
+        this.updateAiUrlPreview();
+        this.updateAiModelsButton();
+        this.updateAiTestButtons();
+        this.updateAiRouteBadges();
+    },
+
+    /* ----------------------- Global AI / secondary API ---------------------- */
+
+    aiHooks() {
+        return {
+            onFallback: ({ error, taskName, model }) => {
+                toast(`副 API 调用失败，已回退到酒馆当前 LLM（${taskName || 'AI'} · ${model}）：${error?.message || error}`, 'warning');
+            },
+            onPathResolved: (style) => {
+                if (!['none', 'v1'].includes(style)) return;
+                if (getTranslationSettings().apiPathStyle === style) return;
+                saveTranslationSettings({ apiPathStyle: style });
+                this.updateAiUrlPreview();
+            },
+        };
+    },
+
+    aiRouteBadgeHtml(extraClass = '') {
+        const route = describeAiRoute(getTranslationSettings());
+        return `<div class="cps-ai-route-badge ${extraClass}" data-ai-route-badge title="${htmlValue(route.provider === 'api' ? '所有 AI 请求都会发送到配置的副 API' : '所有 AI 请求都会走酒馆当前 LLM（generateQuietPrompt）')}"><i class="fa-solid fa-route" aria-hidden="true"></i><span>${htmlValue(route.text)}</span></div>`;
+    },
+
+    updateAiRouteBadges() {
+        const text = describeAiRoute(getTranslationSettings()).text;
+        document.querySelectorAll('[data-ai-route-badge] span').forEach((el) => {
+            if (el.textContent !== text) el.textContent = text;
+        });
+        const headRoute = document.getElementById('cps-x-head-route');
+        if (headRoute) headRoute.textContent = text.replace(/^当前 AI：/, '');
+        this.updateGlobalServiceSummary();
+    },
+
+    aiModelsMetaText() {
+        const tr = getTranslationSettings();
+        const count = Array.isArray(tr.models) ? tr.models.length : 0;
+        if (!count) return '尚未缓存模型列表';
+        return `已缓存 ${count} 个模型${tr.modelsFetchedAt ? ` · ${formatRelativeTime(tr.modelsFetchedAt)}` : ''}`;
+    },
+
+    updateAiUrlPreview() {
+        const preview = this.root?.querySelector('#cps-api-url-preview');
+        const hint = this.root?.querySelector('#cps-ai-path-hint');
+        const meta = this.root?.querySelector('#cps-ai-models-meta');
+        const cfg = getTranslationSettings();
+        const resolved = resolveApiEndpoints({ apiUrl: cfg.apiUrl, pathMode: cfg.pathMode, preferredStyle: cfg.apiPathStyle });
+        if (preview) {
+            preview.textContent = formatApiEndpointsPreview(resolved);
+            preview.classList.toggle('is-error', !resolved.ok);
+            preview.title = resolved.ok
+                ? resolved.candidates.map((item) => `${item.modelsUrl} | ${item.chatUrl}`).join('\n')
+                : (resolved.error || '');
+        }
+        if (hint) {
+            hint.textContent = cfg.apiPathStyle
+                ? `已记住路径：${cfg.apiPathStyle === 'v1' ? '补 /v1' : '不补 /v1'}`
+                : (cfg.pathMode === 'auto' ? '自动探测在 404 时回退并记住成功路径' : '手动指定路径拼接规则');
+        }
+        if (meta) meta.textContent = this.aiModelsMetaText();
+        this.updateAiModelMenu();
+        this.updateAiRouteBadges();
+    },
+
+    aiModelOptions() {
+        const models = Array.isArray(getTranslationSettings().models) ? getTranslationSettings().models : [];
+        const query = String(this.aiModelQuery || '').trim().toLowerCase();
+        if (!query) return models;
+        return models.filter((item) => String(item).toLowerCase().includes(query));
+    },
+
+    updateAiModelMenu() {
+        const menu = this.root?.querySelector('#cps-ai-model-menu');
+        const input = this.root?.querySelector('#cps-translation-model');
+        if (!menu || !input) return;
+        const cfg = getTranslationSettings();
+        const all = Array.isArray(cfg.models) ? cfg.models : [];
+        const items = this.aiModelOptions();
+        if (!all.length) {
+            menu.innerHTML = '<div class="cps-combo-empty">还没有模型缓存。点击下方「拉取模型」从副 API 获取。</div>';
+        } else if (!items.length) {
+            menu.innerHTML = `<div class="cps-combo-empty">没有匹配「${htmlValue(this.aiModelQuery)}」的模型。</div>`;
+        } else {
+            const current = String(cfg.model || '').trim().toLowerCase();
+            menu.innerHTML = items.map((model) => {
+                const active = String(model).toLowerCase() === current;
+                return `<button type="button" class="cps-combo-item ${active ? 'is-active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-action="ai-model-pick" data-model="${htmlValue(model)}" title="${htmlValue(model)}">${htmlValue(model)}</button>`;
+            }).join('');
+        }
+        menu.hidden = !this.aiModelMenuOpen;
+        input.setAttribute('aria-expanded', this.aiModelMenuOpen ? 'true' : 'false');
+        const toggle = this.root.querySelector('#cps-ai-model-toggle');
+        if (toggle) toggle.setAttribute('aria-expanded', this.aiModelMenuOpen ? 'true' : 'false');
+    },
+
+    pickAiModel(model) {
+        const clean = String(model || '').trim();
+        if (!clean) return;
+        saveTranslationSettings({ model: clean });
+        this.aiModelMenuOpen = false;
+        this.aiModelQuery = '';
+        const input = this.root?.querySelector('#cps-translation-model');
+        if (input) input.value = clean;
+        this.updateAiModelMenu();
+        this.updateAiRouteBadges();
+    },
+
+    updateAiModelsButton() {
+        const btn = this.root?.querySelector('#cps-ai-models-fetch');
+        if (!btn) return;
+        btn.disabled = this.aiModelsLoading;
+        btn.classList.toggle('is-loading', this.aiModelsLoading);
+        btn.innerHTML = this.aiModelsLoading
+            ? '<i class="fa-solid fa-circle-notch cps-spin"></i>拉取中…'
+            : '<i class="fa-solid fa-cloud-arrow-down"></i>拉取模型';
+    },
+
+    updateAiTestButtons() {
+        const conn = this.root?.querySelector('[data-action="ai-test-connection"]');
+        if (conn) {
+            conn.disabled = this.aiTestingConnection;
+            conn.classList.toggle('is-loading', this.aiTestingConnection);
+            conn.innerHTML = this.aiTestingConnection
+                ? '<i class="fa-solid fa-circle-notch cps-spin"></i>测试中…'
+                : '<i class="fa-solid fa-plug-circle-check"></i>测试连接';
+        }
+        const trans = this.root?.querySelector('[data-action="translation-test"]');
+        if (trans) {
+            trans.disabled = this.aiTestingTranslation;
+            trans.classList.toggle('is-loading', this.aiTestingTranslation);
+            trans.innerHTML = this.aiTestingTranslation
+                ? '<i class="fa-solid fa-circle-notch cps-spin"></i>测试中…'
+                : '<i class="fa-solid fa-flask"></i>测试翻译';
+        }
+    },
+
+    async fetchAiModelsFlow() {
+        if (this.aiModelsLoading) return;
+        const cfg = getTranslationSettings();
+        if (cfg.provider !== 'api') {
+            toast('请先把「AI 服务模式」切换为「副 API（OpenAI 兼容接口）」。', 'info');
+            return;
+        }
+        const inputUrl = String(this.root?.querySelector('#cps-translation-url')?.value ?? '').trim();
+        if (inputUrl && inputUrl !== cfg.apiUrl) saveTranslationSettings({ apiUrl: inputUrl });
+        const latest = getTranslationSettings();
+        this.aiModelsLoading = true;
+        this.updateAiModelsButton();
+        try {
+            const result = await fetchModelList({
+                apiUrl: latest.apiUrl,
+                apiKey: latest.apiKey,
+                pathMode: latest.pathMode,
+                preferredStyle: latest.apiPathStyle,
+                timeoutMs: Math.max(5000, (Number(latest.timeoutSec) || 60) * 1000),
+            });
+            const patch = { models: result.models, modelsFetchedAt: Date.now() };
+            if (result.autoResolved && ['none', 'v1'].includes(result.style)) patch.apiPathStyle = result.style;
+            saveTranslationSettings(patch);
+            this.aiModelMenuOpen = true;
+            this.aiModelQuery = '';
+            this.updateAiUrlPreview();
+            const pathNote = result.autoResolved
+                ? `（自动探测命中 ${result.style === 'v1' ? '/v1' : '无 /v1'} 路径并已记住）`
+                : '';
+            toast(`已拉取 ${result.models.length} 个模型${pathNote}，可从「模型名」下拉选择。`, 'success', {
+                hint: result.models.slice(0, 8).join(', '),
+            });
+        } catch (error) {
+            this.reportError(error, '拉取模型失败');
+        } finally {
+            this.aiModelsLoading = false;
+            this.updateAiModelsButton();
+        }
+    },
+
+    async testAiConnectionFlow() {
+        if (this.aiTestingConnection) return;
+        this.aiTestingConnection = true;
+        this.updateAiTestButtons();
+        const resultEl = this.root?.querySelector('#cps-ai-test-result');
+        if (resultEl) {
+            resultEl.textContent = '正在测试连接…';
+            resultEl.className = 'cps-ai-test-result';
+        }
+        try {
+            const result = await testAiConnection({ config: getTranslationSettings(), hooks: this.aiHooks() });
+            if (resultEl) {
+                resultEl.textContent = result.label;
+                resultEl.className = 'cps-ai-test-result is-ok';
+            }
+            toast(result.label, 'success');
+        } catch (error) {
+            if (resultEl) {
+                resultEl.textContent = `连接失败：${error?.message || error}`;
+                resultEl.className = 'cps-ai-test-result is-error';
+            }
+            this.reportError(error, '测试连接失败');
+        } finally {
+            this.aiTestingConnection = false;
+            this.updateAiTestButtons();
+        }
+    },
+
+    updateAspectNote() {
+        const profile = this.currentProfile();
+        const note = this.root?.querySelector('#cps-aspect-note');
+        if (!profile || !note) return;
+        const w = Number(profile.gen.width) || 0;
+        const h = Number(profile.gen.height) || 0;
+        if (!w || !h) {
+            note.textContent = '';
+            return;
+        }
+        const gcd = (a, b) => (b ? gcd(b, a % b) : Math.abs(a));
+        const divisor = gcd(Math.round(w), Math.round(h)) || 1;
+        note.textContent = `${Math.round(w / divisor)}:${Math.round(h / divisor)}`;
+    },
+
+    updateSeedHint() {
+        const profile = this.currentProfile();
+        const hint = this.root?.querySelector('#cps-seed-hint');
+        if (!profile || !hint) return;
+        const seed = Number(profile.gen.seed);
+        hint.textContent = seed === -1
+            ? '当前为 -1：每次生图自动生成 15 位正整数种子。'
+            : `当前锁定种子 ${seed}；相同参数会尽量复现同一张图。`;
+    },
+
+    currentWorkflowText() {
+        const workflow = this.currentWorkflow();
+        return workflow ? JSON.stringify(workflow.json, null, 2) : '';
+    },
+
+    updateWorkflowValidationUI(text = null) {
+        const root = this.root;
+        if (!root) return;
+        const textarea = root.querySelector('#cps-workflow-json');
+        const status = root.querySelector('#cps-workflow-status');
+        const warning = root.querySelector('#cps-workflow-warning');
+        if (!status) return;
+        const value = text !== null && text !== undefined ? text : (textarea?.value ?? this.currentWorkflowText());
+        const dirtyLabel = root.querySelector('#cps-workflow-dirty');
+        if (dirtyLabel) dirtyLabel.textContent = this.workflowDirty ? '有未保存修改' : '';
+        if (!value.trim()) {
+            status.textContent = '没有工作流 JSON';
+            status.className = 'cps-status cps-status-error';
+            if (warning) {
+                warning.innerHTML = '<span>还没有绑定工作流。请导入 ComfyUI 导出的 API JSON。</span>';
+            }
+            return;
+        }
+        const validation = validateWorkflowJson(value);
+        if (!validation.ok) {
+            status.textContent = 'JSON 错误';
+            status.className = 'cps-status cps-status-error';
+            if (warning) warning.innerHTML = `<span>${htmlValue(validation.error)}</span>`;
+            return;
+        }
+        status.textContent = `${validation.nodeCount} 个节点 · API Format 正常`;
+        status.className = 'cps-status cps-status-done';
+        if (warning) {
+            const items = [];
+            if (!validation.hasPrompt) items.push('缺少 %prompt%：编辑区提示词不会进入工作流。点「简易修改」绑定 CLIPTextEncode。');
+            if (!validation.hasNegativePrompt) items.push('缺少 %negative_prompt%：固定负面词不会进入工作流。');
+            for (const item of validation.warnings || []) {
+                if (!item.includes('没有 %prompt%') && !item.includes('没有 %negative_prompt%')) items.push(item);
+            }
+            warning.innerHTML = items.length ? items.map((item) => `<span>${htmlValue(item)}</span>`).join('') : '';
+            warning.hidden = items.length === 0;
+        }
+    },
+};

@@ -65,10 +65,11 @@ function statusText() {
 }
 
 function updateEntryStatus() {
+    const text = statusText();
     const status = document.getElementById('cps-menu-status');
-    if (status) status.textContent = statusText();
+    if (status) status.textContent = text;
     const cardStatus = document.getElementById('cps-card-status');
-    if (cardStatus) cardStatus.textContent = status ? `当前：${status}` : '';
+    if (cardStatus) cardStatus.textContent = text ? `当前：${text}` : '';
 }
 
 function ensureMenuEntry() {
@@ -209,6 +210,7 @@ function removeEntryPoints() {
     document.querySelector('.cps-toast-stack')?.remove();
     document.querySelector('.cps-ac-popup')?.remove();
     document.getElementById('cps-combo-popover')?.remove();
+    document.documentElement.classList.remove('cps-body-lock');
     document.body.classList.remove('cps-body-lock', 'cps-light-theme');
 }
 
@@ -229,7 +231,7 @@ export function onActivate() {
     menuRetries = 0;
     globalThis.ComfyPromptStudio = {
         get version() {
-            return '1.0.0';
+            return '1.3.0';
         },
         open: (tab = '') => openWorkbench(tab),
         close: () => getStudio()?.close(),

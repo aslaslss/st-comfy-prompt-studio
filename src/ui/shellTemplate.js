@@ -1,0 +1,223 @@
+/**
+ * Main workbench overlay shell HTML template for Comfy Prompt Studio.
+ */
+export function buildShellTemplate() {
+    return `
+<div class="cps-scrim" data-action="close-main" aria-hidden="true"></div>
+<div class="cps-shell" id="cps-shell" role="dialog" aria-modal="true" aria-labelledby="cps-brand-title">
+    <header class="cps-header">
+        <div class="cps-brand">
+            <span class="cps-brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+                    <circle cx="16" cy="16" r="11" stroke="currentColor" stroke-width="1.6"/>
+                    <path d="M16 5 L20.5 16 L16 27 L11.5 16 Z" stroke="currentColor" stroke-width="1.2"/>
+                    <circle cx="16" cy="16" r="3.2" fill="currentColor"/>
+                </svg>
+            </span>
+            <div class="cps-brand-copy">
+                <b id="cps-brand-title">ComfyUI 全能提示词工作台</b>
+                <span class="cps-meta" id="cps-host-badge">正在读取配置…</span>
+            </div>
+        </div>
+        <nav class="cps-tabs" aria-label="主要视图">
+            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="workbench">标签工作台</button>
+            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="wardrobe">角色与衣柜</button>
+            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="settings">出图设置</button>
+        </nav>
+        <div class="cps-header-actions">
+            <span class="cps-queue-chip" id="cps-queue-badge"><i class="fa-solid fa-circle"></i><span>空闲</span></span>
+            <span class="cps-busy-chip" id="cps-busy-chip" hidden role="status" aria-live="polite" aria-busy="false" title="当前没有正在执行的异步任务"><i class="fa-solid fa-circle-notch" aria-hidden="true"></i><span></span></span>
+            <button type="button" class="cps-header-btn" data-action="open-ai" title="用当前酒馆 LLM 从标签库选词">
+                <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI 组词</span>
+            </button>
+            <button type="button" class="cps-header-btn" data-action="open-history" title="查看生图历史">
+                <i class="fa-solid fa-clock-rotate-left"></i><span>历史</span>
+            </button>
+            <button type="button" class="cps-icon-btn" data-action="toggle-theme" title="切换明暗主题">
+                <i class="fa-solid fa-sun" id="cps-theme-icon"></i>
+            </button>
+            <button type="button" class="cps-icon-btn" data-action="toggle-sidebar" title="收起/展开预设栏" id="cps-sidebar-toggle">
+                <i class="fa-solid fa-angles-left"></i>
+            </button>
+            <button type="button" class="cps-icon-btn" data-action="close-main" title="关闭工作台" aria-label="关闭工作台">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+    </header>
+    <div class="cps-body">
+        <div class="cps-sidebar-scrim" data-action="close-sidebar-drawer" aria-hidden="true"></div>
+        <aside class="cps-sidebar" id="cps-sidebar" aria-label="提示词预设栏">
+            <div class="cps-side-head">
+                <div><b>提示词预设</b><span class="cps-meta" id="cps-preset-count"></span></div>
+                <div class="cps-side-head-actions">
+                    <button type="button" class="cps-icon-btn" data-action="preset-new" title="把当前编辑区保存为新预设">
+                        <i class="fa-solid fa-plus"></i>
+                    </button>
+                    <button type="button" class="cps-icon-btn cps-sidebar-close" data-action="close-sidebar-drawer" title="收起预设栏" aria-label="收起预设栏">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+            </div>
+            <div class="cps-side-tools">
+                <div class="cps-searchbox">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="cps-preset-search" class="cps-input" type="search" placeholder="搜索预设名称或内容" autocomplete="off">
+                </div>
+                <select id="cps-preset-sort" class="cps-input cps-select" aria-label="预设排序">
+                    <option value="updated">时间 后→先</option>
+                    <option value="name">名称 A→Z</option>
+                </select>
+            </div>
+            <div class="cps-preset-list" id="cps-preset-list"></div>
+            <div class="cps-side-foot">
+                <button type="button" class="cps-side-foot-btn" data-action="export-all"><i class="fa-solid fa-file-export"></i>导出数据</button>
+                <button type="button" class="cps-side-foot-btn" data-action="import-all"><i class="fa-solid fa-file-import"></i>导入数据</button>
+            </div>
+        </aside>
+        <main class="cps-content">
+            <section class="cps-pane cps-pane-workbench" id="cps-pane-workbench">
+                <div class="cps-workbench-scroll">
+                    <section class="cps-card cps-editor-card">
+                        <div class="cps-card-head">
+                            <div class="cps-card-heading">
+                                <b>提示词编辑</b>
+                                <span class="cps-meta" id="cps-editor-meta"></span>
+                            </div>
+                            <div class="cps-segmented" role="group" aria-label="编辑视图">
+                                <button type="button" data-action="editor-mode" data-mode="capsule"><i class="fa-solid fa-capsules"></i>胶囊</button>
+                                <button type="button" data-action="editor-mode" data-mode="text"><i class="fa-solid fa-align-left"></i>文本</button>
+                            </div>
+                        </div>
+                        <div class="cps-editor-toolbar">
+                            <div class="cps-tool-group cps-tool-group-main">
+                                <button type="button" class="cps-tool cps-tool-story" data-action="story-prompt-open" title="读取最近酒馆剧情，联动角色库生成提示词"><i class="fa-solid fa-book-open"></i>剧情生词</button>
+                                <button type="button" class="cps-tool" data-action="random-tag"><i class="fa-solid fa-shuffle"></i>随机 Tag</button>
+                                <button type="button" class="cps-tool" data-action="translate-tags"><i class="fa-solid fa-language"></i>翻译 Tag</button>
+                                <button type="button" class="cps-mode-pill" data-action="random-mode-toggle" id="cps-random-mode-badge" title="随机写入模式：点击切换 替换编辑区 / 追加到编辑区">替换编辑区</button>
+                                <button type="button" class="cps-tool" data-action="random-rules"><i class="fa-solid fa-sliders"></i>随机规则</button>
+                            </div>
+                            <span class="cps-tool-divider" aria-hidden="true"></span>
+                            <div class="cps-tool-group cps-tool-group-clean">
+                                <button type="button" class="cps-tool" data-action="clear-disabled"><i class="fa-solid fa-eraser"></i>清空禁用</button>
+                                <button type="button" class="cps-tool" data-action="clear-all"><i class="fa-solid fa-trash-can"></i>清空所有</button>
+                                <button type="button" class="cps-tool" data-action="toggle-cap-delete" id="cps-cap-delete-btn"><i class="fa-solid fa-eye-slash"></i><span id="cps-cap-delete-label">隐藏删除</span></button>
+                                <label class="cps-check cps-check-compact cps-ac-toggle" title="输入提示词时实时联想标签库（可随时关闭）">
+                                    <input type="checkbox" data-bind="ui.autoMatch" data-bind-type="boolean" checked>
+                                    <span>输入自动匹配</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="cps-quick-translate">
+                            <i class="fa-solid fa-language cps-quick-translate-icon" aria-hidden="true"></i>
+                            <input id="cps-quick-zh" class="cps-input" type="text" placeholder="输入中文，回车译成英文标签" autocomplete="off">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="translate-quick">译入</button>
+                        </div>
+                        <div class="cps-editor-surface">
+                            <div class="cps-capsules" id="cps-editor-capsules" aria-label="标签胶囊"></div>
+                            <textarea class="cps-editor-text" id="cps-editor-text" spellcheck="false" placeholder="输入英文 Danbooru 标签，用逗号分隔。也可以切到胶囊视图点击标签库。"></textarea>
+                        </div>
+                        <div class="cps-glossary" id="cps-editor-glossary" aria-label="中文匹配对照栏">
+                            <div class="cps-glossary-head">
+                                <span class="cps-glossary-title"><i class="fa-solid fa-language" aria-hidden="true"></i>中文匹配对照</span>
+                                <span class="cps-meta" id="cps-glossary-summary"></span>
+                                <button type="button" class="cps-glossary-toggle" id="cps-glossary-toggle" data-action="glossary-toggle" aria-expanded="true" title="收起/展开中文对照栏">
+                                    <i class="fa-solid fa-chevron-up" aria-hidden="true"></i><span id="cps-glossary-toggle-label">收起</span>
+                                </button>
+                            </div>
+                            <div class="cps-glossary-list" id="cps-glossary-list" aria-live="polite"></div>
+                        </div>
+                        <div class="cps-editor-foot">
+                            <span class="cps-meta" id="cps-editor-count"></span>
+                            <span class="cps-token-count" id="cps-token-count">≈ 0 tokens</span>
+                        </div>
+                    </section>
+
+                    <section class="cps-card cps-library-card" id="cps-library-card">
+                        <div class="cps-card-head">
+                            <div class="cps-card-heading">
+                                <b>分类标签库</b>
+                                <span class="cps-meta" id="cps-library-total"></span>
+                            </div>
+                            <div class="cps-card-head-actions">
+                                <button type="button" class="cps-icon-btn" data-action="library-refresh" title="从 IndexedDB 重新读取"><i class="fa-solid fa-rotate"></i></button>
+                                <button type="button" class="cps-icon-btn" data-action="toggle-library" title="折叠标签库"><i class="fa-solid fa-chevron-up"></i></button>
+                            </div>
+                        </div>
+                        <div id="cps-library-body">
+                            <div class="cps-library-tools">
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="batch-import"><i class="fa-solid fa-file-arrow-up"></i>批量导入Tag</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="open-packs"><i class="fa-solid fa-box-open"></i>词库包 / 可选下载</button>
+                                <label class="cps-check cps-check-compact">
+                                    <input type="checkbox" data-bind="ui.autoAddSearch" data-bind-type="boolean">
+                                    <span>搜索的Tag自动加到提示词</span>
+                                </label>
+                                <label class="cps-check cps-check-compact">
+                                    <input type="checkbox" data-bind="ui.showTagImages" data-bind-type="boolean">
+                                    <span>显示示意图</span>
+                                </label>
+                                <div class="cps-inline-field cps-tag-size-field">
+                                    <span>尺寸</span>
+                                    <select class="cps-input cps-select cps-select-sm" data-select-action="tag-size-set" aria-label="标签尺寸">
+                                        <option value="sm">小</option>
+                                        <option value="md">中</option>
+                                        <option value="lg">大</option>
+                                    </select>
+                                </div>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="toggle-edit-mode" id="cps-edit-mode-btn">编辑模式</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="category-add"><i class="fa-solid fa-plus"></i>添加分类</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="category-manage">管理分类</button>
+                            </div>
+                            <div class="cps-library-searchbar">
+                                <div class="cps-searchbox">
+                                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                                    <input id="cps-library-search" class="cps-input" type="search" placeholder="搜索中文或英文 Tag（回车可按设置快速加入）" autocomplete="off">
+                                </div>
+                                <span class="cps-meta" id="cps-library-count"></span>
+                            </div>
+                            <div class="cps-edit-bar" id="cps-edit-bar" hidden></div>
+                            <div class="cps-category-nav" id="cps-category-nav" role="tablist" aria-label="标签分类"></div>
+                            <div class="cps-tag-grid cps-tags-md" id="cps-tag-grid"></div>
+                            <div class="cps-library-foot">
+                                <span class="cps-meta" id="cps-library-footnote"></span>
+                                <span class="cps-meta" id="cps-library-selection"></span>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="cps-card cps-preview-card" id="cps-preview-card">
+                        <div class="cps-card-head">
+                            <div class="cps-card-heading">
+                                <b>最近出图</b>
+                                <span class="cps-status" id="cps-generation-status">空闲</span>
+                            </div>
+                            <div class="cps-card-head-actions">
+                                <button type="button" class="cps-icon-btn" data-action="toggle-preview" title="折叠出图预览"><i class="fa-solid fa-chevron-up"></i></button>
+                            </div>
+                        </div>
+                        <div class="cps-live-progress" id="cps-live-progress"></div>
+                        <div class="cps-preview-body" id="cps-preview-body"></div>
+                    </section>
+                </div>
+                <footer class="cps-actionbar">
+                    <div class="cps-actionbar-group">
+                        <button type="button" class="cps-btn cps-btn-ghost" data-action="open-add-tag"><i class="fa-solid fa-plus"></i>添加Tag</button>
+                        <button type="button" class="cps-btn cps-btn-ghost" data-action="share-tags"><i class="fa-solid fa-share-nodes"></i>批量分享Tag</button>
+                        <button type="button" class="cps-btn cps-btn-ghost" data-action="batch-delete"><i class="fa-solid fa-trash-can"></i>批量删除</button>
+                    </div>
+                    <div class="cps-actionbar-group cps-actionbar-mid" id="cps-queue-detail"></div>
+                    <div class="cps-actionbar-group">
+                        <button type="button" class="cps-btn cps-btn-danger-outline" data-action="abort"><i class="fa-solid fa-stop"></i>中止生成</button>
+                        <button type="button" class="cps-btn cps-btn-primary cps-generate-btn" data-action="generate" title="一键生成（Ctrl+Enter）"><i class="fa-solid fa-bolt"></i>一键生成</button>
+                    </div>
+                </footer>
+            </section>
+            <section class="cps-pane cps-pane-wardrobe" id="cps-pane-wardrobe" hidden>
+                <div class="cps-wardrobe-scroll" id="cps-wardrobe-root"></div>
+            </section>
+            <section class="cps-pane cps-pane-settings" id="cps-pane-settings" hidden>
+                <div class="cps-settings-scroll" id="cps-settings-root"></div>
+            </section>
+        </main>
+    </div>
+</div>`;
+}

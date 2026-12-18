@@ -107,9 +107,13 @@ function openDatabase() {
             }
         };
         request.onblocked = () => {
+            dbPromise = null;
             reject(new Error('IndexedDB 升级被另一个页面占用，请关闭其他酒馆页面后重试。'));
         };
-        request.onerror = () => reject(request.error || new Error('IndexedDB 打开失败。'));
+        request.onerror = () => {
+            dbPromise = null;
+            reject(request.error || new Error('IndexedDB 打开失败。'));
+        };
         request.onsuccess = () => {
             const db = request.result;
             db.onversionchange = () => {

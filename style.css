@@ -65,7 +65,7 @@
     --cps-shadow-soft: 0 10px 28px rgba(58, 46, 26, 0.12);
 }
 
-html,
+html.cps-body-lock,
 body.cps-body-lock {
     overflow: hidden !important;
 }
@@ -682,7 +682,7 @@ body.cps-body-lock .cps-overlay {
     font-size: 12px;
     line-height: 1.4;
     outline: none;
-    transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .cps-input:focus,
@@ -12045,5 +12045,568 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 
     .cps-extract-actions {
         grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1.05fr);
+    }
+}
+
+/* ==========================================================================
+   UI Reshape: Minimalist Obsidian-Glass & Warm-Ivory Design System
+   + Spring Micro-Animations + Mobile Thermal/GPU Relief
+   Preserves all DOM/action contracts, z-index tiers, light-theme contrast
+   (>= 4.5, zero background transitions on form controls), anti-flatten flex
+   guards, and mobile 100dvh ergonomics.
+   ========================================================================== */
+
+.cps-overlay,
+.cps-modal-overlay,
+.cps-dialog-overlay,
+.cps-toast-stack,
+.cps-ac-popup {
+    --cps-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
+    --cps-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --cps-glass-surface: rgba(14, 18, 27, 0.86);
+    --cps-glass-card: rgba(19, 25, 37, 0.78);
+    --cps-glass-elevated: rgba(24, 32, 47, 0.88);
+    --cps-glass-border: rgba(255, 255, 255, 0.075);
+    --cps-glass-border-strong: rgba(255, 255, 255, 0.13);
+    --cps-glass-highlight: rgba(255, 255, 255, 0.055);
+    --cps-accent: #e8aa62;
+    --cps-accent-strong: #f6c78c;
+    --cps-accent-glow: rgba(232, 170, 98, 0.24);
+    --cps-teal: #74d3c5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
+
+.cps-overlay.cps-theme-light,
+.cps-light-theme .cps-dialog-overlay,
+.cps-light-theme .cps-modal-overlay,
+.cps-light-theme .cps-toast-stack,
+.cps-light-theme .cps-ac-popup {
+    --cps-glass-surface: rgba(249, 246, 240, 0.92);
+    --cps-glass-card: rgba(255, 253, 249, 0.88);
+    --cps-glass-elevated: rgba(244, 239, 230, 0.94);
+    --cps-glass-border: rgba(94, 74, 48, 0.12);
+    --cps-glass-border-strong: rgba(94, 74, 48, 0.22);
+    --cps-glass-highlight: rgba(255, 255, 255, 0.84);
+    --cps-accent: #b8682e;
+    --cps-accent-strong: #924e1d;
+    --cps-accent-glow: rgba(184, 104, 46, 0.2);
+}
+
+/* ---- Minimalist Scrollbars & Clean Focus Rings ---- */
+
+.cps-overlay ::-webkit-scrollbar,
+.cps-dialog ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+.cps-overlay ::-webkit-scrollbar-track,
+.cps-dialog ::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.cps-overlay ::-webkit-scrollbar-thumb,
+.cps-dialog ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+}
+
+.cps-overlay ::-webkit-scrollbar-thumb:hover,
+.cps-dialog ::-webkit-scrollbar-thumb:hover {
+    background: rgba(232, 170, 98, 0.42);
+}
+
+.cps-overlay.cps-theme-light ::-webkit-scrollbar-thumb,
+.cps-light-theme .cps-dialog ::-webkit-scrollbar-thumb {
+    background: rgba(94, 74, 48, 0.18);
+}
+
+.cps-overlay.cps-theme-light ::-webkit-scrollbar-thumb:hover,
+.cps-light-theme .cps-dialog ::-webkit-scrollbar-thumb:hover {
+    background: rgba(184, 104, 46, 0.38);
+}
+
+.cps-input:focus-visible,
+.cps-select:focus-visible,
+.cps-textarea:focus-visible,
+.cps-code-editor:focus-visible {
+    outline: none;
+    border-color: var(--cps-accent);
+    box-shadow: 0 0 0 2px var(--cps-accent-glow);
+}
+
+/* ---- Host entry card polish ---- */
+
+.cps-settings-card {
+    border-radius: 14px;
+    border: 1px solid rgba(232, 170, 98, 0.22);
+    background: linear-gradient(145deg, rgba(21, 27, 39, 0.82), rgba(13, 17, 26, 0.9));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+    transition: border-color 180ms ease, transform 240ms var(--cps-spring);
+}
+
+.cps-settings-card:hover {
+    border-color: rgba(232, 170, 98, 0.42);
+}
+
+/* ---- Backdrop & Glass Shell (Desktop) ---- */
+
+.cps-overlay {
+    background:
+        radial-gradient(ellipse 60% 42% at 14% 6%, rgba(232, 170, 98, 0.11), transparent 56%),
+        radial-gradient(ellipse 50% 42% at 88% 92%, rgba(116, 211, 197, 0.08), transparent 56%),
+        rgba(4, 6, 11, 0.64);
+    backdrop-filter: blur(10px) saturate(130%);
+    -webkit-backdrop-filter: blur(10px) saturate(130%);
+}
+
+.cps-overlay.cps-theme-light {
+    background:
+        radial-gradient(ellipse 60% 42% at 14% 6%, rgba(208, 134, 72, 0.11), transparent 56%),
+        radial-gradient(ellipse 50% 42% at 88% 92%, rgba(62, 148, 138, 0.08), transparent 56%),
+        rgba(28, 22, 15, 0.36);
+}
+
+.cps-shell {
+    border: 1px solid var(--cps-glass-border-strong);
+    border-radius: 20px;
+    background: var(--cps-glass-surface);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    box-shadow:
+        0 28px 84px rgba(0, 0, 0, 0.52),
+        inset 0 1px 0 var(--cps-glass-highlight);
+    transform: translateY(14px) scale(0.978);
+    transition:
+        opacity 200ms var(--cps-ease-out),
+        transform 340ms var(--cps-spring);
+}
+
+.cps-overlay.cps-theme-light .cps-shell {
+    box-shadow:
+        0 24px 72px rgba(48, 36, 20, 0.18),
+        inset 0 1px 0 var(--cps-glass-highlight);
+}
+
+/* ---- Translucent Header, Tabs & Actionbar ---- */
+
+.cps-header {
+    background: var(--cps-glass-elevated);
+    border-bottom: 1px solid var(--cps-glass-border);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+}
+
+.cps-brand-mark {
+    border-color: rgba(232, 170, 98, 0.28);
+    background: radial-gradient(circle at 30% 25%, rgba(232, 170, 98, 0.22), rgba(20, 26, 38, 0.88));
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: transform 280ms var(--cps-spring), box-shadow 200ms ease;
+}
+
+.cps-brand:hover .cps-brand-mark {
+    transform: rotate(10deg) scale(1.06);
+    box-shadow: 0 6px 16px var(--cps-accent-glow);
+}
+
+.cps-tabs {
+    background: rgba(8, 11, 18, 0.5);
+    border: 1px solid var(--cps-glass-border);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.cps-overlay.cps-theme-light .cps-tabs {
+    background: rgba(214, 204, 188, 0.42);
+    box-shadow: inset 0 1px 2px rgba(58, 46, 26, 0.07);
+}
+
+.cps-tab {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+        color 150ms ease,
+        transform 220ms var(--cps-spring),
+        box-shadow 180ms ease;
+}
+
+.cps-tab:active {
+    transform: scale(0.96);
+}
+
+.cps-tab.is-active {
+    box-shadow: 0 3px 12px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.cps-sidebar {
+    background: var(--cps-glass-card);
+    border-right: 1px solid var(--cps-glass-border);
+}
+
+.cps-actionbar {
+    background: var(--cps-glass-elevated);
+    border-top: 1px solid var(--cps-glass-border);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+}
+
+/* ---- Minimalist Elevated Cards & Settings Sections ---- */
+
+.cps-card,
+.cps-settings-section {
+    border: 1px solid var(--cps-glass-border);
+    border-radius: 16px;
+    background: var(--cps-glass-card);
+    box-shadow:
+        0 6px 20px rgba(0, 0, 0, 0.14),
+        inset 0 1px 0 var(--cps-glass-highlight);
+    transition: border-color 180ms ease, box-shadow 200ms ease;
+}
+
+.cps-overlay.cps-theme-light .cps-card,
+.cps-overlay.cps-theme-light .cps-settings-section {
+    box-shadow:
+        0 4px 16px rgba(58, 46, 26, 0.06),
+        inset 0 1px 0 var(--cps-glass-highlight);
+}
+
+/* ---- Spring Buttons & Primary CTA ---- */
+
+.cps-btn,
+.cps-icon-btn,
+.cps-header-btn,
+.cps-tool,
+.cps-filter-chip,
+.cps-cat-chip,
+.cps-source-tab,
+.cps-wardrobe-tab,
+.cps-history-filter-chip,
+.cps-rr-chip {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+        transform 220ms var(--cps-spring),
+        border-color 160ms ease,
+        color 150ms ease,
+        box-shadow 180ms ease,
+        opacity 150ms ease;
+}
+
+.cps-btn:hover:not(:disabled),
+.cps-header-btn:hover:not(:disabled),
+.cps-icon-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+}
+
+.cps-btn:active:not(:disabled),
+.cps-header-btn:active:not(:disabled),
+.cps-icon-btn:active:not(:disabled),
+.cps-tool:active:not(:disabled),
+.cps-filter-chip:active,
+.cps-cat-chip:active,
+.cps-source-tab:active,
+.cps-wardrobe-tab:active {
+    transform: scale(0.96);
+}
+
+.cps-btn-primary,
+.cps-generate-btn {
+    background: linear-gradient(135deg, var(--cps-accent-strong), var(--cps-accent));
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow: 0 5px 18px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.cps-btn-primary:hover:not(:disabled),
+.cps-generate-btn:hover:not(:disabled) {
+    filter: brightness(1.05);
+    box-shadow: 0 8px 22px var(--cps-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.cps-progress-fill,
+.cps-live-fill {
+    transition: width 260ms var(--cps-ease-out);
+}
+
+/* ---- Tag Capsules, Tiles & 3:4 Gallery Cards ---- */
+
+.cps-cap,
+.cps-tag-tile {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+        transform 220ms var(--cps-spring),
+        border-color 160ms ease,
+        box-shadow 180ms ease;
+}
+
+.cps-cap:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+
+.cps-cap:active {
+    transform: scale(0.95);
+}
+
+.cps-tag-tile:hover {
+    transform: translateY(-2px);
+    border-color: rgba(232, 170, 98, 0.44);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.18);
+}
+
+.cps-tag-tile:active {
+    transform: scale(0.97);
+}
+
+.cps-character-card,
+.cps-outfit-card,
+.cps-history-card {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    border-color: var(--cps-glass-border);
+    box-shadow: 0 5px 16px rgba(0, 0, 0, 0.16);
+    transition:
+        transform 260ms var(--cps-spring),
+        border-color 180ms ease,
+        box-shadow 220ms ease;
+}
+
+.cps-character-card:hover,
+.cps-outfit-card:hover,
+.cps-history-card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(232, 170, 98, 0.52);
+    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(232, 170, 98, 0.16);
+}
+
+.cps-character-card:active,
+.cps-outfit-card:active,
+.cps-history-card:active {
+    transform: scale(0.98);
+}
+
+/* ---- Refined Entrance Animations (Compositor-Only) ---- */
+
+.cps-view:not([hidden]) {
+    animation: cps-panel-enter 220ms var(--cps-ease-out) both;
+}
+
+.cps-dialog-overlay,
+.cps-modal-overlay {
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+.cps-dialog {
+    border: 1px solid var(--cps-glass-border-strong);
+    background: var(--cps-glass-surface);
+    backdrop-filter: blur(18px) saturate(135%);
+    -webkit-backdrop-filter: blur(18px) saturate(135%);
+    box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48), inset 0 1px 0 var(--cps-glass-highlight);
+    animation: cps-spring-in 260ms var(--cps-spring) both;
+}
+
+.cps-toast {
+    backdrop-filter: blur(14px) saturate(130%);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    border: 1px solid var(--cps-glass-border-strong);
+    animation: cps-spring-in 240ms var(--cps-spring) both;
+}
+
+.cps-ac-popup:not([hidden]) {
+    border: 1px solid var(--cps-glass-border-strong);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+    animation: cps-pop-in 180ms var(--cps-spring) both;
+}
+
+.cps-lightbox-img {
+    animation: cps-zoom-in 240ms var(--cps-spring) both;
+}
+
+@keyframes cps-panel-enter {
+    from {
+        opacity: 0;
+        transform: translateY(5px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes cps-spring-in {
+    from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.968);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes cps-pop-in {
+    from {
+        opacity: 0;
+        transform: translateY(4px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes cps-zoom-in {
+    from {
+        opacity: 0;
+        transform: scale(0.94);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+/* ---- Smooth Scroll Containment (All Devices) ---- */
+
+.cps-body,
+.cps-dialog-body,
+.cps-sidebar,
+.cps-tag-grid,
+.cps-wardrobe-grid,
+.cps-history-grid,
+.cps-packs-list,
+.cps-extract-list,
+.cps-extract-table-list,
+.cps-random-rule-list {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+/* ---- Off-Screen Paint Skipping (CPU & Battery Relief) ---- */
+
+.cps-tag-tile,
+.cps-pack-row,
+.cps-extract-check-row,
+.cps-random-rule-row {
+    content-visibility: auto;
+    contain: layout style paint;
+    contain-intrinsic-size: auto 44px;
+}
+
+.cps-character-card,
+.cps-outfit-card,
+.cps-history-card {
+    content-visibility: auto;
+    contain: layout style paint;
+    contain-intrinsic-size: auto 240px;
+}
+
+/* ---- Mobile Adaptation & Thermal / GPU Relief ---- */
+
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+    /* Strip GPU-heavy Gaussian blur & multi-stop backdrop gradients to prevent phone heating */
+    .cps-overlay,
+    .cps-shell,
+    .cps-header,
+    .cps-actionbar,
+    .cps-dialog,
+    .cps-dialog-overlay,
+    .cps-modal-overlay,
+    .cps-toast {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+    }
+
+    .cps-overlay {
+        background: rgba(4, 6, 11, 0.78);
+    }
+
+    .cps-overlay.cps-theme-light {
+        background: rgba(28, 22, 15, 0.42);
+    }
+
+    .cps-shell,
+    .cps-dialog {
+        background: var(--cps-bg);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+    }
+
+    .cps-header,
+    .cps-actionbar {
+        background: var(--cps-panel-2, var(--cps-panel));
+    }
+
+    .cps-card,
+    .cps-settings-section,
+    .cps-sidebar {
+        background: var(--cps-panel);
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+    }
+
+    .cps-overlay.cps-theme-light .cps-card,
+    .cps-overlay.cps-theme-light .cps-settings-section {
+        box-shadow: 0 2px 8px rgba(58, 46, 26, 0.06);
+    }
+
+    /* Disable hover lifts & filter repaints on touch devices; keep crisp active press */
+    .cps-btn:hover:not(:disabled),
+    .cps-header-btn:hover:not(:disabled),
+    .cps-icon-btn:hover:not(:disabled),
+    .cps-cap:hover,
+    .cps-tag-tile:hover,
+    .cps-character-card:hover,
+    .cps-outfit-card:hover,
+    .cps-history-card:hover,
+    .cps-brand:hover .cps-brand-mark {
+        transform: none;
+        filter: none;
+    }
+
+    .cps-character-card,
+    .cps-outfit-card,
+    .cps-history-card {
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+    }
+
+    /* Shorten entrance animations so touch transitions stay snappy with minimal frames */
+    .cps-view:not([hidden]) {
+        animation-duration: 150ms;
+    }
+
+    .cps-dialog,
+    .cps-toast {
+        animation-duration: 170ms;
+        animation-timing-function: var(--cps-ease-out);
+    }
+
+    /* Safe-area insets for notched / gesture-bar phones */
+    .cps-header {
+        padding-top: max(8px, env(safe-area-inset-top));
+    }
+
+    .cps-actionbar,
+    .cps-dialog-footer {
+        padding-bottom: max(10px, env(safe-area-inset-bottom));
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cps-shell,
+    .cps-view,
+    .cps-dialog,
+    .cps-toast,
+    .cps-ac-popup,
+    .cps-lightbox-img,
+    .cps-btn,
+    .cps-tab,
+    .cps-cap,
+    .cps-tag-tile,
+    .cps-character-card,
+    .cps-outfit-card,
+    .cps-history-card {
+        animation: none !important;
+        transition: none !important;
+        transform: none !important;
     }
 }

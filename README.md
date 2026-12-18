@@ -9,7 +9,14 @@ SillyTavern 纯前端 UI 扩展，不执行 `npm install`，不需要 Webpack / 
 >
 > 默认档案、固定提示词面板、尺寸预设会保留，方便导入后马上出图。仓库自带的 `packs/` 只存放可选词库包，**不会**在启动时写入标签库。
 
-当前扩展版本：**1.2.0**（`manifest.json`）。
+当前扩展版本：**1.3.0**（`manifest.json`）。
+
+### v1.3.0 更新亮点
+
+- **界面极简高质感重塑与轻量动效**：暗黑（Obsidian-Glass）与亮色（Warm-Ivory）双主题视觉统一，精细化滚动条、焦点环与字体抗锯齿；新增纯合成层（`transform` / `opacity`）弹簧入场与按压微动效，保持高帧率同时尊重 `prefers-reduced-motion`。
+- **手机端 GPU / 发热减负**：移动端与触控设备自动剥离高开销 `backdrop-filter` 毛玻璃与多层径向渐变、简化阴影层级，并为画廊与长列表启用 `content-visibility: auto`、`contain: layout style paint` 及 `touch-action: manipulation`，降低长时间使用时的掉帧与发热。
+- **UI 层模块化拆分（零构建原生 ESM）**：将原 `src/ui.js`（12,114 行）按功能拆分为 `src/ui/` 下 11 个独立 ES Module（`ui.js` 瘦身至 5,431 行），仍保持零依赖、零构建，刷新酒馆即可生效。
+- **快捷键与多项稳定性修复**：新增 `Ctrl/Cmd + Enter` 快捷出图；修复宿主页面滚动锁（`html.cps-body-lock`）、扩展卡片状态文字、弹窗 `Esc` 误关工作台、IndexedDB 阻塞/报错后无法重试、`boot()` 失败锁死、`destroy()` 监听器与 ObjectURL 泄漏、以及亮色主题 API 配置下拉对比度等 8 项问题。
 
 
 
@@ -484,6 +491,7 @@ WebSocket 不经过普通 CORS 预检，但如果 `ws://.../ws` 失败，扩展�
 - **标签工作台侧栏默认收起 + 覆盖式抽屉**：`<= 768px` 打开工作台或切到标签工作台时左侧「提示词预设」默认收起（不沿用桌面展开状态），主编辑区占满 100% 宽度；点顶栏 `«` 按钮侧栏以覆盖式抽屉从左侧滑出（半透明暗色遮罩 + 抽屉右上角 `×`），不再挤压右侧布局；点遮罩、关闭按钮、载入预设、切换页签或跨断点都会自动收起；工具栏按钮在 390px 下整齐换行无横向溢出。
 - **角色与衣柜顶栏紧凑化（1.2.0 合并为单行）**：`<= 768px` 顶栏为 52px 单行——左侧分段胶囊 `角色预设 (N)` / `服装预设 (N)` 占满剩余宽度（不再显示统计长文本，改由页签计数承担），右侧 `提取` 紧凑按钮；筛选条单行横滑、搜索框全宽 + 操作按钮组分行、3:4 卡片固定 2 列、底部快捷出图工作台折叠为吸底极简栏。桌面端 `> 768px` 顶栏同样合并为约 50px 单行（分段胶囊 + 统计文字 + `从世界书 / 数据库提取` 按钮），角色为 0 时只保留单个居中空状态卡。
 - **手机端全页面深度适配（1.2.0，`<= 768px`）**：工作台 `100vw × 100dvh` + safe-area、禁止横向滚动、输入字体 ≥ 15px、按钮触控高度 ≥ 36px、顶栏约 50px；标签工作台工具栏改为单行横滑胶囊（`剧情生词` / `随机 Tag` / `翻译 Tag` / `清空禁用` 等优先出现在首屏），快捷翻译栏改为全宽单行条，中文对照栏 `max-height: 88px` 内部滚动，分类栏单行横滑，底部操作栏吸底；提取弹窗真全屏三段式（头/可滚动 body/底栏），目标风格 `2×2`，列胶囊与模式分段高度 ≥ 30px，防重预览卡片上下分层（徽章在策略选择器上方）；其余弹窗 `width: calc(100vw - 24px); max-height: 90dvh` 且三段 Flex 可滚动；自定义下拉浮层按 `window.visualViewport` 剩余空间自动翻转/限高。
+- **手机端 GPU / 发热减负与轻量化动效（1.3.0）**：在 `<= 768px` 或粗指针触控设备（`(hover: none) and (pointer: coarse)`）下自动关闭所有 `backdrop-filter` 模糊合成层与多层径向渐变、阴影降为单层轻阴影，对卡片画廊与滚动列表子项启用 `content-visibility: auto` 与 `contain: layout style paint` 跳过屏外重绘；统一加上 `touch-action: manipulation` 与 `-webkit-tap-highlight-color: transparent` 消除点击延迟与闪烁，并将动效压缩为 150–170ms 纯合成层过渡。
 - **桌面端标签工作台工具栏（1.2.0）**：工具栏拆为两组（主工具 + 清空/显示组），中间竖分隔线，按钮/模式胶囊/勾选开关统一 30px 暖咖色胶囊高度；`快捷翻译` 独立为工具栏下方全宽单行条（输入框自适应宽 + `译入` 按钮）；标签库工具条 `尺寸` 与下拉内联对齐，所有工具控件统一 30px 高度。
 - **副 API 地址下方空白修复**：修正纵向 Flex 中 `flex-basis: 320px` 被当作高度导致的约 200px 空白（同类 `.cps-style-options-4` 一并修复），预览行与「路径模式」间距约 12px。
 - **搜索框结构统一**：所有搜索框使用 `.cps-searchbox`（放大镜绝对定位在输入框左侧内部，`padding-left` 预留位置）；横向搜索行用 `.cps-searchbox-row` / `.cps-wardrobe-search-row` / `.cps-wardrobe-toolbar-right` / `.cps-library-searchbar` / `.cps-extract-row` 包裹，`.cps-searchbox` 基础规则为 `flex: 0 1 auto; height: auto`、只在横向搜索行内伸展。**不要把 `.cps-searchbox` 直接放进纵向 Flex 容器（如 `.cps-detail-block`、`.cps-side-tools`）**，否则旧写法 `flex: 1 1 180px` 会把 flex-basis 当作高度、把搜索框撑成 180px 高（放大镜落到输入框下方并留出大块空白）；「角色详情 → 所有服装（衣柜混搭）」已改写为 `.cps-searchbox-row.cps-detail-mix-search` 并带实时计数 `N / M 件`。
@@ -520,8 +528,21 @@ st-comfy-prompt-studio/
     ├── tagImport.js           # 文本/CSV/JSON/WeiLin JSON/SQL 词库解析与格式识别
     ├── packManager.js         # 词库包清单、镜像 URL、GitHub 树拉取与错误提示
     ├── stIntegration.js       # 聊天读取、generateQuietPrompt、插图、统一 AI 调度（requestAiCompletion）、副 API URL 规范化 / 拉取模型 / 错误分类 / 测试连接
+    ├── combobox.js            # 自定义可搜索下拉与 body 挂载浮层（#cps-combo-popover）
     ├── uiKit.js               # 对话框/Toast/文件下载/Canvas 缩略图（createImageThumbnail）等原生 DOM 小工具
-    └── ui.js                  # 主弹窗、三个主标签页（工作台 / 角色与衣柜 / 出图设置）、全部事件与生成流程
+    ├── ui.js                  # PromptStudioApp 核心生命周期、主弹窗事件分发、提示词工作台与出图生成主流程
+    └── ui/                    # 1.3.0 拆分的 11 个 UI 功能子模块（通过原型混入零构建挂载）
+        ├── helpers.js         # 公共 DOM/HTML 转义、文本截断、人衣词检测、错误格式化等工具
+        ├── shellTemplate.js   # 主弹窗外壳、三标签页骨架与底栏 HTML 模板
+        ├── presets.js         # 侧栏提示词预设列表、搜索排序、新建/载入/重命名/删除
+        ├── backup.js          # 全量 JSON 备份导出/恢复与清空生图历史
+        ├── autocomplete.js    # 提示词输入自动匹配浮层、键盘导航、IME 组合态保护与回填
+        ├── packs.js           # 本地/远程词库包管理、镜像切换与按需安装/卸载对话框
+        ├── history.js         # 生图历史图库、筛选胶囊、历史详情弹窗、归类与参数复用
+        ├── randomRulesDialog.js # 随机抽签规则对话框、内置/自定义模板管理与 NSFW 联动
+        ├── extractWizard.js   # 世界书 / shujuku 数据库人物与服装提取向导及防重预览
+        ├── wardrobe.js        # 角色预设、角色卡绑定、衣柜混搭、服装详情/纯服装生图、标签库服饰映射、快捷出图工作台与图片灯箱
+        └── settings.js        # 出图设置面板渲染、ComfyUI 连接状态与全局 AI / 副 API 配置
 ```
 
 没有服务端组件、没有构建步骤、没有 npm 依赖。
@@ -584,7 +605,7 @@ st-comfy-prompt-studio/
 
 以下结果均为实际运行记录；联调脚本放在工作区 `.research/`（不属于扩展仓库，不会随 GitHub 安装下发）。
 
-- **语法检查**：`index.js` 与 `src/*.js` 共 20 个 ES Module 全部通过 `node --check`。
+- **模块构成（1.3.0）**：`index.js`、`src/*.js`（19 个）与 `src/ui/*.js`（11 个）共 **31 个 ES Module**；下方联调记录以 1.2.0 / 1.3.0 拆分前批次（73/73 步全过）为基线，完整 1.3.0 拆分后请在本地运行 `node .research/cps-core.test.mjs` 与 `node .research/cps-browser-test.mjs` 复测。
 - **纯逻辑单测**：`node .research/cps-core.test.mjs` → `CORE TESTS PASS`（提示词解析/权重/禁用/序列化、工作流校验与自动绑定、占位符类型保持、触发器、LoRA 计划、`/object_info` 解析、`TaskQueue` 并发上限、`profileManager` 空工作流起点；`tagImport` 格式识别与解析：真实 WeiLin `tags_2025_03_31.sql` 3926 行 / 10 分类、NSFW 词库 161 行、Danbooru 分卷 2000 行，多行 `INSERT` / 反引号 / 转义 / 注释 / 中英文写反保护 / 通用表与位置插入，WeiLin JSON 包装、嵌套分类树、字典、DB dump；`packManager` 的三种镜像 URL 拼接、GitHub 树解析、本地优先合并与清单校验；`randomRules` 分类语义识别（含 `bulk` 名称与 >3000 条判定、`nsfw` 名称正则）、4 个内置模板配比、同名语义分类均分、无对应分类跳过、NSFW 开关分配 1~2 个、旧配置迁移 `legacy_custom`、模板 CRUD / 重命名 / 复制 / 删除内置抛错、`prepareRandomRules` 自动填充与定制保留、NSFW 剥离、常用防雷词去重；`randomPickTags` 的 NSFW 门控与 `avoidTags`；`profileManager` 的随机规则迁移与 `ui.autoMatch === true`；`tagAutocomplete` 的索引 bulk 判定、词段分析与前导括号、空格/下划线/单词边界/子串/中文/bulk 排序、`limit 40`、回填替换/自动补逗号/保留括号与换行；以及本轮新增的 `editorGlossary` 反查（权重/禁用/未收录/LoRA 识别与摘要）、`wardrobe`（8 部位分类、人衣校验词表、混搭拼接、推荐服装、筛选、同名合并 append/overwrite、标签库只读映射不修改原数组）、`extractPrompts`（4 种风格提示词特征、拆散件开关、JSON 容错解析与归一化、风格转换提示词与解析）、`loreDatabaseAdapter`（世界书名称收集/条目归一化/host 与 `/api/worldinfo/get` 回退、shujuku 三层只读与错误回退、`sheet_*` 多形态解析、智能选表与跳过原因、行预览、性别过滤/长剧情列排除/行子集/字数预算截断）；以及全局 AI / 副 API 调度：URL 规范化（带/不带 `/v1`、完整 `/v1/chat/completions`、`/models`、`/v1beta/openai`、`none`/`v1` 模式、`preferredStyle` 候选顺序、非法输入）、接口预览文案、模型列表多形态解析与去重排序、路由描述 `describeAiRoute`、`normalizeTranslationSettings` 与 `mergeDefaults` 旧设置迁移不丢 Key、fake fetch 验证副 API 模式不调用 `generateQuietPrompt` 且请求体/鉴权正确、LLM 模式只调用 `generateQuietPrompt`、401 关闭回退抛错 / 开启回退调 ST 并触发 `onFallback`、自动探测 404 回退并触发 `onPathResolved('none')`、`fetchModelList` 404 回退与 `autoResolved`、401 与 CORS 错误分类、`testAiConnection` 的 `label`；以及 API 配置档案：默认 `api_default` 与 15 字段、`normalizeApiProfile` 别名映射与 clamp、旧设置迁移保留旧 Key/模型/缓存、保存同步、新建/切换/重命名/同名报错、单配置与全部配置导出、导入生成新 id 与名称去重并写入 live translation、缺 profile 抛错、删除 active 回退、`replaceSettings` 保留 profiles 与旧备份迁移；第九次更新新增纯服装提示词 `buildOutfitOnlyPrompt`（`moss` 与 `tag/anima/nai` 两套精确正负面）、`THUMBNAIL_SPEC`、`normalizeBoundLora(s)` 去重与字段规范化、`normalizeCharacter` / `normalizeOutfit` 新字段保留、`normalizeExtractPrefs` 默认值与 `saveExtractPrefs` 深合并读写、`saveActiveProfileNow()` 写入 `updatedAt`、档案 A/B 的模型/采样/调度器/VAE/CLIP/宽高/步数/CFG/种子与两个 LoRA 兼容开关隔离、`replaceSettings` 迁移 `extractPrefs` 并保留 `profiles[].gen/updatedAt`；第十一次更新新增 `MOSS_EXTRACTION_RULES`（6 条）与 MOSS 系统提示词关键词及 Tag/Anima/NAI 隔离、`normalizeMossSegment/Outfit/Appearance`、`stripOutfitWearingText`、`sanitizeOutfitPromptForPure`、`endsWithWearing`、`composePureOutfitPrompt`、`composeWardrobeWritePrompt`（外貌 + 单件/两件/三件、纯服装替换/追加、空编辑区、末尾已 `wearing`、去重、已有外貌、无关既有文本、Tag 逗号回退、原 `outfit.prompt` 不被修改）、`buildOutfitOnlyMossPrompt` 与 `promptOverride`，以及 `buildOutfitOnlyPrompt` 新平铺模板断言）。
 - **第十二次更新新增单测**：`normalizeCharacter` 保留 `boundCardKey` / `boundCardName` 且旧数据为空串、`normalizeStCardKey` / `buildStCardKey` / `countUnboundCharacters`、`filterCharacters` 按 `cardKey`（精确 / `__unbound__` / 空 / `all`）、`mergeCharacterWithExisting` overwrite 保留绑定、`story` 来源类型、`buildStoryPromptSystemPrompt` / `buildStoryPromptUserPrompt` 关键区块与 JSON 契约、`parseStoryPromptResponse`（去人称 `She wears` / `wearing … on her body`、非法 `newOutfitCategory` 兜底、空数组）、fake `SillyTavern.getContext` 下 `getActiveStCardInfo`（`card:${avatar}` / 无 avatar 回退 `card:${name}` / 群聊 `group:42` / 空上下文）与 `subscribeStCardChanges`（`chat_changed`、`character_selected`、解绑后不再触发）。
 - **manifest 校验**：`validate-extension-manifest.mjs` → `pass: true`，0 错误 / 0 警告。
