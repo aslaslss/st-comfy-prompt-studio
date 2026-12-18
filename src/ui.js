@@ -2787,7 +2787,7 @@ export class PromptStudioApp {
         const textarea = this.root?.querySelector('#cps-editor-text');
         if (textarea) textarea.value = this.editorText;
         this.syncQuickEditorText();
-        this.renderDirectorBlocks?.();
+        if (!skipSlotSync) this.renderDirectorBlocks?.();
         this.renderCapsules();
         this.updateEditorMeta();
         this.refreshLibrarySelection();

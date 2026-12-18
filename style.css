@@ -13046,11 +13046,12 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
 
 @media (max-width: 480px) {
     .cps-header {
-        gap: 6px;
+        gap: 4px;
         padding: 6px 6px;
     }
 
-    .cps-brand {
+    .cps-header .cps-brand {
+        flex: 0 0 auto;
         gap: 0;
     }
 
@@ -13061,22 +13062,27 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
         border-radius: 8px;
     }
 
-    .cps-tabs {
+    .cps-header .cps-tabs {
+        flex: 0 0 auto;
         padding: 2px;
         gap: 0;
     }
 
-    .cps-tab {
-        padding: 6px 8px;
+    .cps-header .cps-tab {
+        padding: 5px 7px;
         font-size: 10.5px;
+    }
+
+    .cps-header-actions {
+        gap: 2px;
     }
 
     .cps-header-actions .cps-icon-btn,
     .cps-header-btn {
-        min-width: 28px;
-        min-height: 28px;
-        width: 28px;
-        height: 28px;
+        min-width: 26px;
+        min-height: 26px;
+        width: 26px;
+        height: 26px;
         padding: 0;
     }
 }
@@ -13818,16 +13824,26 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
         flex-wrap: nowrap;
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
-        padding: 8px 12px;
+        padding: 8px 10px;
     }
 
     .cps-director-toolbar .cps-tool-group {
         display: contents;
     }
 
+    .cps-director-toolbar .cps-split-btn {
+        flex: 0 0 auto;
+        display: inline-flex;
+        flex-direction: row;
+    }
+
+    .cps-director-toolbar .cps-split-btn .cps-tool {
+        order: 0 !important;
+    }
+
     .cps-director-cmdbar {
         flex-wrap: wrap;
-        padding: 8px 12px;
+        padding: 8px 10px;
     }
 
     .cps-director-cmdbar #cps-quick-zh {
@@ -13847,14 +13863,25 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
 
     .cps-dir-popover,
     .cps-dir-popover.is-wide {
+        position: fixed !important;
         left: 12px !important;
         right: 12px !important;
-        top: 50% !important;
-        transform: translateY(-50%);
+        top: auto !important;
+        bottom: max(14px, env(safe-area-inset-bottom)) !important;
+        transform: none !important;
         width: calc(100vw - 24px) !important;
         max-width: calc(100vw - 24px) !important;
-        max-height: 75dvh !important;
+        max-height: 70dvh !important;
+        background: #141926 !important;
+        border: 1px solid rgba(255, 255, 255, 0.18) !important;
+        box-shadow: 0 -8px 36px rgba(0, 0, 0, 0.56) !important;
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
+    }
+
+    .cps-dir-popover.is-light {
+        background: #ffffff !important;
+        border-color: rgba(15, 23, 42, 0.14) !important;
+        box-shadow: 0 -8px 32px rgba(15, 23, 42, 0.2) !important;
     }
 }
