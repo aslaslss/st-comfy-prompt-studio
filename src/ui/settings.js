@@ -500,7 +500,7 @@ export const settingsMethods = {
                 ${this.aiRoutingPanelHtml()}
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
-                        <label for="cps-translation-provider">当前预设服务模式</label>
+                        <label for="cps-translation-provider">AI 服务模式</label>
                         <select id="cps-translation-provider" class="cps-input cps-select" data-bind="translation.provider" data-bind-type="string">
                             <option value="api" ${selectedValue(tr.provider, 'api')}>副 API（OpenAI 兼容接口）</option>
                             <option value="llm" ${selectedValue(tr.provider, 'llm')}>酒馆当前 LLM</option>

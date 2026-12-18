@@ -45,6 +45,18 @@ export function uiDefaults() {
         wardrobeQuickCollapsed: false,
         historyCharacterFilter: 'all',
         activeCharacterTab: 'profile',
+        sidebarPresetTab: 'text',
+        tagScratch: [],
+        scratchMoveMode: 'append',
+        outfitRandomCount: 1,
+        outfitRandomPool: 'closet',
+        sceneRandomCount: 4,
+        sceneRandomMagic: false,
+        sceneRandomNsfw: false,
+        sceneRandomCats: [],
+        mossGlossaryCollapsed: false,
+        scenePresetTab: 'all',
+        outfitComboSubtab: 'closet',
     };
 }
 

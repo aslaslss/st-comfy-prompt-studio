@@ -102,6 +102,9 @@ import {
     saveOutfit,
     saveOutfits,
     deleteOutfit,
+    getOutfitCombos,
+    getFullCombos,
+    getScenePresets,
 } from './db.js';
 import {
     parseImportText,
@@ -390,6 +393,9 @@ export class PromptStudioApp {
         this.tagLookup = null;
         this.characters = [];
         this.outfits = [];
+        this.outfitCombos = [];
+        this.fullCombos = [];
+        this.scenePresets = [];
         this.historyRecords = [];
         this.wardrobeRenderUrls = [];
         this.pendingClassifyCharacterIds = [];
@@ -460,18 +466,24 @@ export class PromptStudioApp {
             try {
                 // Deliberately no default tag library or example workflow. The
                 // user imports their own data; only empty stores are opened.
-                const [categories, tags, presets, characters, outfits] = await Promise.all([
+                const [categories, tags, presets, characters, outfits, outfitCombos, fullCombos, scenePresets] = await Promise.all([
                     getCategories(),
                     getTags(),
                     getPromptPresets(),
                     getCharacters(),
                     getOutfits(),
+                    getOutfitCombos(),
+                    getFullCombos(),
+                    getScenePresets(),
                 ]);
                 this.categories = categories;
                 this.tags = tags;
                 this.presets = presets;
                 this.characters = characters;
                 this.outfits = outfits;
+                this.outfitCombos = outfitCombos;
+                this.fullCombos = fullCombos;
+                this.scenePresets = scenePresets;
                 this.rebuildTagIndex();
             } catch (error) {
                 dbError = error;
@@ -1146,25 +1158,115 @@ export class PromptStudioApp {
 
     updateEditorMeta() {
         if (!this.root) return;
-        const active = this.editorTags.filter((tag) => tag.weight > 0 && !tag.isLora).length;
-        const disabled = this.editorTags.filter((tag) => tag.weight <= 0).length;
-        const loras = this.editorTags.filter((tag) => tag.isLora).length;
-        const promptText = serializeTagsForPrompt(this.editorTags);
+        const scratch = this.directorSlots ? (Array.isArray(this.uiState().tagScratch) ? this.uiState().tagScratch : []) : [];
+        const finalPositive = this.buildFinalPositivePrompt ? this.buildFinalPositivePrompt() : serializeTagsForPrompt(this.editorTags);
+        const finalTags = parsePrompt(finalPositive || '');
+        const active = finalTags.filter((tag) => tag.weight > 0 && !tag.isLora).length;
+        // Disabled tags are filtered out of the final positive prompt, so count
+        // them from the editor tag list instead of the serialized final text.
+        const disabled = (this.editorTags || []).filter((tag) => Number(tag?.weight) <= 0 && !tag?.isLora).length;
+        const loras = finalTags.filter((tag) => tag.isLora).length;
+        const promptText = finalPositive || serializeTagsForPrompt(this.editorTags);
         const meta = this.root.querySelector('#cps-editor-meta');
         if (meta) {
-            meta.textContent = `${pluralTags(active)}参与出图${disabled ? ` · ${disabled} 个已禁用` : ''}${loras ? ` · ${loras} 个 LoRA 语法` : ''}`;
+            meta.textContent = `${pluralTags(active)}参与出图${disabled ? ` · ${disabled} 个已禁用` : ''}${loras ? ` · ${loras} 个 LoRA 语法` : ''}${scratch.length ? ` · 暂存 ${scratch.length} 个待移入` : ''}`;
+            meta.title = '统计口径与最终发往 ComfyUI 的正面提示词一致（含固定前置/后置词、@ 展开与单人锁锚点；暂存 Tag 未移入积木前不参与出图）。';
         }
         const count = this.root.querySelector('#cps-editor-count');
         if (count) {
-            count.textContent = `编辑区 ${this.editorTags.length} 项${this.editorTokensHint ? ` · ${this.editorTokensHint}` : ''}`;
+            count.textContent = `编辑区 ${this.editorTags.length} 项${scratch.length ? ` · 暂存 ${scratch.length} 项` : ''}${this.editorTokensHint ? ` · ${this.editorTokensHint}` : ''}`;
         }
         const token = this.root.querySelector('#cps-token-count');
         if (token) {
             const estimate = estimateTokens(promptText);
             token.textContent = `≈ ${estimate} tokens`;
-            token.title = '估算值：按字符/词长近似，不等同某个具体 CLIP tokenizer 的精确计数。';
+            token.title = '估算值：按最终发往 ComfyUI 的正面提示词近似，不等同某个具体 CLIP tokenizer 的精确计数。';
         }
+        this.renderScratchZone?.();
         this.renderGlossary();
+    }
+
+    buildMossSlotGlossaryItems() {
+        const slots = this.directorSlots || {};
+        const items = [];
+        const seen = new Set();
+        const slotLabel = (slot) => (slot === 'character' ? '角色' : slot === 'outfit' ? '服装' : '剧情');
+        const pushItem = (item) => {
+            if (!item.key || seen.has(item.key)) return;
+            seen.add(item.key);
+            items.push(item);
+        };
+        const lookup = this.tagLookup;
+        for (const slot of ['character', 'outfit', 'scene']) {
+            const text = String(slots[slot] || '').trim();
+            if (!text) continue;
+            for (const raw of text.split(/[,，;；\n]+/)) {
+                const phrase = raw.trim().replace(/^(?:wearing|dressed in|clad in)\s+/i, '').replace(/^[,.\s]+|[,.\s]+$/g, '').trim();
+                if (!phrase) continue;
+                const key = normalizeTagKey(phrase);
+                if (!key) continue;
+                const entry = lookup?.get?.(key);
+                if (entry) {
+                    const zh = entry.zh ? String(entry.zh) : '';
+                    pushItem({
+                        index: null, key, slot, phrase, text: phrase, en: entry.en || phrase, zh,
+                        translated: Boolean(zh), disabled: false, isLora: false, weight: 1, weightLabel: '',
+                        display: zh || phrase,
+                        title: zh ? `${zh} · ${entry.en || phrase} · 点击从${slotLabel(slot)}槽移除` : `标签库未收录：${phrase}`,
+                    });
+                    continue;
+                }
+                // Natural-language MOSS phrases rarely equal a raw tag: scan word n-grams
+                // (longest first, non-overlapping) so every library term still gets a Chinese chip.
+                const words = phrase.replace(/[^A-Za-z0-9\-' ]+/g, ' ').split(/\s+/).filter(Boolean);
+                const matched = [];
+                let i = 0;
+                while (i < words.length) {
+                    let hit = null;
+                    for (let len = Math.min(5, words.length - i); len >= 2; len -= 1) {
+                        const gram = words.slice(i, i + len).join(' ');
+                        const gEntry = lookup?.get?.(normalizeTagKey(gram));
+                        if (gEntry && gEntry.zh) {
+                            hit = { entry: gEntry, len };
+                            break;
+                        }
+                    }
+                    if (hit) {
+                        matched.push(hit.entry);
+                        i += hit.len;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if (!matched.length) {
+                    for (const word of words) {
+                        if (word.length < 3) continue;
+                        const wEntry = lookup?.get?.(normalizeTagKey(word));
+                        if (wEntry && wEntry.zh) matched.push(wEntry);
+                    }
+                }
+                if (matched.length) {
+                    for (const mEntry of matched) {
+                        const en = String(mEntry.en || '').trim();
+                        if (!en) continue;
+                        pushItem({
+                            index: null, key: normalizeTagKey(en), slot, phrase: en, text: en, en, zh: String(mEntry.zh),
+                            translated: true, disabled: false, isLora: false, weight: 1, weightLabel: '',
+                            display: String(mEntry.zh),
+                            title: `${mEntry.zh} · ${en}（来自${slotLabel(slot)}槽短语，点击从槽内移除）`,
+                        });
+                    }
+                    continue;
+                }
+                pushItem({
+                    index: null, key, slot, phrase, text: phrase, en: phrase, zh: '',
+                    translated: false, disabled: false, isLora: false, weight: 1, weightLabel: '',
+                    display: truncateText(phrase, 26),
+                    title: `标签库未收录：${phrase}`,
+                });
+            }
+        }
+        return items;
     }
 
     renderGlossary() {
@@ -1172,12 +1274,34 @@ export class PromptStudioApp {
         const list = this.root.querySelector('#cps-glossary-list');
         const summaryEl = this.root.querySelector('#cps-glossary-summary');
         if (!list) return;
-        const items = buildGlossaryItems(this.editorTags, this.tagIndex, this.tagLookup);
+        const isMoss = this.directorStyle?.() === 'moss';
+        const mossSlotItems = isMoss ? this.buildMossSlotGlossaryItems() : [];
+        const tagItems = buildGlossaryItems(this.editorTags, this.tagIndex, this.tagLookup);
+        const useMossSlots = isMoss && mossSlotItems.length > 0;
+        const items = useMossSlots ? mossSlotItems : tagItems;
         const summary = summarizeGlossary(items);
-        if (summaryEl) summaryEl.textContent = summary.text;
+        if (summaryEl) {
+            summaryEl.textContent = useMossSlots
+                ? (items.length ? `${summary.text} · 扫描三槽实时对照` : '三槽为空')
+                : summary.text;
+        }
         this.renderDirectorSmartFooter?.(summary);
         if (!items.length) {
-            list.innerHTML = '<span class="cps-glossary-empty">编辑区还没有 Tag，写入后会在这里实时显示中文对照。</span>';
+            list.innerHTML = isMoss
+                ? '<span class="cps-glossary-empty">三槽还没有内容；写入角色 / 服装 / 剧情后会在上方实时显示 MOSS 中英对照。</span>'
+                : '<span class="cps-glossary-empty">编辑区还没有 Tag，写入后会在这里实时显示中文对照。</span>';
+            this.renderDirectorBilingual?.();
+            return;
+        }
+        if (useMossSlots) {
+            list.innerHTML = items.map((item) => {
+                const classes = ['cps-glossary-chip', 'is-moss-slot'];
+                if (!item.translated) classes.push('is-unknown');
+                return `<button type="button" class="${classes.join(' ')}" data-action="glossary-slot-toggle" data-slot="${htmlValue(item.slot || '')}" data-phrase="${htmlValue(item.phrase || item.text || '')}" aria-pressed="true" title="${htmlValue(item.title || '')}">
+                    <span class="cps-glossary-text">${htmlValue(item.display)}</span>
+                </button>`;
+            }).join('');
+            this.renderDirectorBilingual?.();
             return;
         }
         list.innerHTML = items.map((item) => {
@@ -1194,6 +1318,7 @@ export class PromptStudioApp {
                 <span class="cps-glossary-text">${htmlValue(label)}</span>${weight}
             </button>`;
         }).join('');
+        this.renderDirectorBilingual?.();
     }
 
     renderCapsules() {
@@ -1340,6 +1465,9 @@ export class PromptStudioApp {
     }
 
     addTagsToEditor(texts, { weight = 1 } = {}) {
+        if (this.effectiveEditorMode?.() === 'blocks' && typeof this.addToScratch === 'function') {
+            return this.addToScratch(texts, { silent: true });
+        }
         const existing = new Set(this.editorTags.filter((tag) => tag.weight > 0).map((tag) => normalizeTagKey(tag.text)));
         let added = 0;
         const parsed = parsePrompt((texts || []).join(', '));
@@ -1711,6 +1839,8 @@ export class PromptStudioApp {
         const detail = this.root.querySelector('#cps-queue-detail');
         const stats = this.queue?.stats?.() || { active: 0, pending: 0, concurrency: 2 };
         const progress = this.liveProgress || { stage: '', percent: 0, active: false, error: false };
+        const generating = Boolean(stats.active || stats.pending || progress.active);
+        this.root.classList.toggle('is-generating', generating);
         if (detail) {
             detail.textContent = stats.active || stats.pending
                 ? `${createComfyStatusText(stats)} · 并发上限 ${stats.concurrency}`
@@ -2343,11 +2473,23 @@ export class PromptStudioApp {
             }
             case 'editor-mode': {
                 const nextMode = ['blocks', 'text', 'capsule'].includes(el.dataset.mode) ? el.dataset.mode : 'blocks';
-                if (nextMode === 'blocks') this.syncDirectorSlotsFromText?.(this.editorText);
+                if (nextMode === 'blocks') {
+                    const composed = String(this.composeCurrentSlots?.() || '').trim();
+                    const current = String(this.editorText || '').trim();
+                    if (this.editorTags.length && composed !== current) {
+                        // Unassigned tags from capsule/text/random inspiration go to the scratch pool
+                        // instead of silently diverging from the three director slots.
+                        this.addToScratch?.(this.editorTags.filter((tag) => tag.weight > 0).map((tag) => tag.text), { silent: true });
+                        this.editorTags = [];
+                        this.editorText = '';
+                    }
+                    this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
+                }
                 this.saveUi({ editorMode: nextMode, editorModeUserPicked: true });
                 this.applyEditorMode();
                 if (nextMode === 'blocks') this.renderDirectorBlocks?.();
                 if (nextMode === 'text') this.root.querySelector('#cps-editor-text')?.focus();
+                this.updateEditorMeta?.();
                 return;
             }
             case 'clear-disabled': {
@@ -2373,6 +2515,7 @@ export class PromptStudioApp {
                 this.directorSlots.outfitNames = [];
                 this.directorSlots.scene = '';
                 this.directorSlots.activeTweaks = [];
+                this.saveScratchTags?.([]);
                 if (this.directorSlots.characterLocked && this.directorSlots.character) {
                     this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
                     toast('已清空服装与剧情槽（角色槽已锁定，可撤销）。', 'success');
@@ -2423,6 +2566,53 @@ export class PromptStudioApp {
                 this.syncEditorFromTags();
                 return;
             }
+            case 'glossary-slot-toggle': {
+                const slot = el.dataset.slot;
+                const phrase = String(el.dataset.phrase || '').trim();
+                if (!['character', 'outfit', 'scene'].includes(slot) || !phrase) return;
+                if ((slot === 'character' && this.directorSlots.characterLocked)
+                    || (slot === 'outfit' && this.directorSlots.outfitLocked)
+                    || (slot === 'scene' && this.directorSlots.sceneLocked)) {
+                    toast('该槽位已锁定，请先解锁再禁用短语。', 'warning');
+                    return;
+                }
+                const key = normalizeTagKey(phrase);
+                const currentText = String(this.directorSlots[slot] || '');
+                const parts = currentText.split(/[,，;；\n]+/);
+                const kept = parts.filter((part) => normalizeTagKey(part.replace(/^(?:wearing|dressed in|clad in)\s+/i, '').trim()) !== key);
+                if (kept.length !== parts.length) {
+                    this.pushDirectorUndoSnapshot?.();
+                    this.directorSlots[slot] = kept.map((p) => p.trim()).filter(Boolean).join(', ');
+                } else {
+                    // Sub-phrase chip (word n-gram match inside a natural-language phrase):
+                    // remove just that term and tidy leftover connectors / punctuation.
+                    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const re = new RegExp(`\\s*(?:\\b(?:and|with)\\b)?\\s*${escaped}\\s*`, 'i');
+                    if (!re.test(currentText)) return;
+                    this.pushDirectorUndoSnapshot?.();
+                    let next = currentText.replace(re, ' ');
+                    next = next
+                        .replace(/\b(wearing|dressed in|clad in)\s+(?=(?:and|with)\b|,|;|$)/gi, '')
+                        .replace(/\b(?:a|an|the)\s+(?=(?:and|with)\b)/gi, '')
+                        .replace(/\s+(?:and|with)\b\s*(?=,|;|$)/gi, '')
+                        .replace(/\s+([,.;])/g, '$1')
+                        .replace(/([,;])\s*(?=[,;])/g, '')
+                        .replace(/\s{2,}/g, ' ')
+                        .replace(/^[\s,;.]+|[\s,;.]+$/g, '')
+                        .trim();
+                    this.directorSlots[slot] = next;
+                }
+                this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
+                this.updateEditorMeta?.();
+                toast(`已从${slot === 'character' ? '角色' : slot === 'outfit' ? '服装' : '剧情'}槽禁用并移除：${truncateText(phrase, 24)}（可撤销）`, 'info');
+                return;
+            }
+            case 'sidebar-preset-tab': {
+                const tab = el.dataset.tab === 'full' ? 'full' : 'text';
+                this.saveUi({ sidebarPresetTab: tab });
+                this.renderSidebar();
+                return;
+            }
             case 'wardrobe-tab': {
                 const tab = el.dataset.tab === 'outfits' ? 'outfits' : 'characters';
                 setUiState({ wardrobeTab: tab });
@@ -2430,11 +2620,32 @@ export class PromptStudioApp {
                 return;
             }
             case 'outfit-source-tab': {
-                const tab = el.dataset.tab === 'library' ? 'library' : 'closet';
+                const raw = el.dataset.tab;
+                const tab = ['closet', 'library', 'combos', 'scenes'].includes(raw) ? raw : 'closet';
                 setUiState({ outfitSourceTab: tab });
                 this.renderWardrobe();
                 return;
             }
+            case 'outfit-combo-new':
+                this.openOutfitComboDialog('');
+                return;
+            case 'outfit-combo-edit':
+                this.openOutfitComboDialog(el.dataset.id || '');
+                return;
+            case 'outfit-combo-write':
+                return this.outfitComboWriteFlow(el.dataset.id || '');
+            case 'outfit-combo-delete':
+                return this.deleteOutfitComboFlow(el.dataset.id || '');
+            case 'scene-preset-new':
+                this.openScenePresetDialog('');
+                return;
+            case 'scene-preset-edit':
+                this.openScenePresetDialog(el.dataset.id || '');
+                return;
+            case 'scene-preset-write':
+                return this.scenePresetWriteFlow(el.dataset.id || '');
+            case 'scene-preset-delete':
+                return this.deleteScenePresetFlow(el.dataset.id || '');
             case 'character-gender-filter': {
                 setUiState({ characterGenderFilter: el.dataset.value || 'all' });
                 this.renderWardrobe();
@@ -2806,7 +3017,14 @@ export class PromptStudioApp {
             case 'open-add-tag':
                 return this.openAddTagDialog();
             case 'preset-new':
+                if (this.uiState().sidebarPresetTab === 'full') return this.directorSaveFullComboFlow();
                 return this.createEditorPresetFlow();
+            case 'full-combo-load':
+                return this.loadFullCombo(el.dataset.id);
+            case 'full-combo-rename':
+                return this.renameFullComboFlow(el.dataset.id);
+            case 'full-combo-delete':
+                return this.deleteFullComboFlow(el.dataset.id);
             case 'preset-load':
                 return this.loadEditorPreset(el.dataset.id);
             case 'preset-update':

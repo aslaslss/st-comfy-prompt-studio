@@ -15,6 +15,9 @@ import {
     getPromptPresets,
     getCharacters,
     getOutfits,
+    getOutfitCombos,
+    getFullCombos,
+    getScenePresets,
     clearHistory,
 } from '../db.js';
 import { parsePrompt } from '../promptParser.js';
@@ -27,7 +30,7 @@ export const backupMethods = {
         let includeImages = this.exportIncludeImages;
         const modal = this.openAppDialog({
             title: '导出全量数据',
-            subtitle: '包含扩展设置、配置档案、工作流、固定提示词、标签库、编辑区预设和可选历史图片。',
+            subtitle: '包含扩展设置、配置档案、工作流、固定提示词、标签库、编辑区预设、角色衣柜、服装搭配、场景与完整搭配预设及可选历史图片。',
             body: `
                 <div class="cps-export-options">
                     <label class="cps-check"><input type="checkbox" id="cps-export-dialog-history" ${checkbox(includeHistory)}><span>包含生图历史</span></label>
@@ -120,18 +123,24 @@ export const backupMethods = {
             this.settings = getSettings();
             const includeHistory = data.meta?.includeHistory !== false;
             await restoreDatabaseBackup({ data: data.database }, { includeHistory });
-            const [categories, tags, presets, characters, outfits] = await Promise.all([
+            const [categories, tags, presets, characters, outfits, outfitCombos, fullCombos, scenePresets] = await Promise.all([
                 getCategories(),
                 getTags(),
                 getPromptPresets(),
                 getCharacters(),
                 getOutfits(),
+                getOutfitCombos(),
+                getFullCombos(),
+                getScenePresets(),
             ]);
             this.categories = categories;
             this.tags = tags;
             this.presets = presets;
             this.characters = characters;
             this.outfits = outfits;
+            this.outfitCombos = outfitCombos;
+            this.fullCombos = fullCombos;
+            this.scenePresets = scenePresets;
             this.mixOutfitIds.clear();
             this.libraryOutfitSlot = [];
             this.rebuildTagIndex();

@@ -146,7 +146,7 @@ export const historyMethods = {
                         <div class="cps-history-thumb" data-history-thumb="1" title="单击高清看图 · 长按/右键快捷修改">
                             ${url ? `<img src="${htmlValue(url)}" alt="历史图片" loading="lazy">` : '<span><i class="fa-solid fa-image-slash"></i>无图片缓存</span>'}
                         </div>
-                        <button type="button" class="cps-history-copy" data-history-open-detail="1">
+                        <button type="button" class="cps-history-copy" data-history-open-detail="1" data-cps-img-tap="1">
                             <b>${htmlValue(record.workflowName || '出图')} · seed ${htmlValue(record.seed)}</b>
                             <span class="cps-meta">${htmlValue(formatDateTime(record.createdAt))} · ${htmlValue(formatDuration(record.durationMs))} · ${htmlValue(record.profileName || '')}</span>
                             <span class="cps-history-tags">${tags.join('')}</span>

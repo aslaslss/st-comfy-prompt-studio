@@ -232,8 +232,17 @@ export function normalizeExtractPrefs(input) {
     const cleanList = (value) => (Array.isArray(value) ? Array.from(new Set(value.map((item) => String(item || '')).filter(Boolean))) : []);
     const allowedGender = ['all', 'female', 'male'];
     const allowedStyle = ['moss', 'tag', 'anima', 'nai'];
-    const allowedSource = ['worldbook', 'shujuku', 'file'];
+    const allowedSource = ['worldbook', 'shujuku', 'file', 'tags'];
     const allowedMode = ['both', 'characters', 'outfits'];
+    const allowedTypes = ['character', 'outfit', 'outfitCombo', 'scene', 'action', 'fullCombo'];
+    const legacyModeTypes = {
+        both: ['character', 'outfit'],
+        characters: ['character'],
+        outfits: ['outfit'],
+    };
+    const rawTypes = cleanList(source.types).filter((item) => allowedTypes.includes(item));
+    const mode = allowedMode.includes(source.mode) ? source.mode : 'both';
+    const types = rawTypes.length ? rawTypes : legacyModeTypes[mode];
     const rawCount = Number(source.attachCount);
     const attachCount = Number.isFinite(rawCount) ? Math.max(0, Math.min(20, Math.round(rawCount))) : 3;
     const columnOverrides = {};
@@ -260,7 +269,8 @@ export function normalizeExtractPrefs(input) {
         style: allowedStyle.includes(source.style) ? source.style : 'moss',
         splitSetParts: source.splitSetParts === true,
         excludeLongText: source.excludeLongText !== false,
-        mode: allowedMode.includes(source.mode) ? source.mode : 'both',
+        mode,
+        types,
         attachRecent: source.attachRecent === true,
         attachCount,
     };

@@ -17,6 +17,12 @@ import {
     deleteOutfit,
     getHistory,
     addHistory,
+    getOutfitCombos,
+    saveOutfitCombo,
+    deleteOutfitCombo,
+    getScenePresets,
+    saveScenePreset,
+    deleteScenePreset,
 } from '../db.js';
 import {
     parsePrompt,
@@ -48,9 +54,12 @@ import {
     normalizeBoundLora,
     buildOutfitOnlyPrompt,
     normalizeMossAppearanceText,
+    normalizeMossOutfitText,
     composeWardrobeWritePrompt,
     composePureOutfitPrompt,
     outfitPromptText,
+    stripOutfitWearingText,
+    joinPromptFragments,
     composeWardrobePrompt,
     recommendedOutfitsFor,
     filterCharacters,
@@ -1301,14 +1310,24 @@ export const wardrobeMethods = {
     },
 
     outfitPageHtml() {
-        const sourceTab = this.uiState().outfitSourceTab === 'library' ? 'library' : 'closet';
+        const rawTab = this.uiState().outfitSourceTab;
+        const sourceTab = ['closet', 'library', 'combos', 'scenes'].includes(rawTab) ? rawTab : 'closet';
         const selectedCount = this.mixOutfitIds.size;
+        const contentHtml = sourceTab === 'closet'
+            ? this.outfitClosetPageHtml()
+            : sourceTab === 'library'
+                ? this.libraryOutfitPageHtml()
+                : sourceTab === 'combos'
+                    ? this.outfitCombosPageHtml()
+                    : this.scenePresetsPageHtml();
         return `
             <section class="cps-card cps-wardrobe-card">
                 <div class="cps-wardrobe-toolbar cps-outfit-toolbar">
                     <div class="cps-outfit-source-tabs" role="tablist" aria-label="服装来源页签">
                         <button type="button" class="cps-source-tab ${sourceTab === 'closet' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'closet'}" data-action="outfit-source-tab" data-tab="closet"><i class="fa-solid fa-shirt" aria-hidden="true"></i>提取与自建衣柜</button>
                         <button type="button" class="cps-source-tab ${sourceTab === 'library' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'library'}" data-action="outfit-source-tab" data-tab="library"><i class="fa-solid fa-book" aria-hidden="true"></i>标签库服饰（只读映射）</button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'combos' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'combos'}" data-action="outfit-source-tab" data-tab="combos"><i class="fa-solid fa-suitcase-rolling" aria-hidden="true"></i>服装搭配</button>
+                        <button type="button" class="cps-source-tab ${sourceTab === 'scenes' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'scenes'}" data-action="outfit-source-tab" data-tab="scenes"><i class="fa-solid fa-clapperboard" aria-hidden="true"></i>场景与搭配</button>
                     </div>
                     ${sourceTab === 'closet' ? `<div class="cps-wardrobe-tool-actions">
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建服装</button>
@@ -1316,8 +1335,344 @@ export const wardrobeMethods = {
                         <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-clear-all" ${this.outfits.length ? '' : 'disabled'} title="清空衣柜：不会影响只读的标签库服饰"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>一键清空衣柜</button>
                     </div>` : ''}
                 </div>
-                ${sourceTab === 'closet' ? this.outfitClosetPageHtml() : this.libraryOutfitPageHtml()}
+                ${contentHtml}
             </section>`;
+    },
+
+    openWardrobeOutfitComboManager() {
+        setUiState({ activeTab: 'wardrobe', wardrobeTab: 'outfits', outfitSourceTab: 'combos' });
+        if (typeof this.switchTab === 'function') this.switchTab('wardrobe', { persist: true });
+        this.renderWardrobe();
+    },
+
+    openWardrobeSceneManager() {
+        setUiState({ activeTab: 'wardrobe', wardrobeTab: 'outfits', outfitSourceTab: 'scenes' });
+        if (typeof this.switchTab === 'function') this.switchTab('wardrobe', { persist: true });
+        this.renderWardrobe();
+    },
+
+    outfitCombosPageHtml() {
+        const list = [...(this.outfitCombos || [])].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+        const cards = list.length
+            ? list.map((combo) => {
+                const preview = String(combo.prompt || '').trim();
+                return `<article class="cps-combo-card" data-combo-id="${htmlValue(combo.id)}">
+                    <div class="cps-combo-card-head">
+                        <b>${htmlValue(combo.name)}</b>
+                        <span class="cps-badge cps-badge-part">${htmlValue(String(combo.style || 'moss').toUpperCase())}</span>
+                    </div>
+                    <p class="cps-combo-prompt">${htmlValue(truncateText(preview, 140))}</p>
+                    ${combo.sourceCharacterName ? `<span class="cps-meta">来源角色：${htmlValue(combo.sourceCharacterName)}</span>` : ''}
+                    <div class="cps-combo-card-actions">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-combo-write" data-id="${htmlValue(combo.id)}">写入服装槽</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-combo-edit" data-id="${htmlValue(combo.id)}">编辑</button>
+                        <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-combo-delete" data-id="${htmlValue(combo.id)}">删除</button>
+                    </div>
+                </article>`;
+            }).join('')
+            : '<div class="cps-inline-empty">还没有服装搭配预设。点击「新建服装搭配」，自由组合衣柜单品、标签库 Tag 与手写补充。</div>';
+        return `
+            <div class="cps-combo-toolbar">
+                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-combo-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建服装搭配</button>
+                <span class="cps-meta">共 ${list.length} 套服装搭配预设 · 可在工作台服装槽「换装/搭配」浮层置顶选入</span>
+            </div>
+            <div class="cps-combo-grid">${cards}</div>`;
+    },
+
+    scenePresetsPageHtml() {
+        const typeLabels = { scene: '完整场景', action: '动作表情', lighting: '光影镜头', combo: '场景搭配' };
+        const list = [...(this.scenePresets || [])].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+        const cards = list.length
+            ? list.map((preset) => {
+                const text = String(preset.prompt || preset.scene || '').trim();
+                return `<article class="cps-combo-card cps-scene-preset-card" data-scene-preset-id="${htmlValue(preset.id)}">
+                    <div class="cps-combo-card-head">
+                        <b>${htmlValue(preset.name)}</b>
+                        <span class="cps-badge cps-badge-part">${htmlValue(typeLabels[preset.type] || '完整场景')}</span>
+                    </div>
+                    <p class="cps-combo-prompt">${htmlValue(truncateText(text, 140))}</p>
+                    <div class="cps-combo-card-actions">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="scene-preset-write" data-id="${htmlValue(preset.id)}">写入剧情槽</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="scene-preset-edit" data-id="${htmlValue(preset.id)}">编辑</button>
+                        <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="scene-preset-delete" data-id="${htmlValue(preset.id)}">删除</button>
+                    </div>
+                </article>`;
+            }).join('')
+            : '<div class="cps-inline-empty">还没有场景 / 动作 / 光影 / 场景搭配预设。可在工作台剧情槽「存为 ▾」创建，或点击「新建场景搭配」。</div>';
+        return `
+            <div class="cps-combo-toolbar">
+                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="scene-preset-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建场景搭配</button>
+                <span class="cps-meta">共 ${list.length} 个场景 / 动作搭配预设 · 可在工作台剧情槽「🎬 场景/搭配」浮层选入</span>
+            </div>
+            <div class="cps-combo-grid">${cards}</div>`;
+    },
+
+    async reloadOutfitCombos() {
+        try {
+            this.outfitCombos = await getOutfitCombos();
+        } catch {
+            this.outfitCombos = this.outfitCombos || [];
+        }
+        return this.outfitCombos;
+    },
+
+    async reloadScenePresets() {
+        try {
+            this.scenePresets = await getScenePresets();
+        } catch {
+            this.scenePresets = this.scenePresets || [];
+        }
+        return this.scenePresets;
+    },
+
+    openOutfitComboDialog(id = '') {
+        const existing = (this.outfitCombos || []).find((item) => item.id === id) || null;
+        const draft = {
+            id: existing?.id || '',
+            name: existing?.name || '',
+            style: existing?.style || 'moss',
+            prompt: existing?.prompt || '',
+        };
+        const outfits = [...(this.outfits || [])].slice(0, 80);
+        const modal = this.openAppDialog({
+            title: existing ? `编辑服装搭配 · ${existing.name}` : '新建服装搭配预设',
+            subtitle: '自由组合：勾选衣柜单品、点选 / 搜索本地标签库 Tag、混合拼装、手动打字补充；底部实时预览最终服装提示词。',
+            wide: true,
+            extraClass: 'cps-combo-dialog',
+            body: `
+                <div class="cps-combo-editor" id="cps-ocombo-editor">
+                    <div class="cps-settings-grid cps-settings-grid-2">
+                        <label class="cps-field"><span>搭配名称</span><input id="cps-ocombo-name" class="cps-input" type="text" value="${htmlValue(draft.name)}" placeholder="例如：红毯酒会礼服 / 学院风日常"></label>
+                        <label class="cps-field"><span>风格</span><select id="cps-ocombo-style" class="cps-input cps-select">${['moss', 'tag', 'anima', 'nai'].map((st) => `<option value="${st}" ${draft.style === st ? 'selected' : ''}>${st.toUpperCase()}</option>`).join('')}</select></label>
+                    </div>
+                    <div class="cps-combo-sources">
+                        <div class="cps-combo-source-col">
+                            <div class="cps-combo-source-title"><b>① 衣柜单品</b><span class="cps-meta">点击追加到搭配</span></div>
+                            <div class="cps-combo-pick-list" id="cps-ocombo-outfit-list">
+                                ${outfits.length ? outfits.map((o) => `<button type="button" class="cps-combo-pick-item" data-ocombo-add-outfit="${htmlValue(o.id)}" title="${htmlValue(o.prompt)}"><b>${htmlValue(o.name)}</b><span>${htmlValue(truncateText(outfitPromptText(o), 40))}</span></button>`).join('') : '<div class="cps-inline-empty cps-inline-empty-sm">衣柜为空</div>'}
+                            </div>
+                        </div>
+                        <div class="cps-combo-source-col">
+                            <div class="cps-combo-source-title"><b>② 标签库 Tag</b><span class="cps-meta">默认服饰 / 汉服，可搜索全库</span></div>
+                            <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-ocombo-tag-search" class="cps-input" type="search" placeholder="搜索中文或英文 Tag（留空显示服饰/汉服）" autocomplete="off"></div>
+                            <div class="cps-combo-tag-results" id="cps-ocombo-tag-results"></div>
+                        </div>
+                    </div>
+                    <label class="cps-field"><span>③ 最终服装提示词（可手动打字补充，或直接编辑）</span>
+                        <textarea id="cps-ocombo-prompt" class="cps-input" rows="4" spellcheck="false" placeholder="例如：a wine-red silk evening gown with lace trim, pearl necklace">${htmlValue(draft.prompt)}</textarea>
+                    </label>
+                    <div class="cps-combo-preview-box"><span class="cps-meta">最终预览（MOSS 自动去下划线、规范逗号）</span><p id="cps-ocombo-preview"></p></div>
+                </div>`,
+        });
+        const body = modal.body;
+        const promptEl = body.querySelector('#cps-ocombo-prompt');
+        const previewEl = body.querySelector('#cps-ocombo-preview');
+        const styleEl = body.querySelector('#cps-ocombo-style');
+        const resultsEl = body.querySelector('#cps-ocombo-tag-results');
+        const cleanPrompt = () => {
+            const raw = String(promptEl.value || '').trim();
+            const style = styleEl.value || 'moss';
+            return style === 'moss' ? normalizeMossOutfitText(stripOutfitWearingText(raw)) : raw;
+        };
+        const syncPreview = () => {
+            previewEl.textContent = cleanPrompt() || '（空）';
+        };
+        const appendText = (text) => {
+            const clean = String(text || '').trim();
+            if (!clean) return;
+            promptEl.value = joinPromptFragments([promptEl.value, clean]);
+            syncPreview();
+        };
+        const renderTagResults = () => {
+            const q = String(body.querySelector('#cps-ocombo-tag-search')?.value || '').trim().toLowerCase();
+            const cats = new Map((this.categories || []).map((c) => [c.id, c]));
+            const list = (this.tags || []).filter((tag) => {
+                if (!tag?.en) return false;
+                if (q) return `${tag.en} ${tag.zh || ''}`.toLowerCase().includes(q);
+                const catName = cats.get(tag.categoryId)?.name || '';
+                return /(服饰|服装|汉服|古装|配饰|首饰|鞋|袜|帽|clothes|outfit|hanfu)/i.test(catName);
+            }).slice(0, 36);
+            resultsEl.innerHTML = list.length
+                ? list.map((tag) => `<button type="button" class="cps-combo-tag-chip" data-ocombo-add-tag="${htmlValue(tag.id)}" title="${htmlValue(tag.en)}"><b>${htmlValue(tag.zh || tag.en)}</b><span>${htmlValue(tag.en)}</span></button>`).join('')
+                : '<div class="cps-inline-empty cps-inline-empty-sm">没有匹配的 Tag</div>';
+        };
+        body.addEventListener('click', (e) => {
+            const outfitBtn = e.target.closest?.('[data-ocombo-add-outfit]');
+            if (outfitBtn) {
+                const outfit = (this.outfits || []).find((o) => o.id === outfitBtn.dataset.ocomboAddOutfit);
+                if (outfit) appendText(stripOutfitWearingText(outfitPromptText(outfit)));
+                return;
+            }
+            const tagBtn = e.target.closest?.('[data-ocombo-add-tag]');
+            if (tagBtn) {
+                const tag = (this.tags || []).find((t) => t.id === tagBtn.dataset.ocomboAddTag);
+                if (tag) appendText(tag.en);
+            }
+        });
+        body.addEventListener('input', (e) => {
+            if (e.target === promptEl) syncPreview();
+            else if (e.target.id === 'cps-ocombo-tag-search') renderTagResults();
+        });
+        styleEl.addEventListener('change', syncPreview);
+        renderTagResults();
+        syncPreview();
+        const footer = document.createElement('div');
+        footer.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'cps-btn cps-btn-primary';
+        save.textContent = existing ? '保存修改' : '保存服装搭配';
+        save.addEventListener('click', async () => {
+            const name = String(body.querySelector('#cps-ocombo-name')?.value || '').trim();
+            const prompt = cleanPrompt();
+            if (!name) {
+                toast('请填写服装搭配名称。', 'warning');
+                return;
+            }
+            if (!prompt) {
+                toast('请至少选择一件单品、一个 Tag，或手动输入服装提示词。', 'warning');
+                return;
+            }
+            await saveOutfitCombo({
+                ...(existing || {}),
+                id: draft.id || undefined,
+                name,
+                style: styleEl.value || 'moss',
+                prompt,
+                items: [{ kind: 'text', text: prompt }],
+            });
+            await this.reloadOutfitCombos();
+            modal.close();
+            this.renderWardrobe();
+            if (typeof this.renderSidebar === 'function') this.renderSidebar();
+            toast(`已保存服装搭配「${name}」。`, 'success');
+        });
+        footer.append(cancel, save);
+        modal.footer.appendChild(footer);
+        modal.footer.hidden = false;
+    },
+
+    async outfitComboWriteFlow(id) {
+        const combo = (this.outfitCombos || []).find((item) => item.id === id);
+        if (!combo) return;
+        if (this.directorSlots?.outfitLocked) {
+            toast('服装槽已锁定，请先解锁再写入服装搭配。', 'warning');
+            return;
+        }
+        this.pushDirectorUndoSnapshot?.();
+        const rawPrompt = String(combo.prompt || '').trim();
+        const text = this.directorStyle?.() === 'moss' ? normalizeMossOutfitText(stripOutfitWearingText(rawPrompt)) : stripOutfitWearingText(rawPrompt);
+        this.directorSlots.outfit = text;
+        this.directorSlots.outfitNames = [combo.name];
+        this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
+        if (typeof this.switchTab === 'function') this.switchTab('workbench', { persist: true });
+        this.renderEditor?.();
+        toast(`已写入服装槽：${combo.name}`, 'success');
+    },
+
+    async deleteOutfitComboFlow(id) {
+        const combo = (this.outfitCombos || []).find((item) => item.id === id);
+        if (!combo) return;
+        const ok = await confirmDialog({ title: '删除服装搭配', message: `删除服装搭配「${combo.name}」？`, confirmText: '删除', danger: true });
+        if (!ok) return;
+        await deleteOutfitCombo(id);
+        await this.reloadOutfitCombos();
+        this.renderWardrobe();
+        if (typeof this.renderSidebar === 'function') this.renderSidebar();
+        toast('已删除服装搭配。', 'info');
+    },
+
+    openScenePresetDialog(id = '') {
+        const existing = (this.scenePresets || []).find((item) => item.id === id) || null;
+        const draft = {
+            id: existing?.id || '',
+            name: existing?.name || '',
+            type: existing?.type || 'scene',
+            prompt: existing?.prompt || existing?.scene || '',
+        };
+        const typeLabels = { scene: '完整场景', action: '动作与表情', lighting: '光影镜头', combo: '场景搭配' };
+        const modal = this.openAppDialog({
+            title: existing ? `编辑场景搭配 · ${existing.name}` : '新建场景 / 动作搭配预设',
+            subtitle: '类型标签：完整场景 / 动作表情 / 光影镜头 / 场景搭配；可写入剧情槽或作为完整搭配素材。',
+            wide: true,
+            extraClass: 'cps-combo-dialog',
+            body: `
+                <div class="cps-combo-editor">
+                    <div class="cps-settings-grid cps-settings-grid-2">
+                        <label class="cps-field"><span>预设名称</span><input id="cps-spreset-name" class="cps-input" type="text" value="${htmlValue(draft.name)}" placeholder="例如：雨夜车站回眸"></label>
+                        <label class="cps-field"><span>类型标签</span><select id="cps-spreset-type" class="cps-input cps-select">${Object.entries(typeLabels).map(([val, label]) => `<option value="${val}" ${draft.type === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+                    </div>
+                    <label class="cps-field"><span>场景 / 动作 / 光影提示词</span><textarea id="cps-spreset-prompt" class="cps-input" rows="4" spellcheck="false" placeholder="例如：standing under a rainy night streetlight, looking back over shoulder, cinematic bokeh">${htmlValue(draft.prompt)}</textarea></label>
+                </div>`,
+        });
+        const body = modal.body;
+        const footer = document.createElement('div');
+        footer.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'cps-btn cps-btn-primary';
+        save.textContent = existing ? '保存修改' : '保存场景搭配';
+        save.addEventListener('click', async () => {
+            const name = String(body.querySelector('#cps-spreset-name')?.value || '').trim();
+            const prompt = String(body.querySelector('#cps-spreset-prompt')?.value || '').trim();
+            if (!name || !prompt) {
+                toast('请填写预设名称与提示词。', 'warning');
+                return;
+            }
+            await saveScenePreset({
+                ...(existing || {}),
+                id: draft.id || undefined,
+                name,
+                type: body.querySelector('#cps-spreset-type')?.value || 'scene',
+                prompt,
+                scene: prompt,
+            });
+            await this.reloadScenePresets();
+            modal.close();
+            this.renderWardrobe();
+            toast(`已保存场景搭配「${name}」。`, 'success');
+        });
+        footer.append(cancel, save);
+        modal.footer.appendChild(footer);
+        modal.footer.hidden = false;
+    },
+
+    async scenePresetWriteFlow(id) {
+        const preset = (this.scenePresets || []).find((item) => item.id === id);
+        if (!preset) return;
+        if (this.directorSlots?.sceneLocked) {
+            toast('剧情槽已锁定，请先解锁再写入场景搭配。', 'warning');
+            return;
+        }
+        this.pushDirectorUndoSnapshot?.();
+        this.directorSlots.scene = String(preset.prompt || preset.scene || '');
+        this.directorSlots.connectorScene = preset.connectorScene || ', ';
+        this.directorSlots.activeTweaks = [...(preset.tweaks || [])];
+        this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
+        if (typeof this.switchTab === 'function') this.switchTab('workbench', { persist: true });
+        this.renderEditor?.();
+        toast(`已写入剧情槽：${preset.name}`, 'success');
+    },
+
+    async deleteScenePresetFlow(id) {
+        const preset = (this.scenePresets || []).find((item) => item.id === id);
+        if (!preset) return;
+        const ok = await confirmDialog({ title: '删除场景搭配', message: `删除场景搭配「${preset.name}」？`, confirmText: '删除', danger: true });
+        if (!ok) return;
+        await deleteScenePreset(id);
+        await this.reloadScenePresets();
+        this.renderWardrobe();
+        toast('已删除场景搭配。', 'info');
     },
 
     outfitClosetPageHtml() {

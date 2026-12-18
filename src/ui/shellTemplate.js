@@ -20,9 +20,9 @@ export function buildShellTemplate() {
             </div>
         </div>
         <nav class="cps-tabs" aria-label="主要视图">
-            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="workbench">标签工作台</button>
-            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="wardrobe">角色与衣柜</button>
-            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="settings">出图设置</button>
+            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="workbench"><span class="cps-tab-full">标签工作台</span><span class="cps-tab-short">工作台</span></button>
+            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="wardrobe"><span class="cps-tab-full">角色与衣柜</span><span class="cps-tab-short">角色衣柜</span></button>
+            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="settings"><span class="cps-tab-full">出图设置</span><span class="cps-tab-short">设置</span></button>
         </nav>
         <div class="cps-header-actions">
             <span class="cps-queue-chip" id="cps-queue-badge"><i class="fa-solid fa-circle"></i><span>空闲</span></span>
@@ -51,7 +51,7 @@ export function buildShellTemplate() {
         <div class="cps-sidebar-scrim" data-action="close-sidebar-drawer" aria-hidden="true"></div>
         <aside class="cps-sidebar" id="cps-sidebar" aria-label="提示词预设栏">
             <div class="cps-side-head">
-                <div><b>提示词预设</b><span class="cps-meta" id="cps-preset-count"></span></div>
+                <div class="cps-side-heading"><b>提示词预设</b><span class="cps-meta" id="cps-preset-count"></span></div>
                 <div class="cps-side-head-actions">
                     <button type="button" class="cps-icon-btn" data-action="preset-new" title="把当前编辑区保存为新预设">
                         <i class="fa-solid fa-plus"></i>
@@ -60,6 +60,10 @@ export function buildShellTemplate() {
                         <i class="fa-solid fa-xmark"></i>
                     </button>
                 </div>
+            </div>
+            <div class="cps-side-tabs" role="tablist" aria-label="预设类型">
+                <button type="button" class="cps-side-tab is-active" data-action="sidebar-preset-tab" data-tab="text">文本预设</button>
+                <button type="button" class="cps-side-tab" data-action="sidebar-preset-tab" data-tab="full">完整搭配</button>
             </div>
             <div class="cps-side-tools">
                 <div class="cps-searchbox">
@@ -106,17 +110,20 @@ export function buildShellTemplate() {
                                     <button type="button" class="cps-tool cps-tool-story cps-split-caret" data-action="director-menu-story" aria-label="更多剧情生词选项" title="全剧情生成 / 只补动作与场景"><i class="fa-solid fa-caret-down"></i></button>
                                 </div>
                                 <button type="button" class="cps-tool" data-action="director-pick-character" title="从角色库快速选择出场角色并自动归类"><i class="fa-solid fa-user"></i>选角色</button>
-                                <button type="button" class="cps-tool" data-action="director-pick-outfit" title="从衣柜快速单选套装或多件混搭"><i class="fa-solid fa-shirt"></i>换穿搭</button>
+                                <button type="button" class="cps-tool" data-action="director-pick-outfit" title="从衣柜 / 服装搭配预设快速选择套装或多件混搭"><i class="fa-solid fa-shirt"></i>换装/搭配</button>
                                 <button type="button" class="cps-tool" data-action="director-menu-style-ai" title="在 MOSS / Tag / Anima / NAI 间互转或一键润色"><i class="fa-solid fa-wand-magic-sparkles"></i>风格转换 / 润色 <i class="fa-solid fa-caret-down cps-caret-inline"></i></button>
                                 <button type="button" class="cps-tool" data-action="director-menu-random" title="随机换穿搭、随机动作场景、传统随机 Tag 与规则"><i class="fa-solid fa-dice"></i>随机灵感 <i class="fa-solid fa-caret-down cps-caret-inline"></i></button>
                             </div>
                             <span class="cps-tool-divider" aria-hidden="true"></span>
                             <div class="cps-tool-group cps-tool-group-clean cps-director-right-tools">
-                                <button type="button" class="cps-tool cps-tool-at-toggle is-active" id="cps-at-replace-toggle" data-action="toggle-at-replace" aria-pressed="true" title="出图/预览时静默展开 @名字 与 @快捷词（点击开关）"><i class="fa-solid fa-at"></i>替换</button>
-                                <button type="button" class="cps-tool" data-action="open-at-keywords" title="管理自定义 @快捷词与角色/服装别名"><i class="fa-solid fa-tags"></i>@词库</button>
+                                <div class="cps-split-btn cps-at-split">
+                                    <button type="button" class="cps-tool cps-tool-at-toggle is-active" id="cps-at-replace-toggle" data-action="toggle-at-replace" aria-pressed="true" title="出图/预览时静默展开 @名字 与 @快捷词（点击开关）"><i class="fa-solid fa-at"></i>替换<span class="cps-at-dot" aria-hidden="true"></span></button>
+                                    <button type="button" class="cps-tool cps-tool-at-toggle cps-split-caret" data-action="director-menu-at" aria-label="更多 @ 选项" title="@ 替换开关 / @ 快捷词管理"><i class="fa-solid fa-caret-down"></i></button>
+                                </div>
+                                <button type="button" class="cps-tool cps-tool-icon-only" data-action="open-at-keywords" title="管理自定义 @快捷词与角色/服装别名" aria-label="@ 词库"><i class="fa-solid fa-tags"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-undo" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled><i class="fa-solid fa-rotate-left"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-redo" title="重做 (Ctrl+Shift+Z)" aria-label="重做" disabled><i class="fa-solid fa-rotate-right"></i></button>
-                                <button type="button" class="cps-tool" data-action="clear-all" title="清空编辑区（可撤销）"><i class="fa-solid fa-trash-can"></i>清空</button>
+                                <button type="button" class="cps-tool cps-tool-icon-only" data-action="clear-all" title="清空编辑区（可撤销）" aria-label="清空"><i class="fa-solid fa-trash-can"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-menu-more" title="更多（清空禁用、删除按钮、自动匹配）" aria-label="更多"><i class="fa-solid fa-ellipsis"></i></button>
                             </div>
                         </div>
@@ -144,21 +151,29 @@ export function buildShellTemplate() {
                             <textarea class="cps-editor-text" id="cps-editor-text" spellcheck="false" placeholder="输入英文提示词或 @角色名（MOSS 自然语言或 Danbooru 标签）。也可以切到积木或胶囊视图。" hidden></textarea>
                         </div>
                         <div class="cps-at-hit-bar" id="cps-at-hit-bar" aria-label="命中的 @关键词" hidden></div>
-                        <div class="cps-glossary" id="cps-editor-glossary" aria-label="中文匹配对照栏">
+                        <div class="cps-scratch-zone" id="cps-scratch-zone" aria-label="暂存 Tag 池与积木联动" hidden></div>
+                        <div class="cps-glossary" id="cps-editor-glossary" aria-label="中英对照栏">
                             <div class="cps-glossary-head">
-                                <span class="cps-glossary-title"><i class="fa-solid fa-language" aria-hidden="true"></i>中文匹配对照</span>
+                                <span class="cps-glossary-title"><i class="fa-solid fa-language" aria-hidden="true"></i><span id="cps-glossary-title-text">中文匹配对照</span></span>
                                 <span class="cps-meta" id="cps-glossary-summary"></span>
-                                <button type="button" class="cps-glossary-toggle" id="cps-glossary-toggle" data-action="glossary-toggle" aria-expanded="true" title="收起/展开中文对照栏">
-                                    <i class="fa-solid fa-chevron-up" aria-hidden="true"></i><span id="cps-glossary-toggle-label">收起</span>
-                                </button>
+                                <div class="cps-glossary-actions">
+                                    <button type="button" class="cps-glossary-toggle" id="cps-glossary-bilingual-btn" data-action="director-bilingual-toggle" title="调用 AI 生成三槽逐句中英对照卡片" aria-expanded="false">
+                                        <i class="fa-solid fa-globe" aria-hidden="true"></i><span>逐句中英对照</span>
+                                    </button>
+                                    <button type="button" class="cps-glossary-toggle" id="cps-glossary-toggle" data-action="glossary-toggle" aria-expanded="true" title="收起/展开中文对照栏">
+                                        <i class="fa-solid fa-chevron-up" aria-hidden="true"></i><span id="cps-glossary-toggle-label">收起</span>
+                                    </button>
+                                </div>
                             </div>
                             <div class="cps-glossary-list" id="cps-glossary-list" aria-live="polite"></div>
+                            <div class="cps-glossary-bilingual" id="cps-glossary-bilingual" hidden></div>
                         </div>
                         <div class="cps-director-nl-bar" id="cps-director-nl-bar" aria-label="MOSS 自然语言助手条" hidden></div>
                         <div class="cps-editor-foot">
                             <span class="cps-meta" id="cps-editor-count"></span>
                             <div class="cps-editor-foot-actions">
                                 <button type="button" class="cps-slot-btn" data-action="director-preview-final" title="查看最终组装的完整正负面提示词"><i class="fa-solid fa-eye" aria-hidden="true"></i>最终组装词</button>
+                                <button type="button" class="cps-slot-btn" data-action="director-save-full-combo" title="把当前三槽、连接词与归类角色打包为完整搭配预设"><i class="fa-solid fa-layer-group" aria-hidden="true"></i>存为完整搭配</button>
                                 <button type="button" class="cps-slot-btn" data-action="preset-new" title="将当前编辑区保存为新预设"><i class="fa-solid fa-bookmark" aria-hidden="true"></i>存为预设</button>
                                 <span class="cps-token-count" id="cps-token-count">≈ 0 tokens</span>
                             </div>
@@ -178,16 +193,11 @@ export function buildShellTemplate() {
                         </div>
                         <div id="cps-library-body">
                             <div class="cps-library-tools">
-                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="batch-import"><i class="fa-solid fa-file-arrow-up"></i>批量导入Tag</button>
-                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="open-packs"><i class="fa-solid fa-box-open"></i>词库包 / 可选下载</button>
-                                <label class="cps-check cps-check-compact">
-                                    <input type="checkbox" data-bind="ui.autoAddSearch" data-bind-type="boolean">
-                                    <span>搜索的Tag自动加到提示词</span>
-                                </label>
-                                <label class="cps-check cps-check-compact" title="积木模式下点击标签时，按分类自动写入对应槽位（服饰→服装槽、场景/动作→剧情槽）">
-                                    <input type="checkbox" data-bind="ui.smartSlotByCategory" data-bind-type="boolean" checked>
-                                    <span>按分类智能进槽</span>
-                                </label>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="open-add-tag"><i class="fa-solid fa-plus"></i>添加Tag</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="share-tags" title="批量分享选中的 Tag"><i class="fa-solid fa-share-nodes"></i>分享Tag</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="batch-delete"><i class="fa-solid fa-trash-can"></i>批量删除</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="batch-import" title="批量导入 Tag"><i class="fa-solid fa-file-arrow-up"></i>导入Tag</button>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="open-packs" title="词库包 / 可选下载"><i class="fa-solid fa-box-open"></i>词库包</button>
                                 <label class="cps-check cps-check-compact">
                                     <input type="checkbox" data-bind="ui.showTagImages" data-bind-type="boolean">
                                     <span>显示示意图</span>
@@ -209,6 +219,14 @@ export function buildShellTemplate() {
                                     <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
                                     <input id="cps-library-search" class="cps-input" type="search" placeholder="搜索中文或英文 Tag（回车可按设置快速加入）" autocomplete="off">
                                 </div>
+                                <label class="cps-check cps-check-compact cps-search-auto-toggle" title="搜索时按回车，自动把命中的 Tag 加到提示词/积木暂存区">
+                                    <input type="checkbox" data-bind="ui.autoAddSearch" data-bind-type="boolean">
+                                    <span>搜索自动加入</span>
+                                </label>
+                                <label class="cps-check cps-check-compact cps-smart-slot-toggle" title="积木模式下点击标签时，按分类自动写入对应槽位（服饰→服装槽、场景/动作→剧情槽）">
+                                    <input type="checkbox" data-bind="ui.smartSlotByCategory" data-bind-type="boolean" checked>
+                                    <span>按分类智能进槽</span>
+                                </label>
                                 <span class="cps-meta" id="cps-library-count"></span>
                             </div>
                             <div class="cps-edit-bar" id="cps-edit-bar" hidden></div>
@@ -236,15 +254,10 @@ export function buildShellTemplate() {
                     </section>
                 </div>
                 <footer class="cps-actionbar">
-                    <div class="cps-actionbar-group">
-                        <button type="button" class="cps-btn cps-btn-ghost" data-action="open-add-tag"><i class="fa-solid fa-plus"></i>添加Tag</button>
-                        <button type="button" class="cps-btn cps-btn-ghost" data-action="share-tags"><i class="fa-solid fa-share-nodes"></i>批量分享Tag</button>
-                        <button type="button" class="cps-btn cps-btn-ghost" data-action="batch-delete"><i class="fa-solid fa-trash-can"></i>批量删除</button>
-                    </div>
                     <div class="cps-actionbar-group cps-actionbar-mid" id="cps-queue-detail"></div>
                     <div class="cps-actionbar-group cps-actionbar-right">
                         <div class="cps-quick-params-bar" id="cps-quick-params-bar" aria-label="快捷出图参数"></div>
-                        <button type="button" class="cps-btn cps-btn-danger-outline" data-action="abort"><i class="fa-solid fa-stop"></i>中止生成</button>
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-abort-btn" data-action="abort"><i class="fa-solid fa-stop"></i>中止生成</button>
                         <button type="button" class="cps-btn cps-btn-primary cps-generate-btn" data-action="generate" title="一键生成（Ctrl+Enter）"><i class="fa-solid fa-bolt"></i>一键生成</button>
                     </div>
                 </footer>

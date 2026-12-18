@@ -98,6 +98,30 @@ export function normalizeExtractMode(mode) {
     return EXTRACT_MODES.some((item) => item.id === mode) ? mode : 'both';
 }
 
+/** v1.6 multi-type extraction (6 selectable types). */
+export const EXTRACT_TYPES = Object.freeze([
+    { id: 'character', label: '人物', hint: '写入角色库（自动防重）' },
+    { id: 'outfit', label: '服装单品', hint: '写入衣柜单品（双层防重）' },
+    { id: 'outfitCombo', label: '服装搭配', hint: '写入服装搭配预设' },
+    { id: 'scene', label: '完整场景', hint: '写入场景预设（场景）' },
+    { id: 'action', label: '动作与表情', hint: '写入场景预设（动作）' },
+    { id: 'fullCombo', label: '完整搭配', hint: '写入完整搭配预设' },
+]);
+export const EXTRACT_TYPE_IDS = Object.freeze(EXTRACT_TYPES.map((item) => item.id));
+export const DEFAULT_EXTRACT_TYPES = Object.freeze(['character', 'outfit']);
+
+export function normalizeExtractTypes(types, { mode = 'both' } = {}) {
+    if (Array.isArray(types) && types.length) {
+        const clean = types.map((item) => String(item || '')).filter((item) => EXTRACT_TYPE_IDS.includes(item));
+        const unique = Array.from(new Set(clean));
+        if (unique.length) return unique;
+    }
+    const legacyMode = normalizeExtractMode(mode);
+    if (legacyMode === 'characters') return ['character'];
+    if (legacyMode === 'outfits') return ['outfit'];
+    return ['character', 'outfit'];
+}
+
 export function extractModeRule(mode) {
     const normalized = normalizeExtractMode(mode);
     if (normalized === 'characters') {
@@ -113,12 +137,20 @@ export function extractModeRule(mode) {
  * Builds the bundled character + wardrobe extraction system prompt.
  * @param {{style?: string, splitSetParts?: boolean, mode?: string, existingOutfits?: Array<{id?:string,name?:string,category?:string,sourceCharacterName?:string,prompt?:string}>}} options
  */
-export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false, mode = 'both', existingOutfits = [] } = {}) {
+export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false, mode = 'both', types = null, existingOutfits = [] } = {}) {
     const spec = getExtractStyle(style);
     const extractMode = normalizeExtractMode(mode);
+    const explicitTypes = Array.isArray(types) && types.length > 0;
+    const typeList = normalizeExtractTypes(explicitTypes ? types : null, { mode: extractMode });
+    const wantChar = typeList.includes('character');
+    const wantOutfit = typeList.includes('outfit');
+    const wantOutfitCombo = typeList.includes('outfitCombo');
+    const wantScene = typeList.includes('scene');
+    const wantAction = typeList.includes('action');
+    const wantFullCombo = typeList.includes('fullCombo');
     const catalog = Array.isArray(existingOutfits) ? existingOutfits.filter((item) => item && (item.id || item.name)) : [];
     const catalogLines = [];
-    if (extractMode !== 'characters' && catalog.length) {
+    if ((wantOutfit || wantOutfitCombo) && catalog.length) {
         catalog.slice(0, 120).forEach((outfit) => {
             const id = String(outfit.id || '').trim();
             const name = String(outfit.name || '').trim();
@@ -128,13 +160,24 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
             catalogLines.push(`- id: ${id} | name: ${name} | category: ${category || 'set'} | source: ${source || '无'} | prompt: ${prompt}`);
         });
     }
+    const typeLabels = typeList.map((id) => EXTRACT_TYPES.find((item) => item.id === id)?.label || id).join('、');
+    const legacyEquivalentMode = typeList.length === 1 && typeList[0] === 'character'
+        ? 'characters'
+        : typeList.length === 1 && typeList[0] === 'outfit'
+            ? 'outfits'
+            : (typeList.length === 2 && typeList.includes('character') && typeList.includes('outfit')) ? 'both' : '';
+    const typeRule = explicitTypes
+        ? `${legacyEquivalentMode ? `${extractModeRule(legacyEquivalentMode)} ` : ''}本次只提取以下勾选类型：${typeLabels}。未勾选的类型对应数组必须为空数组 []，严禁输出或推断未勾选类型的内容。`
+        : extractModeRule(extractMode);
     const lines = [
         EXTRACTION_MARKER,
-        '你是 SillyTavern 提示词工作台的「人物与衣柜提取引擎」。',
-        '你的任务：从用户提供的世界书条目或角色数据库表格中，只提取明确写出的人物外貌与服装信息，并输出严格 JSON。',
+        explicitTypes
+            ? '你是 SillyTavern 提示词工作台的「智能提取预设引擎」（人物 / 服装 / 服装搭配 / 场景 / 动作表情 / 完整搭配）。'
+            : '你是 SillyTavern 提示词工作台的「人物与衣柜提取引擎」。',
+        '你的任务：从用户提供的世界书条目、数据库表格、Tag 列表或角色文本中，只提取明确写出的人物外貌与服装信息，并输出严格 JSON。',
         '',
         '## 核心规则（必须遵守）',
-        `0. ${extractModeRule(extractMode)}`,
+        `0. ${typeRule}`,
         '1. 宁缺毋滥，没读到就不管：如果输入文本中没有明确的人物外貌或服装信息，直接返回空数组或对应字段留空字符串，严禁自行脑补、推断或虚构。',
         '2. 人衣严格分离：characters[].appearance 只记录五官、脸型、发型发色、瞳色、年龄感、身高体型、身材曲线、肤色与显著身体特征，严禁出现任何衣物词（裙、衣、裤、鞋、袜、帽、外套、内衣、配饰等）；服装字段（outfits[].prompt）只记录服装本身，严禁出现发色、瞳色、身材、年龄等人物身体词。',
         '3. 套装归属明确：人物自带的整套穿搭生成 category 为 "set" 的服装，并填写 sourceCharacterName（与角色名一致）；只描述单件且未要求拆分时归入对应部位分类。',
@@ -164,11 +207,35 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
                 '- 同一角色自带的 outfits 与顶层 outfits 之间也不要重复输出同一件服装。',
             ]
             : []),
+        ...(explicitTypes
+            ? [
+                '',
+                '## 多类型提取规则（v1.6）',
+                '- 只输出本次勾选类型对应的字段；未勾选的字段必须为空数组 []。',
+                '- characters：角色外貌与资料（人衣分离），自带服装放 outfits。',
+                '- outfits：独立服装单品（纯服装描述，无人称代词 / wearing / 身体词）。',
+                '- outfitCombos：服装搭配预设，把原文中同一套穿搭组合成一条完整服装提示词（style 为 moss/tag/anima/nai 之一，prompt 为纯服装描述，sourceCharacterName 可填归属角色）。',
+                '- scenes：完整场景（背景、环境、氛围、光影，不含人物外貌与服装）。',
+                '- actions：动作与表情（姿势、表情、眼神、互动，不含人物外貌与服装）。',
+                '- fullCombos：完整搭配（character + outfit + scene 三槽文案，可直接用于工作台三槽回填）。',
+            ]
+            : []),
         '',
         '## 输出格式（严格 JSON，不要 markdown 代码块，不要任何解释）',
-        '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
+        explicitTypes
+            ? `{${[
+                wantChar ? '"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}]' : '"characters":[]',
+                wantOutfit ? '"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfits":[]',
+                wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
+                wantScene ? '"scenes":[{"name":"场景名","prompt":"完整场景英文提示词"}]' : '"scenes":[]',
+                wantAction ? '"actions":[{"name":"动作名","prompt":"动作与表情英文提示词"}]' : '"actions":[]',
+                wantFullCombo ? '"fullCombos":[{"name":"完整搭配名","style":"moss","character":"人物外貌英文","outfit":"纯服装英文","scene":"动作场景英文","connectorOutfit":", wearing ","connectorScene":", "}]' : '"fullCombos":[]',
+            ].join(',')}}`
+            : '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
         '',
-        '如果没有任何可提取内容，返回 {"characters":[],"outfits":[]}。',
+        explicitTypes
+            ? `如果没有任何可提取内容，返回 ${JSON.stringify(Object.fromEntries(['characters', 'outfits', 'outfitCombos', 'scenes', 'actions', 'fullCombos'].map((key) => [key, []])))}。`
+            : '如果没有任何可提取内容，返回 {"characters":[],"outfits":[]}。',
     ];
     return lines.join('\n');
 }
@@ -178,8 +245,12 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
  * optionally the most recent chat messages (attached as supplementary context).
  * @param {{rows?: Array<{sourceTable?: string, name?: string, gender?: string, fields?: Record<string,string>}>, mode?: string, recentMessages?: Array<{speaker?: string, text?: string}>}} input
  */
-export function buildExtractUserPrompt({ rows = [], mode = 'both', recentMessages = [] } = {}) {
+export function buildExtractUserPrompt({ rows = [], mode = 'both', types = null, recentMessages = [], sourceKind = '' } = {}) {
     const extractMode = normalizeExtractMode(mode);
+    const explicitTypes = Array.isArray(types) && types.length > 0;
+    const typeLabels = explicitTypes
+        ? normalizeExtractTypes(types, { mode: extractMode }).map((id) => EXTRACT_TYPES.find((item) => item.id === id)?.label || id).join('、')
+        : '';
     const blocks = [];
     (rows || []).forEach((row, index) => {
         const lines = [];
@@ -197,16 +268,21 @@ export function buildExtractUserPrompt({ rows = [], mode = 'both', recentMessage
         const source = row?.sourceTable ? `（来源：${row.sourceTable}）` : '';
         blocks.push(`### 资料 ${index + 1}${source}\n${lines.join('\n')}`);
     });
-    const intro = extractMode === 'characters'
-        ? '请从以下资料中只提取人物外貌与资料（不要输出任何服装），严格按系统提示返回 JSON：'
-        : extractMode === 'outfits'
-            ? '请从以下资料中只提取服装（不要输出任何人物资料），严格按系统提示返回 JSON：'
-            : '请从以下资料中提取人物外貌与服装，严格按系统提示返回 JSON：';
+    const intro = explicitTypes
+        ? `请从以下资料中只提取以下勾选类型：${typeLabels}（未勾选类型必须留空数组），严格按系统提示返回 JSON：`
+        : extractMode === 'characters'
+            ? '请从以下资料中只提取人物外貌与资料（不要输出任何服装），严格按系统提示返回 JSON：'
+            : extractMode === 'outfits'
+                ? '请从以下资料中只提取服装（不要输出任何人物资料），严格按系统提示返回 JSON：'
+                : '请从以下资料中提取人物外貌与服装，严格按系统提示返回 JSON：';
+    const sourceTitle = sourceKind === 'tags'
+        ? '## Tag 提取来源（编辑区 / 标签库 / 文本预设 / 手动粘贴的 Tag 或英文提示词）'
+        : '## 设定基准（世界书 / 数据库资料）';
     const lines = [
         EXTRACTION_INPUT_MARKER,
         intro,
         '',
-        '## 设定基准（世界书 / 数据库资料）',
+        sourceTitle,
         ...(blocks.length ? blocks : ['（未选择任何资料）']),
     ];
     const recent = Array.isArray(recentMessages)
@@ -276,8 +352,10 @@ function normalizeExtractedOutfit(raw, defaultSourceName = '', { partOnly = fals
  * into the top-level outfits array so the wardrobe store is the only target.
  * @returns {{characters: Array<{name:string,gender:string,summary:string,appearance:string,outfits:object[]}>, outfits: object[]}}
  */
-export function normalizeExtractionResult(data, { mode = 'both' } = {}) {
+export function normalizeExtractionResult(data, { mode = 'both', types = null } = {}) {
     const extractMode = normalizeExtractMode(mode);
+    const explicitTypes = Array.isArray(types) && types.length > 0;
+    const typeList = normalizeExtractTypes(explicitTypes ? types : null, { mode: extractMode });
     const source = data && typeof data === 'object' ? data : {};
     const characters = (Array.isArray(source.characters) ? source.characters : []).map((raw) => {
         if (!raw || typeof raw !== 'object') return null;
@@ -296,22 +374,106 @@ export function normalizeExtractionResult(data, { mode = 'both' } = {}) {
         };
     }).filter(Boolean);
     const outfits = (Array.isArray(source.outfits) ? source.outfits : []).map((outfit) => normalizeExtractedOutfit(outfit, '')).filter(Boolean);
-    if (extractMode === 'characters') {
-        return { characters: characters.map((character) => ({ ...character, outfits: [] })), outfits: [] };
+    if (!explicitTypes) {
+        if (extractMode === 'characters') {
+            return { characters: characters.map((character) => ({ ...character, outfits: [] })), outfits: [] };
+        }
+        if (extractMode === 'outfits') {
+            const flattened = [...outfits];
+            (Array.isArray(source.characters) ? source.characters : []).forEach((raw) => {
+                if (!raw || typeof raw !== 'object') return;
+                const name = cleanText(raw.name || raw.character || raw.characterName || '');
+                (Array.isArray(raw.outfits) ? raw.outfits : []).forEach((outfit) => {
+                    const normalized = normalizeExtractedOutfit(outfit, name);
+                    if (normalized) flattened.push(normalized);
+                });
+            });
+            return { characters: [], outfits: flattened };
+        }
+        return { characters, outfits };
     }
-    if (extractMode === 'outfits') {
-        const flattened = [...outfits];
+    const wantChar = typeList.includes('character');
+    const wantOutfit = typeList.includes('outfit');
+    const wantOutfitCombo = typeList.includes('outfitCombo');
+    const wantScene = typeList.includes('scene');
+    const wantAction = typeList.includes('action');
+    const wantFullCombo = typeList.includes('fullCombo');
+    const flattenOutfits = [];
+    if (wantOutfit) {
+        flattenOutfits.push(...outfits);
         (Array.isArray(source.characters) ? source.characters : []).forEach((raw) => {
             if (!raw || typeof raw !== 'object') return;
             const name = cleanText(raw.name || raw.character || raw.characterName || '');
             (Array.isArray(raw.outfits) ? raw.outfits : []).forEach((outfit) => {
                 const normalized = normalizeExtractedOutfit(outfit, name);
-                if (normalized) flattened.push(normalized);
+                if (normalized) flattenOutfits.push(normalized);
             });
         });
-        return { characters: [], outfits: flattened };
     }
-    return { characters, outfits };
+    const outfitCombos = wantOutfitCombo
+        ? (Array.isArray(source.outfitCombos) ? source.outfitCombos : (Array.isArray(source.outfit_combos) ? source.outfit_combos : []))
+            .map((raw) => {
+                if (!raw || typeof raw !== 'object') return null;
+                const name = cleanText(raw.name || raw.title || raw.comboName || '');
+                const prompt = cleanText(raw.prompt || raw.description || raw.content || '');
+                if (!name && !prompt) return null;
+                return {
+                    name: name || prompt.slice(0, 24),
+                    style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
+                    prompt: prompt || name,
+                    sourceCharacterName: cleanText(raw.sourceCharacterName || raw.source_character_name || ''),
+                    matchedOutfitId: cleanText(raw.matchedOutfitId || raw.matched_outfit_id || ''),
+                };
+            })
+            .filter(Boolean)
+        : [];
+    const normalizePresetEntries = (list, type) => (Array.isArray(list) ? list : []).map((raw) => {
+        if (typeof raw === 'string') {
+            const text = cleanText(raw);
+            return text ? { name: text.slice(0, 24), prompt: text, type } : null;
+        }
+        if (!raw || typeof raw !== 'object') return null;
+        const prompt = cleanText(raw.prompt || raw.scene || raw.description || raw.content || '');
+        const name = cleanText(raw.name || raw.title || '');
+        if (!name && !prompt) return null;
+        return { name: name || prompt.slice(0, 24), prompt: prompt || name, type };
+    }).filter(Boolean);
+    const rawScenes = source.scenes || source.scenePresets || source.scene_presets || [];
+    const rawActions = source.actions || source.actionPresets || [];
+    const scenes = wantScene ? normalizePresetEntries(rawScenes, 'scene') : [];
+    const actions = wantAction ? normalizePresetEntries(rawActions, 'action') : [];
+    const fullCombos = wantFullCombo
+        ? (Array.isArray(source.fullCombos) ? source.fullCombos : (Array.isArray(source.full_combos) ? source.full_combos : []))
+            .map((raw) => {
+                if (!raw || typeof raw !== 'object') return null;
+                const name = cleanText(raw.name || raw.title || raw.comboName || '');
+                const character = cleanText(raw.character || raw.characterSlot || raw.characterPrompt || '');
+                const outfit = cleanText(raw.outfit || raw.outfitSlot || raw.outfitPrompt || '');
+                const scene = cleanText(raw.scene || raw.sceneSlot || raw.scenePrompt || '');
+                if (!name && !character && !outfit && !scene) return null;
+                return {
+                    name: name || [character, outfit, scene].filter(Boolean).join(' / ').slice(0, 24),
+                    style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
+                    character,
+                    outfit,
+                    scene,
+                    connectorOutfit: (String(raw.connectorOutfit ?? raw.connector_outfit ?? '').trim() ? String(raw.connectorOutfit ?? raw.connector_outfit) : ', wearing '),
+                    connectorScene: (String(raw.connectorScene ?? raw.connector_scene ?? '').trim() ? String(raw.connectorScene ?? raw.connector_scene) : ', '),
+                };
+            })
+            .filter(Boolean)
+        : [];
+    return {
+        characters: wantChar ? characters : [],
+        // When characters are included, their nested outfits stay on the
+        // character cards (and are applied there); `outfits` only carries
+        // standalone outfits to avoid double-saving the same garment.
+        outfits: wantOutfit ? (wantChar ? outfits : flattenOutfits) : [],
+        outfitCombos,
+        scenes,
+        actions,
+        fullCombos,
+    };
 }
 
 /**

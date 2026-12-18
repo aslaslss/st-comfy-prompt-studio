@@ -40,6 +40,19 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
     if (!container || container._cpsImgGesturesBound) return;
     container._cpsImgGesturesBound = true;
 
+    // Respect an explicit selector (e.g. `.cps-detail-cover-img`), otherwise
+    // fall back to the declarative `[data-cps-img-action]` marker.
+    const selector = handlers.selector || '[data-cps-img-action]';
+    const fireTap = (target, event) => (handlers.onClick || handlers.onTap)?.(target, event);
+    const fireLongPress = (target, event) => (handlers.onLongPress || handlers.onContextMenu)?.(target, event);
+    // Buttons inside a card are normally independent controls (download, etc.);
+    // only explicit "open" triggers should still count as a card tap / long-press.
+    const isBlockedButton = (event) => {
+        const btn = event.target?.closest?.('button');
+        if (!btn) return false;
+        return !btn.matches('[data-cps-img-tap], [data-history-open-detail]');
+    };
+
     let pressTimer = null;
     let longPressed = false;
     let startX = 0;
@@ -54,8 +67,8 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
 
     container.addEventListener('pointerdown', (event) => {
         if (event.button && event.button !== 0) return;
-        const target = event.target?.closest?.('[data-cps-img-action]');
-        if (!target || event.target.closest('[data-cps-img-delete], button')) return;
+        const target = event.target?.closest?.(selector);
+        if (!target || event.target.closest('[data-cps-img-delete]') || isBlockedButton(event)) return;
         longPressed = false;
         startX = event.clientX;
         startY = event.clientY;
@@ -63,7 +76,7 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
         pressTimer = setTimeout(() => {
             longPressed = true;
             pressTimer = null;
-            handlers.onLongPress?.(target, event);
+            fireLongPress(target, event);
         }, LONG_PRESS_MS);
     }, { passive: true });
 
@@ -78,11 +91,11 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
     container.addEventListener('pointercancel', clearTimer, { passive: true });
 
     container.addEventListener('contextmenu', (event) => {
-        const target = event.target?.closest?.('[data-cps-img-action]');
-        if (!target || event.target.closest('[data-cps-img-delete], button')) return;
+        const target = event.target?.closest?.(selector);
+        if (!target || event.target.closest('[data-cps-img-delete]') || isBlockedButton(event)) return;
         event.preventDefault();
         clearTimer();
-        handlers.onLongPress?.(target, event);
+        fireLongPress(target, event);
     });
 
     container.addEventListener('click', (event) => {
@@ -93,7 +106,7 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
             handlers.onDelete?.(delBtn, event);
             return;
         }
-        const target = event.target?.closest?.('[data-cps-img-action]');
+        const target = event.target?.closest?.(selector);
         if (!target) return;
         if (longPressed) {
             event.preventDefault();
@@ -101,9 +114,9 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
             longPressed = false;
             return;
         }
-        if (event.target.closest('button')) return;
+        if (isBlockedButton(event)) return;
         event.preventDefault();
-        handlers.onClick?.(target, event);
+        fireTap(target, event);
     });
 }
 

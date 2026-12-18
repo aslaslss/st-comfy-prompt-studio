@@ -28,7 +28,10 @@ export const DB_NAME = 'st-comfy-prompt-studio';
 // cover/preview blobs on characters/outfits (all additive).
 // v5: adds `scenePresets` store for director console scene presets and preserves
 // `workbenchSnapshot` on history records (all additive).
-export const DB_VERSION = 5;
+// v6: adds `outfitCombos` (服装搭配预设) and `fullCombos` (完整搭配预设) stores,
+// and extends `scenePresets` records with type/items/prompt/cover fields while
+// keeping legacy {name,scene,connectorScene,tweaks} records fully compatible.
+export const DB_VERSION = 6;
 export const STORE_NAMES = Object.freeze({
     categories: 'categories',
     tags: 'tags',
@@ -38,6 +41,8 @@ export const STORE_NAMES = Object.freeze({
     characters: 'characters',
     outfits: 'outfits',
     scenePresets: 'scenePresets',
+    outfitCombos: 'outfitCombos',
+    fullCombos: 'fullCombos',
 });
 
 const HISTORY_SOFT_LIMIT = 200;
@@ -110,6 +115,14 @@ function openDatabase() {
             }
             if (!db.objectStoreNames.contains(STORE_NAMES.scenePresets)) {
                 const store = db.createObjectStore(STORE_NAMES.scenePresets, { keyPath: 'id' });
+                store.createIndex('updatedAt', 'updatedAt', { unique: false });
+            }
+            if (!db.objectStoreNames.contains(STORE_NAMES.outfitCombos)) {
+                const store = db.createObjectStore(STORE_NAMES.outfitCombos, { keyPath: 'id' });
+                store.createIndex('updatedAt', 'updatedAt', { unique: false });
+            }
+            if (!db.objectStoreNames.contains(STORE_NAMES.fullCombos)) {
+                const store = db.createObjectStore(STORE_NAMES.fullCombos, { keyPath: 'id' });
                 store.createIndex('updatedAt', 'updatedAt', { unique: false });
             }
         };
@@ -477,27 +490,141 @@ export async function clearHistory() {
 /* Director scene presets (片场预设)                                           */
 /* -------------------------------------------------------------------------- */
 
+const SCENE_PRESET_TYPES = ['scene', 'action', 'lighting', 'combo'];
+
+export function normalizeScenePreset(preset = {}) {
+    const now = Date.now();
+    const type = SCENE_PRESET_TYPES.includes(preset?.type) ? preset.type : 'scene';
+    const record = {
+        id: String(preset?.id || `scene_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
+        name: String(preset?.name || '未命名场景').trim() || '未命名场景',
+        type,
+        scene: String(preset?.scene || preset?.prompt || '').trim(),
+        prompt: String(preset?.prompt || preset?.scene || '').trim(),
+        connectorScene: String(preset?.connectorScene || ', '),
+        tweaks: Array.isArray(preset?.tweaks) ? preset.tweaks.map(String).filter(Boolean) : [],
+        items: Array.isArray(preset?.items)
+            ? preset.items.map((item) => (typeof item === 'string' ? { kind: 'tag', text: item } : item)).filter((item) => item && (item.text || item.id))
+            : [],
+        coverBlob: preset?.coverBlob || null,
+        coverThumbBlob: preset?.coverThumbBlob || null,
+        updatedAt: Number(preset?.updatedAt) || now,
+        createdAt: Number(preset?.createdAt) || Number(preset?.updatedAt) || now,
+    };
+    return record;
+}
+
 export async function getScenePresets() {
     const list = await getAll(STORE_NAMES.scenePresets);
-    return list.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    return list
+        .map((item) => normalizeScenePreset(item))
+        .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
 }
 
 export async function saveScenePreset(preset) {
-    const now = Date.now();
-    const record = {
-        id: String(preset?.id || `scene_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
-        name: String(preset?.name || '未命名片场').trim() || '未命名片场',
-        scene: String(preset?.scene || '').trim(),
-        connectorScene: String(preset?.connectorScene || ', '),
-        tweaks: Array.isArray(preset?.tweaks) ? preset.tweaks.map(String).filter(Boolean) : [],
-        updatedAt: Number(preset?.updatedAt) || now,
-    };
+    const record = normalizeScenePreset(preset);
     await putRecord(STORE_NAMES.scenePresets, record);
     return record;
 }
 
 export async function deleteScenePreset(presetId) {
     return deleteRecord(STORE_NAMES.scenePresets, presetId);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Outfit combos (服装搭配预设) & full combos (完整搭配预设)                    */
+/* -------------------------------------------------------------------------- */
+
+export function normalizeOutfitCombo(combo = {}) {
+    const now = Date.now();
+    return {
+        id: String(combo?.id || `ocombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
+        name: String(combo?.name || '未命名服装搭配').trim() || '未命名服装搭配',
+        style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
+        items: Array.isArray(combo?.items) ? combo.items.filter((item) => item && (item.text || item.id || item.name)) : [],
+        prompt: String(combo?.prompt || '').trim(),
+        coverBlob: combo?.coverBlob || null,
+        coverThumbBlob: combo?.coverThumbBlob || null,
+        sourceCharacterId: String(combo?.sourceCharacterId || ''),
+        sourceCharacterName: String(combo?.sourceCharacterName || ''),
+        createdAt: Number(combo?.createdAt) || now,
+        updatedAt: Number(combo?.updatedAt) || now,
+    };
+}
+
+export async function getOutfitCombos() {
+    const list = await getAll(STORE_NAMES.outfitCombos);
+    return list
+        .map((item) => normalizeOutfitCombo(item))
+        .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+export async function saveOutfitCombo(combo) {
+    const record = normalizeOutfitCombo(combo);
+    await putRecord(STORE_NAMES.outfitCombos, record);
+    return record;
+}
+
+export async function deleteOutfitCombo(comboId) {
+    return deleteRecord(STORE_NAMES.outfitCombos, comboId);
+}
+
+export function normalizeFullCombo(combo = {}) {
+    const now = Date.now();
+    const slots = combo && typeof combo === 'object' ? combo : {};
+    return {
+        id: String(combo?.id || `fcombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
+        name: String(combo?.name || '未命名完整搭配').trim() || '未命名完整搭配',
+        style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
+        coverBlob: combo?.coverBlob || null,
+        coverThumbBlob: combo?.coverThumbBlob || null,
+        characterSlot: {
+            characterIds: Array.isArray(slots.characterSlot?.characterIds) ? slots.characterSlot.characterIds.map(String).filter(Boolean) : [],
+            names: Array.isArray(slots.characterSlot?.names) ? slots.characterSlot.names.map(String).filter(Boolean) : [],
+            keywords: String(slots.characterSlot?.keywords || ''),
+            appearance: String(slots.characterSlot?.appearance || ''),
+        },
+        outfitSlot: {
+            outfitIds: Array.isArray(slots.outfitSlot?.outfitIds) ? slots.outfitSlot.outfitIds.map(String).filter(Boolean) : [],
+            outfitComboIds: Array.isArray(slots.outfitSlot?.outfitComboIds) ? slots.outfitSlot.outfitComboIds.map(String).filter(Boolean) : [],
+            outfitComboId: String(slots.outfitSlot?.outfitComboId || ''),
+            names: Array.isArray(slots.outfitSlot?.names) ? slots.outfitSlot.names.map(String).filter(Boolean) : [],
+            text: String(slots.outfitSlot?.text || ''),
+        },
+        sceneSlot: {
+            text: String(slots.sceneSlot?.text || ''),
+            tweaks: Array.isArray(slots.sceneSlot?.tweaks) ? slots.sceneSlot.tweaks.map(String).filter(Boolean) : [],
+            scenePresetIds: Array.isArray(slots.sceneSlot?.scenePresetIds) ? slots.sceneSlot.scenePresetIds.map(String).filter(Boolean) : [],
+        },
+        connectors: {
+            outfit: String(slots.connectors?.outfit ?? '').trim() ? String(slots.connectors.outfit) : ', wearing ',
+            scene: String(slots.connectors?.scene ?? '').trim() ? String(slots.connectors.scene) : ', ',
+        },
+        actors: Array.isArray(slots.actors) ? slots.actors : [],
+        activeActorIndex: Number(slots.activeActorIndex) || 0,
+        classifyCharacterIds: Array.isArray(slots.classifyCharacterIds) ? slots.classifyCharacterIds.map(String).filter(Boolean) : [],
+        profileId: String(slots.profileId || ''),
+        sizeId: String(slots.sizeId || ''),
+        createdAt: Number(combo?.createdAt) || now,
+        updatedAt: Number(combo?.updatedAt) || now,
+    };
+}
+
+export async function getFullCombos() {
+    const list = await getAll(STORE_NAMES.fullCombos);
+    return list
+        .map((item) => normalizeFullCombo(item))
+        .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+export async function saveFullCombo(combo) {
+    const record = normalizeFullCombo(combo);
+    await putRecord(STORE_NAMES.fullCombos, record);
+    return record;
+}
+
+export async function deleteFullCombo(comboId) {
+    return deleteRecord(STORE_NAMES.fullCombos, comboId);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -643,6 +770,10 @@ const OUTFIT_BLOB_FIELDS = [
     ['previewBlob', 'previewDataUrl'],
     ['previewThumbBlob', 'previewThumbDataUrl'],
 ];
+const COMBO_BLOB_FIELDS = [
+    ['coverBlob', 'coverDataUrl'],
+    ['coverThumbBlob', 'coverThumbDataUrl'],
+];
 
 /**
  * Builds an exportable, JSON-safe data snapshot.
@@ -654,7 +785,9 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
     const promptPresets = await getAll(STORE_NAMES.promptPresets);
     const charactersRaw = await getAll(STORE_NAMES.characters);
     const outfitsRaw = await getAll(STORE_NAMES.outfits);
-    const scenePresets = await getAll(STORE_NAMES.scenePresets);
+    const scenePresetsRaw = await getAll(STORE_NAMES.scenePresets);
+    const outfitCombosRaw = await getAll(STORE_NAMES.outfitCombos);
+    const fullCombosRaw = await getAll(STORE_NAMES.fullCombos);
     const characters = [];
     for (const record of charactersRaw) {
         characters.push(await serializeBlobFields(record, CHARACTER_BLOB_FIELDS));
@@ -662,6 +795,18 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
     const outfits = [];
     for (const record of outfitsRaw) {
         outfits.push(await serializeBlobFields(record, OUTFIT_BLOB_FIELDS));
+    }
+    const scenePresets = [];
+    for (const record of scenePresetsRaw) {
+        scenePresets.push(await serializeBlobFields(normalizeScenePreset(record), COMBO_BLOB_FIELDS));
+    }
+    const outfitCombos = [];
+    for (const record of outfitCombosRaw) {
+        outfitCombos.push(await serializeBlobFields(normalizeOutfitCombo(record), COMBO_BLOB_FIELDS));
+    }
+    const fullCombos = [];
+    for (const record of fullCombosRaw) {
+        fullCombos.push(await serializeBlobFields(normalizeFullCombo(record), COMBO_BLOB_FIELDS));
     }
     const historyRaw = includeHistory ? await getAll(STORE_NAMES.history) : [];
     const history = [];
@@ -687,7 +832,7 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
         schemaVersion: 1,
         type: 'st-comfy-prompt-studio-backup',
         exportedAt: new Date().toISOString(),
-        data: { categories, tags, promptPresets, characters, outfits, scenePresets, history },
+        data: { categories, tags, promptPresets, characters, outfits, scenePresets, outfitCombos, fullCombos, history },
     };
 }
 
@@ -709,7 +854,9 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     const promptPresets = normalizeArray(data.promptPresets);
     const charactersRaw = normalizeArray(data.characters);
     const outfitsRaw = normalizeArray(data.outfits);
-    const scenePresets = normalizeArray(data.scenePresets);
+    const scenePresetsRaw = normalizeArray(data.scenePresets);
+    const outfitCombosRaw = normalizeArray(data.outfitCombos);
+    const fullCombosRaw = normalizeArray(data.fullCombos);
     const historyRaw = includeHistory ? normalizeArray(data.history) : [];
 
     for (const category of categories) {
@@ -748,6 +895,27 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
         const restored = await restoreBlobFields(outfit, OUTFIT_BLOB_FIELDS);
         outfits.push(normalizeOutfit(restored));
     }
+    const scenePresets = [];
+    for (const preset of scenePresetsRaw) {
+        const restored = await restoreBlobFields(preset, COMBO_BLOB_FIELDS);
+        scenePresets.push(normalizeScenePreset(restored));
+    }
+    const outfitCombos = [];
+    for (const combo of outfitCombosRaw) {
+        if (!combo || typeof combo.id !== 'string') {
+            throw new Error('备份中的服装搭配预设缺少合法 id。');
+        }
+        const restored = await restoreBlobFields(combo, COMBO_BLOB_FIELDS);
+        outfitCombos.push(normalizeOutfitCombo(restored));
+    }
+    const fullCombos = [];
+    for (const combo of fullCombosRaw) {
+        if (!combo || typeof combo.id !== 'string') {
+            throw new Error('备份中的完整搭配预设缺少合法 id。');
+        }
+        const restored = await restoreBlobFields(combo, COMBO_BLOB_FIELDS);
+        fullCombos.push(normalizeFullCombo(restored));
+    }
 
     const history = [];
     for (const record of historyRaw) {
@@ -778,6 +946,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     await clearStore(STORE_NAMES.characters);
     await clearStore(STORE_NAMES.outfits);
     await clearStore(STORE_NAMES.scenePresets);
+    await clearStore(STORE_NAMES.outfitCombos);
+    await clearStore(STORE_NAMES.fullCombos);
     // When a backup intentionally excludes history, keep the local history so
     // a settings-only export/import does not silently destroy it.
     if (includeHistory) {
@@ -789,6 +959,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     if (characters.length) await bulkPut(STORE_NAMES.characters, characters);
     if (outfits.length) await bulkPut(STORE_NAMES.outfits, outfits);
     if (scenePresets.length) await bulkPut(STORE_NAMES.scenePresets, scenePresets);
+    if (outfitCombos.length) await bulkPut(STORE_NAMES.outfitCombos, outfitCombos);
+    if (fullCombos.length) await bulkPut(STORE_NAMES.fullCombos, fullCombos);
     if (includeHistory && history.length) await bulkPut(STORE_NAMES.history, history);
     await setMeta('seeded', true);
     await setMeta('importedAt', new Date().toISOString());
@@ -799,6 +971,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
         characters: characters.length,
         outfits: outfits.length,
         scenePresets: scenePresets.length,
+        outfitCombos: outfitCombos.length,
+        fullCombos: fullCombos.length,
         history: history.length,
     };
 }

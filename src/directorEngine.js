@@ -461,6 +461,29 @@ export function buildSceneMergePrompts({ sceneText = '', style = 'moss' } = {}) 
     };
 }
 
+/**
+ * Builds a strict JSON bilingual (English ↔ Chinese) sentence-by-sentence
+ * translation prompt for the three director slots (MOSS glossary v1.6).
+ */
+export function buildDirectorSentenceBilingualPrompts({ character = '', outfit = '', scene = '', style = 'moss' } = {}) {
+    const mode = normalizeDirectorStyle(style, 'moss');
+    return {
+        systemPrompt: [
+            'You are a bilingual ComfyUI prompt translator.',
+            'Translate each provided slot (character / outfit / scene) from English into natural, accurate Simplified Chinese.',
+            'Keep the translation faithful to every visual detail; do not add or omit details.',
+            'Return strict JSON ONLY: {"character":{"en":"...","zh":"..."},"outfit":{"en":"...","zh":"..."},"scene":{"en":"...","zh":"..."}}',
+            'Use empty strings for empty slots. No markdown fences, no explanation.',
+        ].join('\n'),
+        userPrompt: JSON.stringify({
+            style: mode,
+            character: String(character || '').trim(),
+            outfit: String(outfit || '').trim(),
+            scene: String(scene || '').trim(),
+        }, null, 2),
+    };
+}
+
 /* -------------------------------------------------------------------------- */
 /* Targeted 13-category randomization & smart slot routing (v1.5.0)           */
 /* -------------------------------------------------------------------------- */
@@ -472,6 +495,21 @@ const OUTFIT_GUFENG_CAT_RE = /(?:汉服|古装|古风服饰|hanfu)/i;
 const SCENE_CORE_CAT_RE = /(?:表情动作|表情|动作|姿势|画面|构图|环境|场景|背景|物品|道具|镜头|视角|光影|氛围|pose|expression|action|scene|background|environment|object|camera|lighting)/i;
 const MAGIC_CAT_RE = /(?:魔法|魔幻|法术|奇幻|magic|fantasy)/i;
 const NSFW_CAT_RE = /(?:nsfw|r18|r-18|成人|色情|限制级|露骨|性爱)/i;
+
+export const SCENE_RANDOM_GROUPS = Object.freeze([
+    { id: 'expression', label: '表情动作', re: /(?:表情动作|表情|动作|姿势|pose|expression|action)/i },
+    { id: 'picture', label: '画面', re: /(?:画面|构图|画风|composition)/i },
+    { id: 'environment', label: '环境', re: /(?:环境|背景|氛围|environment|background)/i },
+    { id: 'scene', label: '场景', re: /(?:场景|scene)/i },
+    { id: 'object', label: '物品', re: /(?:物品|道具|object|prop)/i },
+    { id: 'camera', label: '镜头', re: /(?:镜头|视角|光影|camera|lighting)/i },
+]);
+
+export function sceneGroupIdForCategory(categoryName = '') {
+    const name = String(categoryName || '').trim();
+    const hit = SCENE_RANDOM_GROUPS.find((group) => group.re.test(name));
+    return hit ? hit.id : '';
+}
 
 function formatTagForStyle(en, style = 'moss') {
     const raw = String(en || '').trim();
@@ -522,20 +560,59 @@ export function classifyTagSlotByCategory(categoryName = '') {
 }
 
 /**
- * Picks random outfit tags from the Tag Library (normal: 服饰, gufeng: 汉服).
+ * Picks random outfit tags from the Tag Library (normal: 服饰, gufeng: 汉服, mixed: both).
  * Hard-blocks bulk Danbooru categories.
  */
-export function pickRandomOutfitFromTags(tags = [], categories = [], { style = 'moss', gufeng = false, count = 2, rng = Math.random } = {}) {
+export function pickRandomOutfitFromTags(tags = [], categories = [], { style = 'moss', gufeng = false, pool: poolKind = '', count = 2, rng = Math.random } = {}) {
     const countMap = buildCategoryCountMap(tags);
-    const targetRe = gufeng ? OUTFIT_GUFENG_CAT_RE : OUTFIT_NORMAL_CAT_RE;
+    const kind = poolKind === 'mixed' || poolKind === 'normal' || poolKind === 'gufeng'
+        ? poolKind
+        : (gufeng ? 'gufeng' : 'normal');
     const allowedCatIds = new Set(
         (categories || [])
-            .filter((cat) => cat && !isBlockedBulkCategory(cat, countMap) && targetRe.test(String(cat.name || '')))
+            .filter((cat) => {
+                if (!cat || isBlockedBulkCategory(cat, countMap)) return false;
+                const name = String(cat.name || '');
+                const isGufeng = OUTFIT_GUFENG_CAT_RE.test(name);
+                const isNormal = !isGufeng && OUTFIT_NORMAL_CAT_RE.test(name);
+                if (kind === 'gufeng') return isGufeng;
+                if (kind === 'mixed') return isGufeng || isNormal;
+                return isNormal;
+            })
             .map((cat) => cat.id),
     );
     const pool = (tags || []).filter((tag) => tag?.en && allowedCatIds.has(tag.categoryId));
-    const picked = sampleUnique(pool, count, rng);
+    const picked = sampleUnique(pool, Math.max(1, Math.min(12, Number(count) || 2)), rng);
     return picked.map((tag) => formatTagForStyle(tag.en, style)).filter(Boolean);
+}
+
+/**
+ * Picks random outfits from the saved wardrobe closet (or tag pools).
+ * pool: 'closet' | 'normal' | 'gufeng' | 'mixed'.
+ * Returns an array of prompt fragments (one per sampled outfit/tag).
+ */
+export function pickRandomOutfits({
+    outfits = [],
+    tags = [],
+    categories = [],
+    style = 'moss',
+    pool = 'closet',
+    count = 1,
+    rng = Math.random,
+} = {}) {
+    const n = Math.max(1, Math.min(12, Number(count) || 1));
+    if (pool === 'closet') {
+        const candidates = (outfits || []).filter((item) => item && String(item.prompt || '').trim());
+        const picked = sampleUnique(candidates, n, rng);
+        return picked.map((item) => {
+            const raw = String(item.prompt || '').trim();
+            if (normalizeDirectorStyle(style, 'moss') === 'moss') {
+                return normalizeMossOutfitText(stripOutfitWearingText(raw));
+            }
+            return stripOutfitWearingText(raw);
+        }).filter(Boolean);
+    }
+    return pickRandomOutfitFromTags(tags, categories, { style, pool, count: n, rng });
 }
 
 /**
@@ -546,9 +623,12 @@ export function pickRandomOutfitFromTags(tags = [], categories = [], { style = '
 export function pickRandomSceneFromTags(
     tags = [],
     categories = [],
-    { style = 'moss', count = 4, allowMagic = false, allowNsfw = false, rng = Math.random } = {},
+    { style = 'moss', count = 4, allowMagic = false, allowNsfw = false, allowedGroups = null, rng = Math.random } = {},
 ) {
     const countMap = buildCategoryCountMap(tags);
+    const groupSet = Array.isArray(allowedGroups) && allowedGroups.length
+        ? new Set(allowedGroups)
+        : null;
     const allowedCatIds = new Set();
     for (const cat of categories || []) {
         if (!cat || isBlockedBulkCategory(cat, countMap)) continue;
@@ -565,10 +645,14 @@ export function pickRandomSceneFromTags(
             continue;
         }
         if (SCENE_CORE_CAT_RE.test(name)) {
+            if (groupSet) {
+                const groupId = sceneGroupIdForCategory(name);
+                if (!groupId || !groupSet.has(groupId)) continue;
+            }
             allowedCatIds.add(cat.id);
         }
     }
     const pool = (tags || []).filter((tag) => tag?.en && allowedCatIds.has(tag.categoryId));
-    const picked = sampleUnique(pool, count, rng);
+    const picked = sampleUnique(pool, Math.max(1, Math.min(10, Number(count) || 4)), rng);
     return picked.map((tag) => formatTagForStyle(tag.en, style)).filter(Boolean);
 }

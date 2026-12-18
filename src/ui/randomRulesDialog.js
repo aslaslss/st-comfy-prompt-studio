@@ -114,7 +114,38 @@ export const randomRulesMethods = {
             return;
         }
         let added = 0;
-        if (mode === 'replace') {
+        const blocksMode = this.effectiveEditorMode?.() === 'blocks' && typeof this.addToScratch === 'function';
+        if (blocksMode) {
+            // v1.6: in blocks view random tags land in the scratch pool so they are
+            // never silently out of sync with the three director slots.
+            const texts = result.picked.map((tag) => cleanTagText(tag.en)).filter(Boolean);
+            if (mode === 'replace') {
+                this.pushDirectorUndoSnapshot?.();
+                const slots = this.directorSlots;
+                if (!slots.characterLocked) {
+                    slots.character = '';
+                    slots.characterNames = [];
+                }
+                if (!slots.outfitLocked) {
+                    slots.outfit = '';
+                    slots.outfitNames = [];
+                }
+                if (!slots.sceneLocked) {
+                    slots.scene = '';
+                    slots.activeTweaks = [];
+                }
+                this.editorTags = [];
+                this.editorText = '';
+                this.saveScratchTags?.(texts);
+                this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
+                this.updateEditorMeta?.();
+                added = texts.length;
+            } else {
+                added = this.addToScratch(texts, { silent: true });
+                this.renderScratchZone?.();
+                this.updateEditorMeta?.();
+            }
+        } else if (mode === 'replace') {
             this.editorTags = result.picked.map((tag) => createTag(cleanTagText(tag.en), 1));
             this.editorText = serializeTags(this.editorTags);
             const textarea = this.root?.querySelector('#cps-editor-text');
@@ -133,6 +164,7 @@ export const randomRulesMethods = {
         const message = mode === 'replace'
             ? `已替换编辑区：${added} 个随机标签。`
             : `随机加入 ${added} 个标签。`;
+        if (blocksMode) hints.push('随机 Tag 已放入暂存池，可在积木视图上方点击「⬆️ 一键移入积木」按分类入槽。');
         toast(message, 'success', { hint: hints.join(' ') });
     },
 
