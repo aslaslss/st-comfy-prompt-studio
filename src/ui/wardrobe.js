@@ -2861,9 +2861,9 @@ export const wardrobeMethods = {
         const url = this.previewUrls?.[0] || '';
         const activeChar = this.activeCharacter(ui.activeCharacterId);
         const summary = this.quickSummaryText();
-        const scrimHtml = mobile && !collapsed ? '<div class="cps-quick-scrim" data-action="quick-toggle" aria-hidden="true"></div>' : '';
+        const scrimHtml = '';
         return `${scrimHtml}
-            <section class="cps-card cps-quick-workbench ${collapsed ? 'is-collapsed' : ''} ${mobile ? 'is-mobile' : ''} ${mobile && !collapsed ? 'is-expanded-sheet' : ''}" id="cps-quick-workbench"${mobile && !collapsed ? ' role="dialog" aria-modal="true" aria-label="快捷出图工作台"' : ''}>
+            <section class="cps-card cps-quick-workbench ${collapsed ? 'is-collapsed' : ''} ${mobile ? 'is-mobile' : ''} ${mobile && !collapsed ? 'is-expanded-sheet' : ''}" id="cps-quick-workbench">
                 <div class="cps-card-head">
                     <div class="cps-card-heading">
                         <b>快捷出图工作台</b>
