@@ -204,14 +204,14 @@ function removeEntryPoints() {
         ctx.eventSource.off?.(ctx.eventTypes?.APP_READY || ctx.event_types?.APP_READY || APP_READY_EVENT, appReadyHandler);
         appReadyHandler = null;
     }
-    for (const overlay of document.querySelectorAll('.cps-dialog-overlay, .cps-modal-overlay')) {
+    for (const overlay of document.querySelectorAll('.cps-dialog-overlay, .cps-modal-overlay, .cps-sheet-wrap, .cps-dir-popover, .cps-aa-overlay, .cps-lightbox-overlay')) {
         overlay.remove();
     }
     document.querySelector('.cps-toast-stack')?.remove();
     document.querySelector('.cps-ac-popup')?.remove();
     document.getElementById('cps-combo-popover')?.remove();
     document.documentElement.classList.remove('cps-body-lock');
-    document.body.classList.remove('cps-body-lock', 'cps-light-theme');
+    document.body.classList.remove('cps-body-lock', 'cps-light-theme', 'cps-sheet-open');
 }
 
 /* -------------------------------------------------------------------------- */
@@ -231,7 +231,7 @@ export function onActivate() {
     menuRetries = 0;
     globalThis.ComfyPromptStudio = {
         get version() {
-            return '1.11.0';
+            return '1.11.1';
         },
         open: (tab = '') => openWorkbench(tab),
         close: () => getStudio()?.close(),

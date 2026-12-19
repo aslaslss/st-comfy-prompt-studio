@@ -192,6 +192,7 @@ export const wardrobeMethods = {
             setUiState({ activeCharacterId: '' });
         }
         this.libraryOutfitSlot = this.libraryOutfitSlot.filter((item) => this.tags.some((tag) => tag.id === item.id));
+        this.invalidateAtIndex?.();
     },
 
     writeWardrobePrompt(text, mode = 'append', label = '') {

@@ -1929,7 +1929,7 @@ export const directorMethods = {
         const entries = this.getAtEntries();
         const entry = entries.find((e) => e.aliasLower === String(alias || '').toLowerCase());
         if (!entry) return;
-        const currentVal = this.atTempOverrides?.[entry.aliasLower] ?? entry.replacement;
+        const currentVal = this.atTempOverrides?.[entry.aliasLower] ?? entry.value ?? entry.replacement ?? '';
         const pop = this.openDirectorPopover(`at-${entry.aliasLower}`, anchorEl, `
             <div class="cps-dir-picker-head"><b>@${htmlValue(entry.alias)}</b><span class="cps-meta">${htmlValue(entry.categoryLabel)}</span></div>
             <textarea class="cps-input" id="cps-at-pop-val" rows="3">${htmlValue(currentVal)}</textarea>
@@ -1943,31 +1943,109 @@ export const directorMethods = {
             const act = e.target.closest?.('[data-at-act]')?.dataset.atAct;
             if (!act) return;
             const val = String(pop.querySelector('#cps-at-pop-val')?.value || '').trim();
+            if (act === 'save') {
+                if (!val) {
+                    toast('替换内容不能为空，无法写回词库。', 'warn');
+                    return;
+                }
+                this.closeDirectorPopover();
+                if (entry.kind === 'full_combo') {
+                    toast('「完整搭配」由多槽复合组成，请前往「完整搭配」页编辑，或改用「本次临时覆盖」。', 'info');
+                    return;
+                }
+                const updatedAt = new Date().toISOString();
+                let saved = false;
+                if (entry.kind === 'character') {
+                    const found = (this.characters || []).find((c) => c.id === entry.id);
+                    if (found) {
+                        await saveCharacter(normalizeCharacter({ ...found, appearance: val, updatedAt }));
+                        await this.reloadWardrobeData?.();
+                        saved = true;
+                    }
+                } else if (entry.kind === 'outfit') {
+                    const found = (this.outfits || []).find((o) => o.id === entry.id);
+                    if (found) {
+                        await saveOutfit(normalizeOutfit({ ...found, prompt: val, updatedAt }));
+                        await this.reloadWardrobeData?.();
+                        saved = true;
+                    }
+                } else if (entry.kind === 'outfit_combo') {
+                    const found = (this.outfitCombos || []).find((oc) => oc.id === entry.id);
+                    if (found) {
+                        await saveOutfitCombo({ ...found, prompt: val, updatedAt });
+                        await this.reloadComboPresets?.();
+                        saved = true;
+                    }
+                } else if (entry.kind === 'pose') {
+                    const found = (this.posePresets || []).find((p) => p.id === entry.id);
+                    if (found) {
+                        await savePosePreset({ ...found, prompt: val, updatedAt });
+                        await this.reloadComboPresets?.();
+                        saved = true;
+                    }
+                } else if (entry.kind === 'scene') {
+                    const found = (this.scenePresets || []).find((s) => s.id === entry.id);
+                    if (found) {
+                        await saveScenePreset({ ...found, prompt: val, scene: val, updatedAt });
+                        await this.reloadComboPresets?.();
+                        saved = true;
+                    }
+                } else if (entry.kind === 'custom') {
+                    const list = getCustomKeywords();
+                    let matched = false;
+                    const nextList = list.map((k) => {
+                        const kAlias = String(k.alias || k.name || '').trim().toLowerCase();
+                        if ((entry.id && k.id === entry.id) || kAlias === entry.aliasLower) {
+                            matched = true;
+                            return { ...k, replacement: val, value: val };
+                        }
+                        return k;
+                    });
+                    if (matched) {
+                        saveCustomKeywords(nextList);
+                        saved = true;
+                    }
+                }
+                if (!saved) {
+                    toast(`未在词库中找到 @${entry.alias} 对应的记录，未能写回。`, 'warn');
+                    return;
+                }
+                delete this.atTempOverrides[entry.aliasLower];
+                this.invalidateAtIndex?.();
+                this.renderAtHitBar();
+                this.updateEditorMeta?.();
+                toast(`已将 @${entry.alias} 写回词库。`, 'success');
+                return;
+            }
             this.closeDirectorPopover();
             if (act === 'temp') {
                 this.atTempOverrides[entry.aliasLower] = val;
                 this.renderAtHitBar();
+                this.updateEditorMeta?.();
                 toast(`已设置 @${entry.alias} 本次临时覆盖。`, 'success');
-            } else if (act === 'save') {
-                delete this.atTempOverrides[entry.aliasLower];
-                if (entry.kind === 'character' && entry.sourceObj) {
-                    await saveCharacter(normalizeCharacter({ ...entry.sourceObj, appearance: val, updatedAt: new Date().toISOString() }));
-                    await this.reloadWardrobeData?.();
-                } else if (entry.kind === 'outfit' && entry.sourceObj) {
-                    await saveOutfit(normalizeOutfit({ ...entry.sourceObj, prompt: val, updatedAt: new Date().toISOString() }));
-                    await this.reloadWardrobeData?.();
-                } else if (entry.kind === 'custom') {
-                    const list = getCustomKeywords().map((k) => (k.alias.toLowerCase() === entry.aliasLower ? { ...k, replacement: val } : k));
-                    saveCustomKeywords(list);
-                }
-                this.renderAtHitBar();
-                toast(`已将 @${entry.alias} 写回词库。`, 'success');
             } else if (act === 'expand') {
                 this.pushDirectorUndoSnapshot();
-                const exp = expandAtKeywords(this.editorText || '', [entry], { enabled: true, tempOverrides: { [entry.aliasLower]: val } });
-                this.setEditorText(exp.text, { skipUndo: true });
-                this.renderDirectorBlocks();
+                const opts = { enabled: true, tempOverrides: { [entry.aliasLower]: val } };
+                if (this.uiState?.().editorMode === 'blocks' && this.directorSlots) {
+                    const expandOne = (txt) => expandAtKeywords(String(txt || ''), [entry], opts).text;
+                    this.directorSlots.character = expandOne(this.directorSlots.character);
+                    this.directorSlots.outfit = expandOne(this.directorSlots.outfit);
+                    this.directorSlots.scene = expandOne(this.directorSlots.scene);
+                    if (Array.isArray(this.directorSlots.actors)) {
+                        for (const actor of this.directorSlots.actors) {
+                            if (!actor) continue;
+                            actor.character = expandOne(actor.character);
+                            actor.outfit = expandOne(actor.outfit);
+                        }
+                    }
+                    this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+                } else {
+                    const exp = expandAtKeywords(this.editorText || '', [entry], opts);
+                    this.setEditorText(exp.text, { skipUndo: true });
+                    this.renderDirectorBlocks();
+                }
                 this.renderAtHitBar();
+                this.updateEditorMeta?.();
                 toast(`已将 @${entry.alias} 展开为完整提示词。`, 'success');
             }
         });

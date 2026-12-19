@@ -15,6 +15,7 @@
 import {
     getChatIllustrationSettings,
     saveChatIllustrationSettings,
+    getCustomKeywords,
     makeId,
 } from './profileManager.js';
 import {
@@ -505,7 +506,7 @@ export const chatIllustrationMethods = {
         msg.extra.cpsImages = Array.isArray(msg.extra.cpsImages) ? msg.extra.cpsImages : [];
         const newEntry = {
             id: replaceInPlace ? oldItem.id : makeId('ci'),
-            historyId: res?.historyId || '',
+            historyId: res?.historyId || res?.record?.id || '',
             title: oldItem.title || '场景插画',
             anchorParagraph: oldItem.anchorParagraph ?? 0,
             positive: prompt || res?.positive || oldItem.positive || '',
@@ -571,7 +572,7 @@ export const chatIllustrationMethods = {
             const built = assembleStoryboardItemPrompt(item, {
                 characters: chars,
                 outfits,
-                customKeywords: this.settings?.customKeywords || [],
+                customKeywords: getCustomKeywords(),
                 currentCardKey: this.currentStCardKey?.() || '',
                 style,
                 soloLock: Boolean(this.uiState?.().directorSoloLock),
@@ -654,10 +655,10 @@ export const chatIllustrationMethods = {
                             const target = msg.extra.cpsImages.find((x) => x.id === ph.id);
                             if (!target) return;
                             target.loading = false;
-                            target.historyId = res?.historyId || '';
+                            target.historyId = res?.historyId || res?.record?.id || '';
                             target.seed = res?.seed ?? -1;
-                            target.width = res?.width || 0;
-                            target.height = res?.height || 0;
+                            target.width = res?.width || res?.record?.gen?.width || 0;
+                            target.height = res?.height || res?.record?.gen?.height || 0;
                             ctx.saveChatDebounced?.();
                             this.renderChatMessageIllustrations(mesId);
                         },

@@ -2654,7 +2654,7 @@ export const extractWizardMethods = {
             }
             await this.reloadWardrobeData();
             if (typeof this.reloadComboPresets === 'function') await this.reloadComboPresets();
-            if (typeof this.invalidateAtKeywordIndex === 'function') this.invalidateAtKeywordIndex();
+            if (typeof this.invalidateAtIndex === 'function') this.invalidateAtIndex();
             state.modal?.close();
             this.renderWardrobe();
             if (typeof this.renderSidebar === 'function') this.renderSidebar();

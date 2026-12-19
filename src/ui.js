@@ -759,6 +759,10 @@ export class PromptStudioApp {
     /* Small state helpers                                                 */
     /* ------------------------------------------------------------------ */
 
+    currentStCardKey() {
+        return this.activeStCard?.cardKey || getActiveStCardInfo()?.cardKey || '';
+    }
+
     uiState() {
         return { ...uiDefaults(), ...(getSettings().ui || {}) };
     }
@@ -1779,7 +1783,6 @@ export class PromptStudioApp {
             }
             this.renderLibrary();
             this.renderSidebar();
-            this.renderTagLibraryStatus?.(quiet);
             if (!quiet) toast('标签库已刷新。', 'success');
         } catch (error) {
             this.reportError(error, '刷新标签库失败');
@@ -3067,7 +3070,7 @@ export class PromptStudioApp {
                 return;
             }
             case 'ci-dry-run':
-                return this.runChatIllustrationDryRun?.();
+                return this.dryRunLatestMessageStoryboard?.();
             case 'ci-reset-prompts': {
                 saveChatIllustrationSettings({
                     systemPrompt: DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT,
@@ -5539,7 +5542,7 @@ export class PromptStudioApp {
             const proceed = await this.askMissingPromptPlaceholder();
             if (!proceed) return;
         }
-        if (!isOutfitOnly && !this.editorTags.length && !fixedSnapshot.pre && !fixedSnapshot.post) {
+        if (!isOutfitOnly && !String(options.overridePositive || '').trim() && !this.editorTags.length && !fixedSnapshot.pre && !fixedSnapshot.post) {
             const proceed = await confirmDialog({
                 title: '提示词看起来是空的',
                 message: '编辑区和固定提示词都没有内容，生成结果可能完全由工作流里的静态词决定。仍然生成？',
@@ -5818,6 +5821,11 @@ export class PromptStudioApp {
             }
             return {
                 record: savedRecord,
+                historyId: savedRecord?.id || '',
+                width,
+                height,
+                characterIds: savedRecord?.characterIds || [],
+                outfitIds: savedRecord?.outfitIds || [],
                 images,
                 positive: assembled.positive,
                 negative: assembled.negative,

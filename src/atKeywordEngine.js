@@ -112,6 +112,7 @@ export function collectAtEntries({
         if (prev && prev.priority <= entry.priority) return;
         byKey.set(key, {
             ...entry,
+            replacement: entry.value,
             alias,
             aliasLower: key,
             firstChar: key[0] || '',

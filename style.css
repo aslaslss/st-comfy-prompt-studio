@@ -4659,7 +4659,15 @@ html body.cps-light-theme .cps-dialog-overlay textarea,
 html body.cps-light-theme .cps-dialog-overlay select,
 html body.cps-light-theme .cps-modal-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html body.cps-light-theme .cps-modal-overlay textarea,
-html body.cps-light-theme .cps-modal-overlay select {
+html body.cps-light-theme .cps-modal-overlay select,
+html body .cps-dir-popover.is-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html body .cps-dir-popover.is-light textarea,
+html body .cps-dir-popover.is-light select,
+html body .cps-sheet-wrap.is-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html body .cps-sheet-wrap.is-light textarea,
+html body .cps-sheet-wrap.is-light select,
+html body.cps-light-theme .cps-aa-overlay textarea,
+html body.cps-light-theme .cps-aa-overlay input:not([type="checkbox"]):not([type="radio"]) {
     background-color: var(--cps-bg-raised) !important;
     color: var(--cps-ink) !important;
     border: 1px solid var(--cps-line) !important;
@@ -4672,7 +4680,9 @@ html body.cps-light-theme .cps-modal-overlay select {
 
 html body .cps-overlay.cps-theme-light select option,
 html body.cps-light-theme .cps-dialog-overlay select option,
-html body.cps-light-theme .cps-modal-overlay select option {
+html body.cps-light-theme .cps-modal-overlay select option,
+html body .cps-dir-popover.is-light select option,
+html body .cps-sheet-wrap.is-light select option {
     background-color: #f8f5ee !important;
     color: #1d222b !important;
 }
@@ -4682,7 +4692,13 @@ html body .cps-overlay.cps-theme-light textarea::placeholder,
 html body.cps-light-theme .cps-dialog-overlay input::placeholder,
 html body.cps-light-theme .cps-dialog-overlay textarea::placeholder,
 html body.cps-light-theme .cps-modal-overlay input::placeholder,
-html body.cps-light-theme .cps-modal-overlay textarea::placeholder {
+html body.cps-light-theme .cps-modal-overlay textarea::placeholder,
+html body .cps-dir-popover.is-light input::placeholder,
+html body .cps-dir-popover.is-light textarea::placeholder,
+html body .cps-sheet-wrap.is-light input::placeholder,
+html body .cps-sheet-wrap.is-light textarea::placeholder,
+html body.cps-light-theme .cps-aa-overlay input::placeholder,
+html body.cps-light-theme .cps-aa-overlay textarea::placeholder {
     color: #6a7385 !important;
     opacity: 1 !important;
     -webkit-text-fill-color: #6a7385 !important;
@@ -4696,7 +4712,15 @@ html body.cps-light-theme .cps-dialog-overlay textarea:focus,
 html body.cps-light-theme .cps-dialog-overlay select:focus,
 html body.cps-light-theme .cps-modal-overlay input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
 html body.cps-light-theme .cps-modal-overlay textarea:focus,
-html body.cps-light-theme .cps-modal-overlay select:focus {
+html body.cps-light-theme .cps-modal-overlay select:focus,
+html body .cps-dir-popover.is-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html body .cps-dir-popover.is-light textarea:focus,
+html body .cps-dir-popover.is-light select:focus,
+html body .cps-sheet-wrap.is-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html body .cps-sheet-wrap.is-light textarea:focus,
+html body .cps-sheet-wrap.is-light select:focus,
+html body.cps-light-theme .cps-aa-overlay textarea:focus,
+html body.cps-light-theme .cps-aa-overlay input:not([type="checkbox"]):not([type="radio"]):focus {
     border-color: var(--cps-accent) !important;
     background-color: var(--cps-panel-2) !important;
     box-shadow: 0 0 0 3px var(--cps-accent-soft) !important;
@@ -13761,10 +13785,63 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
     font-size: 12.5px;
 }
 
+.cps-dir-popover textarea {
+    background: #101522 !important;
+    color: #f1f5f9 !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+}
+
+#cps-at-pop-val {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 76px;
+    font-family: var(--cps-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
 .cps-dir-popover.is-light .cps-dir-picker-search {
     border-color: rgba(15, 23, 42, 0.16);
     background: #f8fafc;
     color: #0f172a;
+}
+
+html body .cps-dir-popover.is-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html body .cps-dir-popover.is-light textarea,
+html body .cps-dir-popover.is-light select,
+html body .cps-sheet-wrap.is-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html body .cps-sheet-wrap.is-light textarea,
+html body .cps-sheet-wrap.is-light select,
+html body.cps-light-theme .cps-aa-overlay textarea,
+html body.cps-light-theme .cps-aa-overlay input:not([type="checkbox"]):not([type="radio"]) {
+    background-color: #f8fafc !important;
+    color: #0f172a !important;
+    -webkit-text-fill-color: #0f172a !important;
+    border: 1px solid rgba(15, 23, 42, 0.2) !important;
+    caret-color: #0f172a;
+    color-scheme: light;
+}
+
+html body .cps-dir-popover.is-light input::placeholder,
+html body .cps-dir-popover.is-light textarea::placeholder,
+html body .cps-sheet-wrap.is-light input::placeholder,
+html body .cps-sheet-wrap.is-light textarea::placeholder,
+html body.cps-light-theme .cps-aa-overlay input::placeholder,
+html body.cps-light-theme .cps-aa-overlay textarea::placeholder {
+    color: #64748b !important;
+    -webkit-text-fill-color: #64748b !important;
+}
+
+html body .cps-dir-popover.is-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
+html body .cps-dir-popover.is-light textarea:focus,
+html body .cps-dir-popover.is-light select:focus,
+html body .cps-sheet-wrap.is-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
+html body .cps-sheet-wrap.is-light textarea:focus,
+html body .cps-sheet-wrap.is-light select:focus,
+html body.cps-light-theme .cps-aa-overlay textarea:focus,
+html body.cps-light-theme .cps-aa-overlay input:not([type="checkbox"]):not([type="radio"]):focus {
+    background-color: #ffffff !important;
+    border-color: var(--cps-accent) !important;
 }
 
 .cps-dir-popover .cps-btn-primary {
@@ -16835,6 +16912,12 @@ body.cps-light-theme .cps-rand-stepper input[type="number"],
     grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
     gap: 12px;
     margin-top: 10px;
+}
+.cps-preset-visual-grid > .cps-inline-empty,
+.cps-gallery-grid > .cps-inline-empty {
+    grid-column: 1 / -1;
+    width: 100%;
+    box-sizing: border-box;
 }
 @media (max-width: 768px) {
     .cps-preset-visual-grid {

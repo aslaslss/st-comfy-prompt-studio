@@ -27,7 +27,7 @@ import {
     normalizeOutfit,
 } from './wardrobe.js';
 import { getSTContext } from './stIntegration.js';
-import { toast, openModal, copyText, formatDateTime } from './uiKit.js';
+import { toast, openModal, copyText, formatDateTime, createImageThumbnail } from './uiKit.js';
 import { htmlValue } from './ui/helpers.js';
 
 const LONG_PRESS_MS = 450;
@@ -123,7 +123,7 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
 /**
  * Fullscreen HD lightbox with zoom toggle, prev/next navigation, and prompt/seed inspection.
  */
-export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer = null, onSetCover = null } = {}) {
+export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer = null, onSetCover = null, onClose = null } = {}) {
     const list = (items || []).filter((item) => item && item.url);
     if (!list.length) return null;
     let index = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
@@ -169,9 +169,13 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
                 </div>` : ''}`;
     };
 
+    let closed = false;
     const close = () => {
+        if (closed) return;
+        closed = true;
         document.removeEventListener('keydown', onKeyDown);
         overlay.remove();
+        onClose?.();
     };
 
     const onKeyDown = (event) => {
@@ -233,6 +237,64 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
  * cover setting, quick edit drawer, and instant delete with 5s undo.
  */
 export const imageActionMethods = {
+    openUnifiedLightbox(arg1, arg2 = 0, arg3 = {}) {
+        if (Array.isArray(arg1)) {
+            return openUnifiedLightbox(arg1, arg2, arg3);
+        }
+        const opts = (arg1 && typeof arg1 === 'object') ? arg1 : {};
+        const rawItems = Array.isArray(opts.items) ? opts.items : [];
+        const startIndex = Number(opts.index) || 0;
+        const onChanged = typeof opts.onChanged === 'function' ? opts.onChanged : null;
+        const createdUrls = [];
+        const normalized = rawItems.map((raw) => {
+            if (!raw) return null;
+            const rec = raw.record || null;
+            const blob = raw.blob || raw.thumbBlob || rec?.images?.[0]?.blob || rec?.thumbBlob || null;
+            let url = raw.url || '';
+            if (!url && blob) {
+                try {
+                    url = URL.createObjectURL(blob);
+                    createdUrls.push(url);
+                } catch {
+                    url = '';
+                }
+            }
+            if (!url) return null;
+            return {
+                ...raw,
+                url,
+                blob,
+                record: rec,
+                historyId: raw.historyId || rec?.id || '',
+                title: raw.title || raw.caption || rec?.title || '图片预览',
+                seed: raw.seed ?? rec?.seed,
+                width: raw.width || rec?.gen?.width || 0,
+                height: raw.height || rec?.gen?.height || 0,
+                positive: raw.positive || rec?.positive || '',
+                profileName: raw.profileName || rec?.profileName || '',
+                createdAt: raw.createdAt || rec?.createdAt || '',
+                characterIds: raw.characterIds || rec?.characterIds || [],
+                outfitIds: raw.outfitIds || rec?.outfitIds || [],
+                onChanged: raw.onChanged || onChanged,
+            };
+        }).filter(Boolean);
+        if (!normalized.length) return null;
+        const revokeCreated = () => {
+            for (const u of createdUrls) {
+                try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+            }
+            createdUrls.length = 0;
+        };
+        return openUnifiedLightbox(normalized, startIndex, {
+            onOpenDrawer: opts.onOpenDrawer ?? ((cur) => this.openQuickImageEditDrawer(cur, { onRegenerated: () => onChanged?.() })),
+            onSetCover: opts.onSetCover ?? ((cur, kind) => this.setImageAsCoverFlow(cur, kind)),
+            onClose: () => {
+                revokeCreated();
+                onChanged?.();
+            },
+        });
+    },
+
     buildWorkbenchSnapshot(overrides = {}) {
         const profile = this.currentProfile?.();
         const s = this.directorSlots || {};
@@ -262,7 +324,7 @@ export const imageActionMethods = {
         };
     },
 
-    restoreWorkbenchSnapshot(snapshot, { switchToWorkbench = true } = {}) {
+    async restoreWorkbenchSnapshot(snapshot, { switchToWorkbench = true } = {}) {
         if (!snapshot) return false;
         this.pushDirectorUndoSnapshot?.();
         if (snapshot.style) {
@@ -286,7 +348,7 @@ export const imageActionMethods = {
             this.pendingClassifyCharacterIds = [...snapshot.characterIds];
         }
         if (snapshot.profileId && this.settings?.profiles?.[snapshot.profileId]) {
-            this.selectProfileById?.(snapshot.profileId, { silent: true });
+            await this.switchProfile?.(snapshot.profileId);
         }
         const profile = this.currentProfile?.();
         if (profile?.gen) {
@@ -363,7 +425,7 @@ export const imageActionMethods = {
             const targetId = modal.body.querySelector('#cps-cover-target-select')?.value;
             if (!targetId) return;
             try {
-                const thumbBlob = await this.createImageThumbnail?.(finalBlob).catch(() => finalBlob) || finalBlob;
+                const thumbBlob = await createImageThumbnail(finalBlob).catch(() => finalBlob) || finalBlob;
                 if (kind === 'outfit') {
                     const outfit = this.outfits.find((o) => o.id === targetId);
                     if (!outfit) return;
@@ -422,13 +484,28 @@ export const imageActionMethods = {
                     ? '无工作台快照（角色封面）：可修改角色外貌并重绘人物封面。'
                     : '可直接编辑提示词重新生成，或一键设为角色/服装封面。';
 
+        let drawerThumbUrl = item.url || '';
+        let createdDrawerUrl = '';
+        if (item.blob) {
+            try {
+                createdDrawerUrl = URL.createObjectURL(item.blob);
+                drawerThumbUrl = createdDrawerUrl;
+            } catch {
+                createdDrawerUrl = '';
+            }
+        }
         const modal = openModal({
             title: '快捷修改图片',
             subtitle: modeHint,
             wide: true,
+            onClose: () => {
+                if (createdDrawerUrl) {
+                    try { URL.revokeObjectURL(createdDrawerUrl); } catch { /* ignore */ }
+                }
+            },
             body: `
                 <div class="cps-quick-edit-drawer">
-                    ${item.url ? `<div class="cps-quick-edit-thumb"><img src="${htmlValue(item.url)}" alt="当前图片"></div>` : ''}
+                    ${drawerThumbUrl ? `<div class="cps-quick-edit-thumb"><img src="${htmlValue(drawerThumbUrl)}" alt="当前图片"></div>` : ''}
                     <div class="cps-quick-edit-form">
                         <div class="cps-field">
                             <label for="cps-qe-prompt">${fallbackOutfit && !hasSnap ? '服装提示词（重绘纯服装静物）' : fallbackChar && !hasSnap ? '角色外貌提示词（重绘封面）' : '提示词（可直接修改后重绘）'}</label>
@@ -459,12 +536,12 @@ export const imageActionMethods = {
                 </div>`,
         });
 
-        modal.body.addEventListener('click', (event) => {
+        modal.body.addEventListener('click', async (event) => {
             const btn = event.target.closest('[data-qe]');
             if (!btn) return;
             const act = btn.dataset.qe;
             if (act === 'restore' && snap) {
-                this.restoreWorkbenchSnapshot(snap);
+                await this.restoreWorkbenchSnapshot(snap);
                 modal.close();
             } else if (act === 'cover-char') {
                 this.setImageAsCoverFlow(item, 'character');
@@ -495,6 +572,10 @@ export const imageActionMethods = {
             const replaceInPlace = modal.body.querySelector('#cps-qe-replace')?.value === 'replace';
             modal.close();
 
+            const notifyRegen = (res) => {
+                onRegenerated?.(res, { replaceInPlace, prompt: nextPrompt });
+                item.onChanged?.(res, { replaceInPlace, prompt: nextPrompt });
+            };
             try {
                 if (fallbackOutfit && !hasSnap) {
                     const pure = buildOutfitOnlyPrompt({ ...fallbackOutfit, prompt: nextPrompt }, { style: fallbackOutfit.style || 'moss' });
@@ -507,7 +588,7 @@ export const imageActionMethods = {
                         characterIds: [],
                         onSuccess: async (res) => {
                             if (replaceInPlace && res?.images?.[0]?.blob) {
-                                const thumb = await this.createImageThumbnail?.(res.images[0].blob).catch(() => res.images[0].blob);
+                                const thumb = await createImageThumbnail(res.images[0].blob).catch(() => res.images[0].blob);
                                 await saveOutfit(normalizeOutfit({
                                     ...fallbackOutfit,
                                     prompt: nextPrompt,
@@ -518,7 +599,7 @@ export const imageActionMethods = {
                                 await this.reloadWardrobeData?.().catch(() => {});
                                 if (this.uiState?.().activeTab === 'wardrobe') this.renderWardrobe?.();
                             }
-                            onRegenerated?.(res, { replaceInPlace, prompt: nextPrompt });
+                            notifyRegen(res);
                         },
                     });
                     return;
@@ -530,7 +611,7 @@ export const imageActionMethods = {
                         characterIds: [fallbackChar.id],
                         onSuccess: async (res) => {
                             if (replaceInPlace && res?.images?.[0]?.blob) {
-                                const thumb = await this.createImageThumbnail?.(res.images[0].blob).catch(() => res.images[0].blob);
+                                const thumb = await createImageThumbnail(res.images[0].blob).catch(() => res.images[0].blob);
                                 await saveCharacter(normalizeCharacter({
                                     ...fallbackChar,
                                     appearance: nextPrompt,
@@ -541,7 +622,7 @@ export const imageActionMethods = {
                                 await this.reloadWardrobeData?.().catch(() => {});
                                 if (this.uiState?.().activeTab === 'wardrobe') this.renderWardrobe?.();
                             }
-                            onRegenerated?.(res, { replaceInPlace, prompt: nextPrompt });
+                            notifyRegen(res);
                         },
                     });
                     return;
@@ -553,7 +634,7 @@ export const imageActionMethods = {
                     outfitIds: item.outfitIds || record?.outfitIds || [],
                     replaceHistoryId: replaceInPlace ? (item.historyId || record?.id || '') : '',
                     onSuccess: (res) => {
-                        onRegenerated?.(res, { replaceInPlace, prompt: nextPrompt });
+                        notifyRegen(res);
                     },
                 });
             } catch (error) {
@@ -570,7 +651,7 @@ export const imageActionMethods = {
      * Instant non-blocking delete across history + chat extra.cpsImages + character/outfit cover,
      * paired with a 5-second Undo toast.
      */
-    async instantDeleteImageFlow({ historyId = '', chatMesId = null, chatImageId = '', onAfterDelete = null, onAfterUndo = null } = {}) {
+    async instantDeleteImageFlow({ historyId = '', chatMesId = null, chatImageId = '', onAfterDelete = null, onAfterUndo = null, onChanged = null } = {}) {
         const deletedRecord = historyId ? await getHistoryById(historyId).catch(() => null) : null;
         let removedChatEntry = null;
         let removedChatIndex = -1;
@@ -598,6 +679,7 @@ export const imageActionMethods = {
 
         // 3. Clear matching cover reference if a character/outfit used this historyId
         const clearedChars = [];
+        const clearedOutfits = [];
         if (historyId && Array.isArray(this.characters)) {
             for (const char of this.characters) {
                 if (char.coverHistoryId === historyId) {
@@ -606,10 +688,20 @@ export const imageActionMethods = {
                 }
             }
         }
+        if (historyId && Array.isArray(this.outfits)) {
+            for (const outfit of this.outfits) {
+                if (outfit.previewHistoryId === historyId) {
+                    clearedOutfits.push({ ...outfit });
+                    await saveOutfit(normalizeOutfit({ ...outfit, previewBlob: null, previewThumbBlob: null, previewHistoryId: '' })).catch(() => {});
+                }
+            }
+        }
 
-        onAfterDelete?.();
+        await this.refreshHistoryCache?.().catch(() => {});
         await this.reloadWardrobeData?.().catch(() => {});
         if (this.uiState?.().activeTab === 'wardrobe') this.renderWardrobe?.();
+        onAfterDelete?.();
+        onChanged?.();
 
         // 5-second undo toast
         toast('已删除图片（5 秒内可撤销）。', 'info', {
@@ -634,9 +726,14 @@ export const imageActionMethods = {
                 for (const prevChar of clearedChars) {
                     await saveCharacter(normalizeCharacter(prevChar)).catch(() => {});
                 }
+                for (const prevOutfit of clearedOutfits) {
+                    await saveOutfit(normalizeOutfit(prevOutfit)).catch(() => {});
+                }
+                await this.refreshHistoryCache?.().catch(() => {});
                 await this.reloadWardrobeData?.().catch(() => {});
                 if (this.uiState?.().activeTab === 'wardrobe') this.renderWardrobe?.();
                 onAfterUndo?.();
+                onChanged?.();
                 toast('已恢复刚才删除的图片。', 'success');
             },
         });

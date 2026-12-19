@@ -542,7 +542,7 @@ export const aiAssistantMethods = {
                 recentMessages = [];
             }
         }
-        const slots = this.getCurrentSlotValues ? this.getCurrentSlotValues() : {
+        const slots = {
             character: this.directorSlots?.character || '',
             outfit: this.directorSlots?.outfit || '',
             scene: this.directorSlots?.scene || '',
@@ -567,7 +567,7 @@ export const aiAssistantMethods = {
         state.busy = true;
         this.renderAiAssistantDrawer();
 
-        const currentStyle = this.getActivePromptStyle ? this.getActivePromptStyle() : 'moss';
+        const currentStyle = this.directorStyle ? this.directorStyle() : 'moss';
         const cfg = getTranslationSettings();
         try {
             const contextBlock = await this.buildAssistantDynamicContext(text, state);
@@ -693,11 +693,26 @@ export const aiAssistantMethods = {
         return null;
     },
 
+    _cloneRecordPreserveBlobs(record) {
+        if (!record || typeof record !== 'object') return record;
+        try {
+            if (typeof structuredClone === 'function') return structuredClone(record);
+        } catch {
+            // fallback to shallow + nested array copy keeping Blob references intact
+        }
+        const copy = { ...record };
+        for (const [k, v] of Object.entries(copy)) {
+            if (Array.isArray(v)) copy[k] = v.map((item) => (item && typeof item === 'object' && !(item instanceof Blob) ? { ...item } : item));
+        }
+        return copy;
+    },
+
     async refreshAfterAssistantMutation() {
         if (typeof this.reloadWardrobeData === 'function') await this.reloadWardrobeData();
         if (typeof this.reloadComboPresets === 'function') await this.reloadComboPresets();
-        if (typeof this.reloadTags === 'function') await this.reloadTags();
-        if (typeof this.invalidateAtKeywordIndex === 'function') this.invalidateAtKeywordIndex();
+        if (typeof this.reloadLibrary === 'function') await this.reloadLibrary({ quiet: true });
+        if (typeof this.invalidateAtIndex === 'function') this.invalidateAtIndex();
+        if (typeof this.renderAtHitBar === 'function') this.renderAtHitBar();
         if (typeof this.renderWardrobe === 'function') this.renderWardrobe();
         if (typeof this.renderSidebar === 'function') this.renderSidebar();
         if (typeof this.renderLibrary === 'function') this.renderLibrary();
@@ -791,7 +806,7 @@ export const aiAssistantMethods = {
                     confirmText: '确认覆盖',
                 });
                 if (!ok) return;
-                const prevSnapshot = JSON.parse(JSON.stringify(existing));
+                const prevSnapshot = this._cloneRecordPreserveBlobs(existing);
                 const d = act.data || {};
                 const merged = { ...existing, ...d, id: existing.id };
                 if (kind === 'character') await saveCharacter(normalizeCharacter(merged));
@@ -832,7 +847,7 @@ export const aiAssistantMethods = {
                     danger: true,
                 });
                 if (!ok) return;
-                const prevSnapshot = JSON.parse(JSON.stringify(existing));
+                const prevSnapshot = this._cloneRecordPreserveBlobs(existing);
                 if (kind === 'character') await deleteCharacter(existing.id);
                 else if (kind === 'outfit') await deleteOutfit(existing.id);
                 else if (kind === 'outfitCombo') await deleteOutfitCombo(existing.id);
@@ -855,16 +870,15 @@ export const aiAssistantMethods = {
                     editorText: this.editorText || '',
                 };
                 if (typeof this.pushDirectorUndoSnapshot === 'function') this.pushDirectorUndoSnapshot();
-                if (this.directorSlots) {
+                if (this.directorSlots && (act.character !== undefined || act.outfit !== undefined || act.scene !== undefined)) {
                     if (act.character !== undefined) this.directorSlots.character = String(act.character);
                     if (act.outfit !== undefined) this.directorSlots.outfit = String(act.outfit);
                     if (act.scene !== undefined) this.directorSlots.scene = String(act.scene);
-                    if (typeof this.syncDirectorToEditor === 'function') {
-                        this.syncDirectorToEditor();
+                    if (typeof this.syncEditorFromDirectorSlots === 'function') {
+                        this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
                     } else if (act.text !== undefined && typeof this.setEditorText === 'function') {
                         this.setEditorText(String(act.text), { skipUndo: true });
                     }
-                    if (typeof this.renderDirectorBoard === 'function') this.renderDirectorBoard();
                 } else if (typeof this.setEditorText === 'function') {
                     const combined = act.text || [act.character, act.outfit, act.scene].filter(Boolean).join(', ');
                     this.setEditorText(combined, { skipUndo: true });
@@ -883,14 +897,17 @@ export const aiAssistantMethods = {
                 const defaultCat = (this.categories || [])[0]?.id || 'other';
                 const now = new Date().toISOString();
                 const toSave = rawTags
-                    .map((t) => ({
-                        id: makeWardrobeId('tag'),
-                        en: String(t.en || '').trim(),
-                        zh: String(t.zh || '').trim(),
-                        category: validCatIds.has(t.category) ? t.category : defaultCat,
-                        packId: 'ai_assistant',
-                        createdAt: now,
-                    }))
+                    .map((t) => {
+                        const cat = t.categoryId || t.category;
+                        return {
+                            id: makeWardrobeId('tag'),
+                            en: String(t.en || '').trim(),
+                            zh: String(t.zh || '').trim(),
+                            categoryId: validCatIds.has(cat) ? cat : defaultCat,
+                            packId: 'ai_assistant',
+                            createdAt: now,
+                        };
+                    })
                     .filter((t) => t.en);
                 if (!toSave.length) throw new Error('标签英文内容为空');
                 await saveTags(toSave);
@@ -928,7 +945,7 @@ export const aiAssistantMethods = {
                     confirmText: '开始转换',
                 });
                 if (!ok) return;
-                const prevRecords = targets.map((t) => JSON.parse(JSON.stringify(t)));
+                const prevRecords = targets.map((t) => this._cloneRecordPreserveBlobs(t));
                 for (const item of targets) {
                     const sourceText = item.prompt || item.appearance || item.scene || item.pose || '';
                     if (!sourceText) continue;
@@ -998,8 +1015,11 @@ export const aiAssistantMethods = {
                     this.directorSlots.character = u.prevSlots.character || '';
                     this.directorSlots.outfit = u.prevSlots.outfit || '';
                     this.directorSlots.scene = u.prevSlots.scene || '';
-                    if (typeof this.syncDirectorToEditor === 'function') this.syncDirectorToEditor();
-                    if (typeof this.renderDirectorBoard === 'function') this.renderDirectorBoard();
+                    if (typeof this.syncEditorFromDirectorSlots === 'function') {
+                        this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+                    } else if (typeof this.setEditorText === 'function') {
+                        this.setEditorText(u.prevSlots.editorText || '', { skipUndo: true });
+                    }
                 } else if (typeof this.setEditorText === 'function') {
                     this.setEditorText(u.prevSlots.editorText || '', { skipUndo: true });
                 }

@@ -9,7 +9,16 @@ SillyTavern 纯前端 UI 扩展，不执行 `npm install`，不需要 Webpack / 
 >
 > 默认档案、固定提示词面板、尺寸预设会保留，方便导入后马上出图。仓库自带的 `packs/` 只存放可选词库包，**不会**在启动时写入标签库。
 
-当前扩展版本：**1.11.0**（`manifest.json`）。
+当前扩展版本：**1.11.1**（`manifest.json`）。
+
+### v1.11.1 更新亮点
+
+- **全库 19 处审计 Bug 一键根治**：
+  - **图片灯箱、封面与删图链路（`src/imageActions.js`）**：正式挂接 `imageActionMethods.openUnifiedLightbox`（兼容对象传参自动 `URL.createObjectURL` / 关闭自动 `revokeObjectURL` 与 3 参数独立导出）、改用导入的 `createImageThumbnail` 修复设封面/重绘必崩、`restoreWorkbenchSnapshot` 改为 `async` 并调用 `switchProfile()`、`openQuickImageEditDrawer` 同步触发 `onRegenerated` 与 `item.onChanged`、`instantDeleteImageFlow` 联动清理/撤销服装 `previewHistoryId` 并刷新历史缓存。
+  - **插件 AI 助手写入、标签与撤销防毁图（`src/ui/aiAssistant.js`）**：修复 `refreshAfterAssistantMutation`（`reloadLibrary({ quiet: true })` / `invalidateAtIndex` / `renderAtHitBar`）、槽位与风格读取（直读 `directorSlots` 与 `directorStyle()`）、`set_workbench` 执行与撤销改调 `syncEditorFromDirectorSlots`、`add_tags` 字段修正为 `categoryId`、撤销快照改用保留 `Blob` 引用的克隆函数防止销毁封面图。
+  - **`@` 替换词与索引缓存（`src/atKeywordEngine.js` / `src/ui/director.js` / `src/ui/extractWizard.js` / `src/ui/wardrobe.js` / `src/ui.js`）**：补齐 `currentStCardKey()`、兼容 `replacement` 字段与写回全部预设库、统一调用 `invalidateAtIndex()` 并在 `reloadWardrobeData()` 中自动失效索引。
+  - **聊天自然插图、清空历史与卸载清理（`src/chatIllustration.js` / `src/ui.js` / `src/ui/backup.js` / `index.js`）**：修复 `ci-dry-run` 动作路由、`generate()` 外部传 `overridePositive` 时误弹空词确认、插图读取 `getCustomKeywords()` 与顶层 `historyId/width/height` 回调、`clearHistoryFlow()` 清空内存 `historyRecords` 并移除过期调用、移除 `renderTagLibraryStatus` 死调用、以及扩展禁用时彻底清理 `.cps-sheet-wrap / .cps-dir-popover / .cps-aa-overlay / .cps-lightbox-overlay` 与 `cps-sheet-open`。
+  - **亮色浮层表单保护与空态满宽（`style.css`）**：补齐 `.cps-dir-popover.is-light`、`.cps-sheet-wrap.is-light` 与 `body.cps-light-theme .cps-aa-overlay` 的亮色输入框高对比保护，以及网格空态提示跨全列显示。
 
 ### v1.11.0 更新亮点
 

@@ -487,8 +487,8 @@ export const backupMethods = {
         try {
             await clearHistory();
             this.historyCount = 0;
+            this.historyRecords = [];
             this.updateStorageCountsUI();
-            if (this.uiState().activeTab === 'history') this.renderHistoryPage();
             this.renderWardrobe();
             toast('生图历史已清空。', 'info');
         } catch (error) {
