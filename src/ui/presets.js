@@ -21,7 +21,7 @@ export const presetMethods = {
         if (heading) heading.textContent = tab === 'full' ? '完整搭配预设' : '提示词预设';
         const addBtn = this.root.querySelector('.cps-side-head-actions [data-action="preset-new"]');
         if (addBtn) {
-            addBtn.title = tab === 'full' ? '把当前三槽、连接词与归类角色存为完整搭配' : '把当前编辑区保存为新预设';
+            addBtn.title = tab === 'full' ? '把当前服装槽 + 剧情槽与连接词存为通用完整搭配（不含角色）' : '把当前编辑区保存为新预设';
             addBtn.setAttribute('aria-label', tab === 'full' ? '新建完整搭配' : '新建文本预设');
         }
         const search = String(this.presetSearch || '').trim().toLowerCase();
@@ -32,7 +32,7 @@ export const presetMethods = {
             let list = [...(this.fullCombos || [])];
             if (search) {
                 list = list.filter((combo) => {
-                    const hay = [combo.name, combo.style, combo.characterSlot?.appearance, combo.outfitSlot?.text, combo.sceneSlot?.text, ...(combo.characterSlot?.names || [])].join(' ').toLowerCase();
+                    const hay = [combo.name, combo.style, combo.outfitSlot?.text, combo.poseSlot?.text, combo.sceneSlot?.text, ...(combo.aliases || [])].join(' ').toLowerCase();
                     return hay.includes(search);
                 });
             }
@@ -46,21 +46,21 @@ export const presetMethods = {
                     <div class="cps-side-empty">
                         <i class="fa-solid fa-layer-group"></i>
                         <span>${search ? '没有匹配的完整搭配' : '还没有完整搭配预设'}</span>
-                        <small>把当前三槽、连接词与归类角色存为完整搭配，点击卡片即可一键回填。</small>
+                        <small>保存通用「服装 + 动作 + 场景」搭配（不含角色），套用时不改角色槽。</small>
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="director-save-full-combo"><i class="fa-solid fa-plus"></i>存为完整搭配</button>
                     </div>`;
                 return;
             }
             listEl.innerHTML = list.map((combo) => {
-                const s = combo.characterSlot || {};
                 const o = combo.outfitSlot || {};
+                const p = combo.poseSlot || {};
                 const sc = combo.sceneSlot || {};
-                const preview = [s.appearance, o.text, sc.text].filter(Boolean).join(' / ');
+                const preview = [o.text, p.text, sc.text].filter(Boolean).join(' / ');
                 return `
                 <article class="cps-preset-item cps-full-combo-item" data-full-combo-id="${htmlValue(combo.id)}">
-                    <button type="button" class="cps-preset-main" data-action="full-combo-load" data-id="${htmlValue(combo.id)}" title="一键无损回填三槽、连接词与归类角色">
+                    <button type="button" class="cps-preset-main" data-action="full-combo-load" data-id="${htmlValue(combo.id)}" title="套用服装 + 动作 + 场景（不改动角色槽）">
                         <b>${htmlValue(combo.name || '未命名完整搭配')}</b>
-                        <span class="cps-meta">${htmlValue(String(combo.style || 'moss').toUpperCase())} · 角色 / 服装 / 剧情三槽${(s.names || []).length ? ` · ${htmlValue((s.names || []).join('、'))}` : ''}</span>
+                        <span class="cps-meta">${htmlValue(String(combo.style || 'moss').toUpperCase())} · 通用搭配（不含角色）</span>
                         <span class="cps-meta cps-full-combo-preview">${htmlValue(preview.slice(0, 72) || '（空）')}</span>
                     </button>
                     <div class="cps-preset-actions">

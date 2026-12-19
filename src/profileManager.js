@@ -398,6 +398,7 @@ function buildDefaultSettings() {
             historyCharacterFilter: 'all',
             activeCharacterTab: 'profile',
             atReplaceEnabled: true,
+            outfitRandomUseAt: true,
             smartSlotByCategory: true,
             lastSeed: -1,
             lockLastSeed: false,
@@ -1325,6 +1326,7 @@ const AI_ROUTING_FEATURE_KEYS = [
     'translateRewrite',
     'stylePolishSplit',
     'aiCompose',
+    'aiAssistant',
 ];
 
 export function normalizeAiRouting(input) {
@@ -1389,6 +1391,7 @@ export function normalizeCustomKeywords(list) {
         out.push({
             id: String(item.id || makeId('kw')),
             alias,
+            category: String(item.category || '其他').trim() || '其他',
             replacement,
             note: String(item.note || '').trim(),
         });

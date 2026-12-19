@@ -598,6 +598,7 @@ export function pickRandomOutfits({
     style = 'moss',
     pool = 'closet',
     count = 1,
+    asAtRef = false,
     rng = Math.random,
 } = {}) {
     const n = Math.max(1, Math.min(12, Number(count) || 1));
@@ -605,6 +606,10 @@ export function pickRandomOutfits({
         const candidates = (outfits || []).filter((item) => item && String(item.prompt || '').trim());
         const picked = sampleUnique(candidates, n, rng);
         return picked.map((item) => {
+            if (asAtRef) {
+                const cleanName = String(item.name || '').replace(/^@+/, '').trim();
+                if (cleanName) return `@${cleanName}`;
+            }
             const raw = String(item.prompt || '').trim();
             if (normalizeDirectorStyle(style, 'moss') === 'moss') {
                 return normalizeMossOutfitText(stripOutfitWearingText(raw));

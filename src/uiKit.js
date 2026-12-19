@@ -251,7 +251,8 @@ export function openModal({
 } = {}) {
     const titleId = labelledBy || `cps_dialog_title_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const overlay = document.createElement('div');
-    overlay.className = 'cps-dialog-overlay';
+    const isLight = document.body.classList.contains('cps-light-theme');
+    overlay.className = `cps-dialog-overlay${isLight ? ' is-light' : ''}`;
     const dialog = document.createElement('div');
     dialog.className = `cps-dialog${wide ? ' is-wide' : ''} ${extraClass}`.trim();
     dialog.setAttribute('role', 'dialog');
@@ -279,6 +280,7 @@ export function openModal({
     footerEl.hidden = !String(footerEl.innerHTML).trim();
 
     let closed = false;
+    const openedAt = Date.now();
     const close = () => {
         if (closed) return;
         closed = true;
@@ -298,10 +300,13 @@ export function openModal({
         event.stopPropagation();
         close();
     };
-    dialog.querySelector('.cps-dialog-close').addEventListener('click', close);
+    dialog.querySelector('.cps-dialog-close').addEventListener('click', (event) => {
+        event.stopPropagation();
+        close();
+    });
     if (closeOnBackdrop) {
-        overlay.addEventListener('mousedown', (event) => {
-            if (event.target === overlay) close();
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay && Date.now() - openedAt >= 180) close();
         });
     }
     overlay.dataset.modalId = `cps_modal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;

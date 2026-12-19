@@ -103,6 +103,8 @@ import {
     saveOutfits,
     deleteOutfit,
     getOutfitCombos,
+    getPosePresets,
+    migrateLegacyActionScenePresets,
     getFullCombos,
     getScenePresets,
 } from './db.js';
@@ -343,6 +345,7 @@ import { directorMethods } from './ui/director.js';
 import { applySoloShield, classifyTagSlotByCategory } from './directorEngine.js';
 import { imageActionMethods, bindUnifiedImageGestures } from './imageActions.js';
 import { chatIllustrationMethods } from './chatIllustration.js';
+import { aiAssistantMethods } from './ui/aiAssistant.js';
 import { DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT } from './defaultData.js';
 
 let activeApp = null;
@@ -394,10 +397,19 @@ export class PromptStudioApp {
         this.characters = [];
         this.outfits = [];
         this.outfitCombos = [];
+        this.posePresets = [];
         this.fullCombos = [];
         this.scenePresets = [];
         this.historyRecords = [];
         this.wardrobeRenderUrls = [];
+        this._atIndexCache = null;
+        this._atIndexCardKey = '';
+        this.poseCategoryFilter = 'all';
+        this.poseQuery = '';
+        this.sceneCategoryFilter = 'all';
+        this.sceneQuery = '';
+        this.fullComboQuery = '';
+        this.presetPages = { characters: 1, outfits: 1, outfitCombos: 1, poses: 1, scenes: 1, fullCombos: 1 };
         this.pendingClassifyCharacterIds = [];
         this.activeStCard = { cardKey: '', cardName: '', kind: 'none', avatar: '' };
         this.unbindStCardEvents = null;
@@ -466,13 +478,15 @@ export class PromptStudioApp {
             try {
                 // Deliberately no default tag library or example workflow. The
                 // user imports their own data; only empty stores are opened.
-                const [categories, tags, presets, characters, outfits, outfitCombos, fullCombos, scenePresets] = await Promise.all([
+                await migrateLegacyActionScenePresets().catch(() => {});
+                const [categories, tags, presets, characters, outfits, outfitCombos, posePresets, fullCombos, scenePresets] = await Promise.all([
                     getCategories(),
                     getTags(),
                     getPromptPresets(),
                     getCharacters(),
                     getOutfits(),
                     getOutfitCombos(),
+                    getPosePresets(),
                     getFullCombos(),
                     getScenePresets(),
                 ]);
@@ -482,8 +496,10 @@ export class PromptStudioApp {
                 this.characters = characters;
                 this.outfits = outfits;
                 this.outfitCombos = outfitCombos;
+                this.posePresets = posePresets;
                 this.fullCombos = fullCombos;
                 this.scenePresets = scenePresets;
+                this.invalidateAtIndex?.();
                 this.rebuildTagIndex();
             } catch (error) {
                 dbError = error;
@@ -649,6 +665,7 @@ export class PromptStudioApp {
         }
         this.unbindStCardEvents = null;
         this.destroyChatIllustrationHost?.();
+        this.destroyAiAssistantDrawer?.();
         if (this.onDocumentPointerDown) document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
         if (this.onWindowResize) window.removeEventListener('resize', this.onWindowResize);
         this.queue?.destroy?.();
@@ -2065,7 +2082,10 @@ export class PromptStudioApp {
     }
 
     onRootClick(event) {
-        if (this.directorPopoverEl && !event.target.closest?.('.cps-dir-popover') && !event.target.closest?.('[data-action^="director-"]')) {
+        const isPopoverTrigger = Boolean(event.target.closest?.(
+            '.cps-dir-popover, .cps-sheet-wrap, [data-action^="director-"], [data-action="toggle-at-replace"], [data-action="open-at-keywords"], [data-action="at-hit-popover"], [data-action="library-mobile-menu"], [data-action="story-prompt-open"]'
+        ));
+        if (this.directorPopoverEl && !isPopoverTrigger) {
             this.closeDirectorPopover();
         }
         if (this.aiModelMenuOpen && !event.target.closest?.('.cps-ai-combo')) {
@@ -2094,6 +2114,9 @@ export class PromptStudioApp {
         const action = actionEl.dataset.action;
         if (!action) return;
         event.preventDefault();
+        if (isPopoverTrigger || actionEl.closest?.('.cps-dir-slot-head')) {
+            event.stopPropagation();
+        }
         this.executeAction(action, actionEl, event);
     }
 
@@ -2489,7 +2512,7 @@ export class PromptStudioApp {
     }
 
     async handleAction(action, el, event) {
-        if ((action.startsWith('director-') || action === 'toggle-at-replace' || action === 'open-at-keywords' || action === 'at-hit-popover') && await this.handleDirectorAction?.(action, el)) return;
+        if ((action.startsWith('director-') || action === 'toggle-at-replace' || action === 'open-at-keywords' || action === 'at-hit-popover') && await this.handleDirectorAction?.(action, el, event)) return;
         switch (action) {
             case 'close-main':
                 return this.requestClose();
@@ -2705,14 +2728,15 @@ export class PromptStudioApp {
                 return;
             }
             case 'wardrobe-tab': {
-                const tab = el.dataset.tab === 'outfits' ? 'outfits' : 'characters';
+                const raw = el.dataset.tab;
+                const tab = ['characters', 'outfits', 'poses', 'scenes', 'fullCombos'].includes(raw) ? raw : 'characters';
                 setUiState({ wardrobeTab: tab });
                 this.renderWardrobe();
                 return;
             }
             case 'outfit-source-tab': {
                 const raw = el.dataset.tab;
-                const tab = ['closet', 'library', 'combos', 'scenes'].includes(raw) ? raw : 'closet';
+                const tab = ['closet', 'library', 'combos'].includes(raw) ? raw : 'closet';
                 setUiState({ outfitSourceTab: tab });
                 this.renderWardrobe();
                 return;
@@ -2727,6 +2751,21 @@ export class PromptStudioApp {
                 return this.outfitComboWriteFlow(el.dataset.id || '');
             case 'outfit-combo-delete':
                 return this.deleteOutfitComboFlow(el.dataset.id || '');
+            case 'pose-preset-new':
+                this.openPosePresetDialog('');
+                return;
+            case 'pose-preset-edit':
+                this.openPosePresetDialog(el.dataset.id || '');
+                return;
+            case 'pose-preset-write':
+                return this.posePresetWriteFlow(el.dataset.id || '');
+            case 'pose-preset-delete':
+                return this.deletePosePresetFlow(el.dataset.id || '');
+            case 'pose-cat-filter':
+                this.poseCategoryFilter = el.dataset.value || 'all';
+                this.presetPages.poses = 1;
+                this.renderWardrobe();
+                return;
             case 'scene-preset-new':
                 this.openScenePresetDialog('');
                 return;
@@ -2737,6 +2776,31 @@ export class PromptStudioApp {
                 return this.scenePresetWriteFlow(el.dataset.id || '');
             case 'scene-preset-delete':
                 return this.deleteScenePresetFlow(el.dataset.id || '');
+            case 'scene-cat-filter':
+                this.sceneCategoryFilter = el.dataset.value || 'all';
+                this.presetPages.scenes = 1;
+                this.renderWardrobe();
+                return;
+            case 'full-combo-new':
+                this.openFullComboDialog('');
+                return;
+            case 'full-combo-edit':
+                this.openFullComboDialog(el.dataset.id || '');
+                return;
+            case 'preset-page': {
+                const bucket = el.dataset.bucket || '';
+                const nextPage = Math.max(1, Number(el.dataset.page) || 1);
+                if (bucket && this.presetPages && Object.prototype.hasOwnProperty.call(this.presetPages, bucket)) {
+                    this.presetPages[bucket] = nextPage;
+                    this.renderWardrobe();
+                }
+                return;
+            }
+            case 'module-export':
+                this.openModuleExportDialog?.(el.dataset.module || '');
+                return;
+            case 'module-import':
+                return this.openModuleImportDialog?.(el.dataset.module || '');
             case 'character-gender-filter': {
                 setUiState({ characterGenderFilter: el.dataset.value || 'all' });
                 this.renderWardrobe();
@@ -3255,7 +3319,12 @@ export class PromptStudioApp {
                 return this.openHistory();
             case 'open-ai':
                 return this.openAiDialog();
+            case 'open-ai-assistant':
+                return this.openAiAssistantDrawer();
             case 'story-prompt-open':
+                if (this.isMobileViewport() && el?.closest?.('.cps-director-toolbar')) {
+                    return this.openDirectorMenu('story', el);
+                }
                 return this.openStoryPromptDialog();
             case 'generate':
                 return this.generate();
@@ -6003,6 +6072,7 @@ Object.assign(
     directorMethods,
     imageActionMethods,
     chatIllustrationMethods,
+    aiAssistantMethods,
 );
 
 export function createStudio() {

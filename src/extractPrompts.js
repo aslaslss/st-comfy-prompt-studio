@@ -98,14 +98,14 @@ export function normalizeExtractMode(mode) {
     return EXTRACT_MODES.some((item) => item.id === mode) ? mode : 'both';
 }
 
-/** v1.6 multi-type extraction (6 selectable types). */
+/** v1.9 multi-type extraction (6 selectable types; fullCombo is strictly character-free). */
 export const EXTRACT_TYPES = Object.freeze([
     { id: 'character', label: '人物', hint: '写入角色库（自动防重）' },
     { id: 'outfit', label: '服装单品', hint: '写入衣柜单品（双层防重）' },
     { id: 'outfitCombo', label: '服装搭配', hint: '写入服装搭配预设' },
-    { id: 'scene', label: '完整场景', hint: '写入场景预设（场景）' },
-    { id: 'action', label: '动作与表情', hint: '写入场景预设（动作）' },
-    { id: 'fullCombo', label: '完整搭配', hint: '写入完整搭配预设' },
+    { id: 'action', label: '表情动作', hint: '写入表情动作库（posePresets）' },
+    { id: 'scene', label: '完整场景', hint: '写入场景预设库（scenePresets）' },
+    { id: 'fullCombo', label: '完整搭配（不含人物）', hint: '写入通用完整搭配库（仅服装+动作+场景，严禁含人物外貌）' },
 ]);
 export const EXTRACT_TYPE_IDS = Object.freeze(EXTRACT_TYPES.map((item) => item.id));
 export const DEFAULT_EXTRACT_TYPES = Object.freeze(['character', 'outfit']);
@@ -210,14 +210,14 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
         ...(explicitTypes
             ? [
                 '',
-                '## 多类型提取规则（v1.6）',
+                '## 多类型提取规则（v1.9）',
                 '- 只输出本次勾选类型对应的字段；未勾选的字段必须为空数组 []。',
                 '- characters：角色外貌与资料（人衣分离），自带服装放 outfits。',
                 '- outfits：独立服装单品（纯服装描述，无人称代词 / wearing / 身体词）。',
-                '- outfitCombos：服装搭配预设，把原文中同一套穿搭组合成一条完整服装提示词（style 为 moss/tag/anima/nai 之一，prompt 为纯服装描述，sourceCharacterName 可填归属角色）。',
-                '- scenes：完整场景（背景、环境、氛围、光影，不含人物外貌与服装）。',
-                '- actions：动作与表情（姿势、表情、眼神、互动，不含人物外貌与服装）。',
-                '- fullCombos：完整搭配（character + outfit + scene 三槽文案，可直接用于工作台三槽回填）。',
+                '- outfitCombos：服装搭配预设，把同一套穿搭组合成一条完整纯服装提示词（style 为 moss/tag/anima/nai 之一，prompt 为纯服装描述，aliases 可填 1~2 个简短中文或英文 @别名）。',
+                '- actions：表情动作（姿势、表情、眼神、互动，严禁含人物外貌与服装，aliases 可填简短 @别名）。',
+                '- scenes：完整场景（背景、环境、氛围、光影、镜头构图，严禁含人物外貌与服装，aliases 可填简短 @别名）。',
+                '- fullCombos：通用完整搭配（严禁包含任何人物外貌、发色、瞳色、体型或角色名！仅输出 outfit 纯服装 + pose 表情动作 + scene 场景氛围 + connectorOutfit + connectorScene，便于任意角色一键套用）。',
             ]
             : []),
         '',
@@ -226,10 +226,10 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
             ? `{${[
                 wantChar ? '"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}]' : '"characters":[]',
                 wantOutfit ? '"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfits":[]',
-                wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
-                wantScene ? '"scenes":[{"name":"场景名","prompt":"完整场景英文提示词"}]' : '"scenes":[]',
-                wantAction ? '"actions":[{"name":"动作名","prompt":"动作与表情英文提示词"}]' : '"actions":[]',
-                wantFullCombo ? '"fullCombos":[{"name":"完整搭配名","style":"moss","character":"人物外貌英文","outfit":"纯服装英文","scene":"动作场景英文","connectorOutfit":", wearing ","connectorScene":", "}]' : '"fullCombos":[]',
+                wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","aliases":["简短别名"],"prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
+                wantScene ? '"scenes":[{"name":"场景名","category":"indoor|outdoor|lighting|camera|fantasy|other","aliases":["简短别名"],"prompt":"完整场景英文提示词"}]' : '"scenes":[]',
+                wantAction ? '"actions":[{"name":"动作名","category":"expression|daily|combat|intimate|dynamic|other","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
+                wantFullCombo ? '"fullCombos":[{"name":"完整搭配名","style":"moss","aliases":["简短别名"],"outfit":"纯服装英文","pose":"表情动作英文","scene":"场景环境光影英文","connectorOutfit":", wearing ","connectorScene":", "}]' : '"fullCombos":[]',
             ].join(',')}}`
             : '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
         '',
@@ -410,6 +410,17 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
             });
         });
     }
+    const parseAliases = (rawAliases, fallbackName = '') => {
+        const list = Array.isArray(rawAliases)
+            ? rawAliases
+            : (typeof rawAliases === 'string' ? rawAliases.split(/[,，、;]+/) : []);
+        const clean = list.map((s) => cleanText(s).replace(/^@+/, '')).filter(Boolean);
+        if (!clean.length && fallbackName) {
+            const auto = generateShortAlias(fallbackName);
+            if (auto && auto !== fallbackName) clean.push(auto);
+        }
+        return Array.from(new Set(clean)).slice(0, 4);
+    };
     const outfitCombos = wantOutfitCombo
         ? (Array.isArray(source.outfitCombos) ? source.outfitCombos : (Array.isArray(source.outfit_combos) ? source.outfit_combos : []))
             .map((raw) => {
@@ -417,10 +428,12 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                 const name = cleanText(raw.name || raw.title || raw.comboName || '');
                 const prompt = cleanText(raw.prompt || raw.description || raw.content || '');
                 if (!name && !prompt) return null;
+                const finalName = name || prompt.slice(0, 24);
                 return {
-                    name: name || prompt.slice(0, 24),
+                    name: finalName,
                     style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
-                    prompt: prompt || name,
+                    aliases: parseAliases(raw.aliases, finalName),
+                    prompt: prompt || finalName,
                     sourceCharacterName: cleanText(raw.sourceCharacterName || raw.source_character_name || ''),
                     matchedOutfitId: cleanText(raw.matchedOutfitId || raw.matched_outfit_id || ''),
                 };
@@ -430,16 +443,23 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
     const normalizePresetEntries = (list, type) => (Array.isArray(list) ? list : []).map((raw) => {
         if (typeof raw === 'string') {
             const text = cleanText(raw);
-            return text ? { name: text.slice(0, 24), prompt: text, type } : null;
+            return text ? { name: text.slice(0, 24), prompt: text, type, category: '', aliases: [] } : null;
         }
         if (!raw || typeof raw !== 'object') return null;
         const prompt = cleanText(raw.prompt || raw.scene || raw.description || raw.content || '');
         const name = cleanText(raw.name || raw.title || '');
         if (!name && !prompt) return null;
-        return { name: name || prompt.slice(0, 24), prompt: prompt || name, type };
+        const finalName = name || prompt.slice(0, 24);
+        return {
+            name: finalName,
+            prompt: prompt || finalName,
+            type,
+            category: cleanText(raw.category || ''),
+            aliases: parseAliases(raw.aliases, finalName),
+        };
     }).filter(Boolean);
     const rawScenes = source.scenes || source.scenePresets || source.scene_presets || [];
-    const rawActions = source.actions || source.actionPresets || [];
+    const rawActions = source.actions || source.posePresets || source.pose_presets || source.actionPresets || [];
     const scenes = wantScene ? normalizePresetEntries(rawScenes, 'scene') : [];
     const actions = wantAction ? normalizePresetEntries(rawActions, 'action') : [];
     const fullCombos = wantFullCombo
@@ -447,15 +467,18 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
             .map((raw) => {
                 if (!raw || typeof raw !== 'object') return null;
                 const name = cleanText(raw.name || raw.title || raw.comboName || '');
-                const character = cleanText(raw.character || raw.characterSlot || raw.characterPrompt || '');
-                const outfit = cleanText(raw.outfit || raw.outfitSlot || raw.outfitPrompt || '');
-                const scene = cleanText(raw.scene || raw.sceneSlot || raw.scenePrompt || '');
-                if (!name && !character && !outfit && !scene) return null;
+                // v1.9: fullCombos is strictly character-free (never carries character appearance)
+                const outfit = cleanText(raw.outfit || raw.outfitSlot?.text || raw.outfitSlot || raw.outfitPrompt || '');
+                const pose = cleanText(raw.pose || raw.poseSlot?.text || raw.poseSlot || raw.action || '');
+                const scene = cleanText(raw.scene || raw.sceneSlot?.text || raw.sceneSlot || raw.scenePrompt || '');
+                if (!name && !outfit && !pose && !scene) return null;
+                const finalName = name || [outfit, pose, scene].filter(Boolean).join(' / ').slice(0, 24);
                 return {
-                    name: name || [character, outfit, scene].filter(Boolean).join(' / ').slice(0, 24),
+                    name: finalName,
                     style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
-                    character,
+                    aliases: parseAliases(raw.aliases, finalName),
                     outfit,
+                    pose,
                     scene,
                     connectorOutfit: (String(raw.connectorOutfit ?? raw.connector_outfit ?? '').trim() ? String(raw.connectorOutfit ?? raw.connector_outfit) : ', wearing '),
                     connectorScene: (String(raw.connectorScene ?? raw.connector_scene ?? '').trim() ? String(raw.connectorScene ?? raw.connector_scene) : ', '),
@@ -925,4 +948,389 @@ export function buildOutfitCatalog(outfits = [], { preferredNames = [], limit = 
         return bRel - aRel;
     });
     return list.slice(0, limit);
+}
+
+/* -------------------------------------------------------------------------- */
+/* v1.9: Large-Scale Tag Extraction Batching + Consumption-Weighted Dedup     */
+/* -------------------------------------------------------------------------- */
+
+export const TAG_EXTRACT_BULK_THRESHOLD = 3000;
+
+/** Generates a concise @alias from a preset's Chinese/English title. */
+export function generateShortAlias(name) {
+    const raw = cleanText(name).replace(/^@+/, '');
+    if (!raw) return '';
+    const stripped = raw.replace(/[（(][^）)]*[）)]/g, '').replace(/[·・\-—_\s]+/g, '').trim();
+    if (stripped.length >= 2 && stripped.length <= 6) return stripped;
+    if (stripped.length > 6) return stripped.slice(0, 5);
+    return raw.slice(0, 6);
+}
+
+/**
+ * Groups tags into ordered category buckets matching the workbench categories.
+ * Categories with > TAG_EXTRACT_BULK_THRESHOLD items are marked `isBulk: true`.
+ */
+export function groupTagsByCategory(tags = [], categories = []) {
+    const catMap = new Map((categories || []).map((c) => [c.id, c]));
+    const buckets = new Map();
+    for (const c of categories || []) {
+        buckets.set(c.id, {
+            id: c.id,
+            name: cleanText(c.name) || '未分类',
+            tags: [],
+            isBulk: false,
+        });
+    }
+    const uncategorized = { id: '__uncategorized__', name: '未分类', tags: [], isBulk: false };
+    for (const tag of tags || []) {
+        if (!tag || !cleanText(tag.en || tag.tag)) continue;
+        const bucket = catMap.has(tag.categoryId) ? buckets.get(tag.categoryId) : uncategorized;
+        bucket.tags.push(tag);
+    }
+    const ordered = [...buckets.values()].filter((b) => b.tags.length > 0);
+    if (uncategorized.tags.length > 0) ordered.push(uncategorized);
+    for (const b of ordered) {
+        b.isBulk = b.tags.length > TAG_EXTRACT_BULK_THRESHOLD;
+    }
+    return ordered;
+}
+
+/**
+ * Plans batch rounds for large-scale Tag extraction.
+ * Triggers multi-batch mode when selectedTags.length > 100 or targetPerType > 4
+ * (or total requested items across types > 4).
+ */
+export function planTagBatchExtraction({
+    tagCount,
+    selectedTags = [],
+    types = [],
+    targetPerType = 5,
+    batchSize = 4,
+} = {}) {
+    const cleanTypes = Array.isArray(types) && types.length ? types : ['outfitCombo'];
+    const count = Number.isFinite(Number(tagCount)) ? Math.max(0, Math.round(Number(tagCount))) : (Array.isArray(selectedTags) ? selectedTags.length : 0);
+    const perType = Math.max(1, Math.min(20, Math.round(Number(targetPerType) || 5)));
+    const perBatchCap = Math.max(3, Math.min(4, Math.round(Number(batchSize) || 4)));
+    const useBatched = count > 100 || perType > 4;
+    if (!useBatched) {
+        return {
+            useBatched: false,
+            batches: 1,
+            perBatch: perType,
+            batchTagLimit: Math.min(100, Math.max(60, count || 80)),
+            targetPerType: perType,
+        };
+    }
+    const batchesByCount = Math.ceil(perType / perBatchCap);
+    const batches = Math.max(2, batchesByCount);
+    const perBatch = Math.max(1, Math.min(4, Math.ceil(perType / batches)));
+    const batchTagLimit = Math.min(100, Math.max(60, count > 0 ? Math.min(100, Math.max(60, Math.ceil(count / Math.max(1, batches * 0.75)))) : 80));
+    return {
+        useBatched: true,
+        batches,
+        perBatch,
+        batchTagLimit,
+        targetPerType: perType,
+    };
+}
+
+function shuffleArray(list, rng = Math.random) {
+    const arr = [...list];
+    for (let i = arr.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rng() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+}
+
+/**
+ * Cross-category balanced sampling with consumption-weighted priority.
+ * Unconsumed tags are ALWAYS picked before consumed tags within each category.
+ * Returns an array of sampled tag objects (length <= limit).
+ */
+export function sampleBalancedTagsForBatch(selectedTags = [], {
+    limit = 80,
+    consumedTagSet = new Set(),
+    categories = [],
+    rng = Math.random,
+} = {}) {
+    const catMap = new Map((categories || []).map((c) => [c.id, cleanText(c.name) || '未分类']));
+    const byCat = new Map();
+    for (const raw of selectedTags || []) {
+        const tagObj = typeof raw === 'string'
+            ? { en: cleanText(raw), zh: '', categoryId: '', categoryName: '未分类' }
+            : raw;
+        const en = cleanText(tagObj?.en || tagObj?.tag);
+        if (!en) continue;
+        const catName = catMap.get(tagObj.categoryId) || cleanText(tagObj.categoryName) || '未分类';
+        if (!byCat.has(catName)) byCat.set(catName, []);
+        byCat.get(catName).push({ ...tagObj, en, categoryName: catName });
+    }
+    const totalAvailable = [...byCat.values()].reduce((sum, arr) => sum + arr.length, 0);
+    const target = Math.min(totalAvailable, Math.max(1, Math.round(Number(limit) || 80)));
+    if (!totalAvailable || !byCat.size) return [];
+
+    const isConsumed = (en) => {
+        if (!consumedTagSet || !consumedTagSet.size) return false;
+        const low = en.toLowerCase();
+        return consumedTagSet.has(en) || consumedTagSet.has(low) || consumedTagSet.has(low.replace(/_/g, ' '));
+    };
+
+    const unconsumedQueues = [];
+    const consumedQueues = [];
+    for (const [catName, items] of byCat.entries()) {
+        const unconsumed = [];
+        const consumed = [];
+        for (const item of items) {
+            if (isConsumed(item.en)) consumed.push(item);
+            else unconsumed.push(item);
+        }
+        if (unconsumed.length) unconsumedQueues.push({ catName, queue: shuffleArray(unconsumed, rng), cursor: 0 });
+        if (consumed.length) consumedQueues.push({ catName, queue: shuffleArray(consumed, rng), cursor: 0 });
+    }
+
+    const picked = [];
+    const drainRoundRobin = (queues) => {
+        let progress = true;
+        while (picked.length < target && progress) {
+            progress = false;
+            for (const q of queues) {
+                if (picked.length >= target) break;
+                if (q.cursor < q.queue.length) {
+                    picked.push(q.queue[q.cursor]);
+                    q.cursor += 1;
+                    progress = true;
+                }
+            }
+        }
+    };
+    // Always exhaust unconsumed tags across all categories first, then fill remainder from consumed
+    drainRoundRobin(unconsumedQueues);
+    if (picked.length < target) drainRoundRobin(consumedQueues);
+    return picked;
+}
+
+/** Formats sampled tag objects or Map<categoryName, string[]> as compact `[分类]: tag1, tag2` lines. */
+export function formatCompactTagBuckets(sampledInput, categories = []) {
+    const lines = [];
+    if (sampledInput instanceof Map) {
+        for (const [catName, tags] of sampledInput.entries()) {
+            if (!tags.length) continue;
+            lines.push(`[${catName}]: ${tags.join(', ')}`);
+        }
+        return lines.join('\n');
+    }
+    const catMap = new Map((categories || []).map((c) => [c.id, cleanText(c.name) || '未分类']));
+    const byCat = new Map();
+    for (const item of sampledInput || []) {
+        const en = cleanText(item?.en || item?.tag || (typeof item === 'string' ? item : ''));
+        if (!en) continue;
+        const catName = (item && typeof item === 'object')
+            ? (catMap.get(item.categoryId) || cleanText(item.categoryName) || '未分类')
+            : '未分类';
+        if (!byCat.has(catName)) byCat.set(catName, []);
+        byCat.get(catName).push(en);
+    }
+    for (const [catName, tags] of byCat.entries()) {
+        if (!tags.length) continue;
+        lines.push(`[${catName}]: ${tags.join(', ')}`);
+    }
+    return lines.join('\n');
+}
+
+/**
+ * Extracts lowercased English tag tokens consumed by a generated item (or batch result)
+ * so subsequent batches prioritize untouched tags in the pool.
+ */
+export function extractConsumedTagTokens(itemOrBatch = {}, poolEnList = []) {
+    const blobTexts = [];
+    const pushText = (v) => { if (v) blobTexts.push(String(v).toLowerCase()); };
+    const collectItem = (it) => {
+        if (!it || typeof it !== 'object') return;
+        pushText(it.prompt);
+        pushText(it.appearance);
+        pushText(it.outfit);
+        pushText(it.pose);
+        pushText(it.scene);
+        pushText(it.outfitSlot?.text);
+        pushText(it.poseSlot?.text);
+        pushText(it.sceneSlot?.text);
+        (it.outfits || []).forEach((o) => pushText(o?.prompt));
+    };
+    if (Array.isArray(itemOrBatch.characters) || Array.isArray(itemOrBatch.outfits) || Array.isArray(itemOrBatch.outfitCombos)
+        || Array.isArray(itemOrBatch.scenes) || Array.isArray(itemOrBatch.actions) || Array.isArray(itemOrBatch.fullCombos)) {
+        (itemOrBatch.characters || []).forEach(collectItem);
+        (itemOrBatch.outfits || []).forEach(collectItem);
+        (itemOrBatch.outfitCombos || []).forEach(collectItem);
+        (itemOrBatch.scenes || []).forEach(collectItem);
+        (itemOrBatch.actions || []).forEach(collectItem);
+        (itemOrBatch.fullCombos || []).forEach(collectItem);
+    } else {
+        collectItem(itemOrBatch);
+    }
+    const consumed = new Set();
+    if (!blobTexts.length) return consumed;
+    const rawJoined = blobTexts.join(', ');
+    for (const part of rawJoined.split(/[,，;\n]+/)) {
+        const cleaned = cleanText(part).replace(/^\(+|\)+$/g, '').replace(/:\s*[\d.]+\s*$/, '').trim().toLowerCase();
+        if (cleaned.length >= 2) {
+            consumed.add(cleaned);
+            consumed.add(cleaned.replace(/\s+/g, '_'));
+            consumed.add(cleaned.replace(/_/g, ' '));
+        }
+    }
+    if (Array.isArray(poolEnList) && poolEnList.length) {
+        const haystack = rawJoined.replace(/[_]+/g, ' ');
+        for (const raw of poolEnList) {
+            const key = cleanText(raw).toLowerCase();
+            if (!key) continue;
+            const spaced = key.replace(/[_]+/g, ' ');
+            if (haystack.includes(key) || haystack.includes(spaced)) {
+                consumed.add(key);
+            }
+        }
+    }
+    return consumed;
+}
+
+/** Builds compact existing-preset title/keyword fingerprints to avoid repeating DB records. */
+export function buildExistingPresetFingerprints({
+    outfits = [],
+    outfitCombos = [],
+    posePresets = [],
+    scenePresets = [],
+    fullCombos = [],
+} = {}) {
+    const summarize = (list, label, limit = 30) => {
+        const names = (list || []).map((item) => cleanText(item?.name)).filter(Boolean).slice(0, limit);
+        return names.length ? `- 已有${label}（${list.length}条，示例）：${names.join('、')}` : '';
+    };
+    return [
+        summarize(outfits, '衣柜单品', 30),
+        summarize(outfitCombos, '服装搭配', 25),
+        summarize(posePresets, '表情动作', 25),
+        summarize(scenePresets, '场景预设', 25),
+        summarize(fullCombos, '完整搭配', 25),
+    ].filter(Boolean);
+}
+
+/** Builds the system prompt for a Tag-batch creative preset generation round. */
+export function buildTagBatchSystemPrompt({
+    style = 'moss',
+    splitSetParts = false,
+    types = ['outfitCombo'],
+    perBatch,
+    batchPlanCount,
+    batchIndex,
+    totalBatches,
+    existingFingerprints = [],
+    previousTitles = [],
+    existingOutfits = [],
+} = {}) {
+    const countTarget = Math.max(1, Math.round(Number(perBatch ?? batchPlanCount) || 3));
+    const base = buildExtractSystemPrompt({ style, splitSetParts, mode: 'both', types, existingOutfits });
+    const batchHeader = totalBatches && totalBatches > 1 && batchIndex
+        ? `## 大规模 Tag 创意搭配规则（第 ${batchIndex} / ${totalBatches} 批）`
+        : '## 大规模 Tag 创意搭配规则';
+    const extra = [
+        '',
+        batchHeader,
+        '- 传入的各分类 Tag 仅是「灵感备选池」，每套方案只需精选 3~8 个彼此风格协调的词进行有机融合，严禁把所有词硬堆在一起变成杂乱“洋葱怪”！',
+        `- 本批请为每个勾选类型精确生成约 ${countTarget} 套彼此题材、风格、构图明显区分的高质量方案；每条都必须附带简短好记的中文名与 1~2 个简短 @别名（aliases）。`,
+        '- 若勾选了 fullCombos（完整搭配），严禁包含任何人物外貌/发色/瞳色/角色名，仅填写 outfit（纯服装）+ pose（表情动作）+ scene（场景环境光影）。',
+    ];
+    if (existingFingerprints.length) {
+        extra.push('', '## 老库已有预设指纹（严禁重复或改名撞题）', ...existingFingerprints);
+    }
+    if (previousTitles.length) {
+        extra.push('', `## 前序批次已产出方案（本批严禁撞题或雷同，共 ${previousTitles.length} 条）`, previousTitles.slice(-40).join('、'));
+    }
+    return `${base}\n${extra.join('\n')}`;
+}
+
+/** Builds the compact user prompt for one Tag-batch round. */
+export function buildTagBatchUserPrompt({
+    sampledTags,
+    sampledBuckets,
+    categories = [],
+    types = ['outfitCombo'],
+    perBatch,
+    batchPlanCount,
+    batchIndex = 1,
+    totalBatches = 1,
+    generatedTitles = [],
+    existingFingerprints = [],
+    recentMessages = [],
+} = {}) {
+    const countTarget = Math.max(1, Math.round(Number(perBatch ?? batchPlanCount) || 3));
+    const compact = formatCompactTagBuckets(sampledBuckets || sampledTags || [], categories);
+    const fields = {};
+    if (compact) fields['分类备选 Tag 池'] = compact;
+    if (generatedTitles.length) fields['前序批次已产出（严禁撞题）'] = generatedTitles.slice(-40).join('、');
+    if (existingFingerprints.length) fields['已有预设指纹（严禁重复）'] = existingFingerprints.join('；');
+    const rows = Object.keys(fields).length
+        ? [{ name: '', gender: '', sourceTable: `Tag 灵感备选池（第 ${batchIndex}/${totalBatches} 批 · 每类精选 ${countTarget} 套）`, fields }]
+        : [];
+    return buildExtractUserPrompt({ rows, mode: 'both', types, recentMessages, sourceKind: 'tags' });
+}
+
+/** Computes Jaccard similarity for either two prompt strings or two preset objects. */
+export function presetJaccardSimilarity(itemA, itemB, { getName = (x) => x?.name || '', getPrompt, getText } = {}) {
+    if (typeof itemA === 'string' && typeof itemB === 'string') {
+        return outfitPromptSimilarity(itemA, itemB);
+    }
+    const readText = getPrompt || getText || ((x) => x?.prompt || x?.scene || '');
+    const nameScore = outfitNameSimilarity(getName(itemA), getName(itemB));
+    const promptScore = outfitPromptSimilarity(readText(itemA), readText(itemB));
+    return Math.max(nameScore, promptScore);
+}
+
+/**
+ * Local post-batch similarity screening (Layer 3 dedup).
+ * Checks each candidate against both `existingItems` and earlier accepted candidates
+ * in the same batch list. Duplicates get `dupName`, `dupReason`, `dupScore`, and `checked: false`.
+ */
+export function detectBatchDuplicates(candidates = [], existingItems = [], {
+    getName = (x) => x?.name || '',
+    getPrompt,
+    getText,
+    threshold = 0.58,
+} = {}) {
+    const readText = getPrompt || getText || ((x) => x?.prompt || x?.scene || '');
+    const accepted = [];
+    return (candidates || []).map((item) => {
+        let bestHit = null;
+        let bestReason = '';
+        for (const ex of existingItems || []) {
+            const score = presetJaccardSimilarity(item, ex, { getName, getText: readText });
+            if (score >= threshold && (!bestHit || score > bestHit.score)) {
+                bestHit = { name: getName(ex), score };
+                bestReason = `与已有预设「${getName(ex) || '未命名'}」高度相似 (${Math.round(score * 100)}%)`;
+            }
+        }
+        for (const prev of accepted) {
+            const score = presetJaccardSimilarity(item, prev, { getName, getText: readText });
+            if (score >= threshold && (!bestHit || score > bestHit.score)) {
+                bestHit = { name: getName(prev), score };
+                bestReason = `与本批「${getName(prev) || '未命名'}」高度相似 (${Math.round(score * 100)}%)`;
+            }
+        }
+        if (bestHit) {
+            return {
+                ...item,
+                checked: false,
+                dupName: bestHit.name,
+                dupScore: bestHit.score,
+                dupReason: bestReason,
+            };
+        }
+        accepted.push(item);
+        return {
+            ...item,
+            checked: item.checked !== false,
+            dupName: '',
+            dupScore: 0,
+            dupReason: '',
+        };
+    });
 }

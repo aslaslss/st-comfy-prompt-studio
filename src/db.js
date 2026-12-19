@@ -31,7 +31,9 @@ export const DB_NAME = 'st-comfy-prompt-studio';
 // v6: adds `outfitCombos` (服装搭配预设) and `fullCombos` (完整搭配预设) stores,
 // and extends `scenePresets` records with type/items/prompt/cover fields while
 // keeping legacy {name,scene,connectorScene,tweaks} records fully compatible.
-export const DB_VERSION = 6;
+// v7: adds `posePresets` (表情动作预设) store, adds `aliases` & category fields
+// across preset stores, and makes `fullCombos` strictly character-free.
+export const DB_VERSION = 7;
 export const STORE_NAMES = Object.freeze({
     categories: 'categories',
     tags: 'tags',
@@ -40,6 +42,7 @@ export const STORE_NAMES = Object.freeze({
     meta: 'meta',
     characters: 'characters',
     outfits: 'outfits',
+    posePresets: 'posePresets',
     scenePresets: 'scenePresets',
     outfitCombos: 'outfitCombos',
     fullCombos: 'fullCombos',
@@ -112,6 +115,11 @@ function openDatabase() {
                 const store = db.createObjectStore(STORE_NAMES.outfits, { keyPath: 'id' });
                 store.createIndex('category', 'category', { unique: false });
                 store.createIndex('sourceCharacterId', 'sourceCharacterId', { unique: false });
+            }
+            if (!db.objectStoreNames.contains(STORE_NAMES.posePresets)) {
+                const store = db.createObjectStore(STORE_NAMES.posePresets, { keyPath: 'id' });
+                store.createIndex('updatedAt', 'updatedAt', { unique: false });
+                store.createIndex('category', 'category', { unique: false });
             }
             if (!db.objectStoreNames.contains(STORE_NAMES.scenePresets)) {
                 const store = db.createObjectStore(STORE_NAMES.scenePresets, { keyPath: 'id' });
@@ -492,13 +500,121 @@ export async function clearHistory() {
 
 const SCENE_PRESET_TYPES = ['scene', 'action', 'lighting', 'combo'];
 
+export const POSE_PRESET_CATEGORIES = Object.freeze(['expression', 'daily', 'intimate', 'nsfw', 'duo', 'other']);
+export const SCENE_PRESET_CATEGORIES = Object.freeze(['indoor', 'outdoor', 'lighting', 'camera', 'fantasy', 'other']);
+
+export function normalizePresetAliases(raw) {
+    const list = Array.isArray(raw)
+        ? raw
+        : typeof raw === 'string'
+            ? raw.split(/[,，、;；\n]+/)
+            : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+        const clean = String(item || '').replace(/^@+/, '').replace(/\s+/g, ' ').trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(clean);
+    }
+    return out;
+}
+
+export function normalizePosePreset(preset = {}) {
+    const now = Date.now();
+    const category = POSE_PRESET_CATEGORIES.includes(preset?.category) ? preset.category : 'daily';
+    const style = ['moss', 'tag', 'anima', 'nai'].includes(preset?.style) ? preset.style : 'moss';
+    const prompt = String(preset?.prompt || preset?.scene || '').trim();
+    return {
+        id: String(preset?.id || `pose_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
+        name: String(preset?.name || '未命名表情动作').trim() || '未命名表情动作',
+        category,
+        style,
+        prompt,
+        aliases: normalizePresetAliases(preset?.aliases),
+        items: Array.isArray(preset?.items)
+            ? preset.items.map((item) => (typeof item === 'string' ? { kind: 'tag', text: item } : item)).filter((item) => item && (item.text || item.id))
+            : [],
+        coverBlob: preset?.coverBlob || null,
+        coverThumbBlob: preset?.coverThumbBlob || null,
+        createdAt: Number(preset?.createdAt) || Number(preset?.updatedAt) || now,
+        updatedAt: Number(preset?.updatedAt) || now,
+    };
+}
+
+export async function getPosePresets() {
+    const list = await getAll(STORE_NAMES.posePresets);
+    return list
+        .map((item) => normalizePosePreset(item))
+        .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+export async function savePosePreset(preset) {
+    const record = normalizePosePreset(preset);
+    await putRecord(STORE_NAMES.posePresets, record);
+    return record;
+}
+
+export async function deletePosePreset(presetId) {
+    return deleteRecord(STORE_NAMES.posePresets, presetId);
+}
+
+/**
+ * Idempotent v6 -> v7 migration: moves legacy scenePresets with type==='action'
+ * into the dedicated posePresets store once, preserving cover blobs.
+ */
+export async function migrateLegacyActionScenePresets() {
+    const migrated = await getMeta('migratedActionPosesV7', false);
+    if (migrated) return { migrated: 0 };
+    const scenes = await getAll(STORE_NAMES.scenePresets);
+    const legacyActions = scenes.filter((item) => item?.type === 'action');
+    if (!legacyActions.length) {
+        await setMeta('migratedActionPosesV7', true);
+        return { migrated: 0 };
+    }
+    const existingPoses = await getAll(STORE_NAMES.posePresets);
+    const existingNames = new Set(existingPoses.map((p) => String(p?.name || '').trim().toLowerCase()));
+    let count = 0;
+    for (const item of legacyActions) {
+        const key = String(item.name || '').trim().toLowerCase();
+        if (!existingNames.has(key)) {
+            await putRecord(STORE_NAMES.posePresets, normalizePosePreset({
+                id: `pose_mig_${item.id}`,
+                name: item.name,
+                category: 'daily',
+                style: item.style || 'moss',
+                prompt: item.prompt || item.scene || '',
+                aliases: item.aliases || [],
+                items: item.items || [],
+                coverBlob: item.coverBlob || null,
+                coverThumbBlob: item.coverThumbBlob || null,
+                createdAt: item.createdAt || item.updatedAt,
+                updatedAt: item.updatedAt,
+            }));
+            existingNames.add(key);
+            count += 1;
+        }
+        await deleteRecord(STORE_NAMES.scenePresets, item.id);
+    }
+    await setMeta('migratedActionPosesV7', true);
+    return { migrated: count };
+}
+
 export function normalizeScenePreset(preset = {}) {
     const now = Date.now();
     const type = SCENE_PRESET_TYPES.includes(preset?.type) ? preset.type : 'scene';
-    const record = {
+    const fallbackCategory = type === 'lighting' ? 'lighting' : (type === 'combo' ? 'other' : 'indoor');
+    const category = SCENE_PRESET_CATEGORIES.includes(preset?.category) ? preset.category : fallbackCategory;
+    const style = ['moss', 'tag', 'anima', 'nai'].includes(preset?.style) ? preset.style : 'moss';
+    return {
         id: String(preset?.id || `scene_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
         name: String(preset?.name || '未命名场景').trim() || '未命名场景',
         type,
+        category,
+        style,
+        aliases: normalizePresetAliases(preset?.aliases),
         scene: String(preset?.scene || preset?.prompt || '').trim(),
         prompt: String(preset?.prompt || preset?.scene || '').trim(),
         connectorScene: String(preset?.connectorScene || ', '),
@@ -511,7 +627,6 @@ export function normalizeScenePreset(preset = {}) {
         updatedAt: Number(preset?.updatedAt) || now,
         createdAt: Number(preset?.createdAt) || Number(preset?.updatedAt) || now,
     };
-    return record;
 }
 
 export async function getScenePresets() {
@@ -541,6 +656,7 @@ export function normalizeOutfitCombo(combo = {}) {
         id: String(combo?.id || `ocombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
         name: String(combo?.name || '未命名服装搭配').trim() || '未命名服装搭配',
         style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
+        aliases: normalizePresetAliases(combo?.aliases),
         items: Array.isArray(combo?.items) ? combo.items.filter((item) => item && (item.text || item.id || item.name)) : [],
         prompt: String(combo?.prompt || '').trim(),
         coverBlob: combo?.coverBlob || null,
@@ -569,6 +685,12 @@ export async function deleteOutfitCombo(comboId) {
     return deleteRecord(STORE_NAMES.outfitCombos, comboId);
 }
 
+/**
+ * v1.8.0: FullCombos are strictly character-free universal combos
+ * (outfit + pose + scene + connectors). Legacy characterSlot / classifyCharacterIds
+ * fields are intentionally dropped on normalize so applying a fullCombo never
+ * touches the user's Character slot.
+ */
 export function normalizeFullCombo(combo = {}) {
     const now = Date.now();
     const slots = combo && typeof combo === 'object' ? combo : {};
@@ -576,20 +698,20 @@ export function normalizeFullCombo(combo = {}) {
         id: String(combo?.id || `fcombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
         name: String(combo?.name || '未命名完整搭配').trim() || '未命名完整搭配',
         style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
+        aliases: normalizePresetAliases(combo?.aliases),
         coverBlob: combo?.coverBlob || null,
         coverThumbBlob: combo?.coverThumbBlob || null,
-        characterSlot: {
-            characterIds: Array.isArray(slots.characterSlot?.characterIds) ? slots.characterSlot.characterIds.map(String).filter(Boolean) : [],
-            names: Array.isArray(slots.characterSlot?.names) ? slots.characterSlot.names.map(String).filter(Boolean) : [],
-            keywords: String(slots.characterSlot?.keywords || ''),
-            appearance: String(slots.characterSlot?.appearance || ''),
-        },
         outfitSlot: {
             outfitIds: Array.isArray(slots.outfitSlot?.outfitIds) ? slots.outfitSlot.outfitIds.map(String).filter(Boolean) : [],
             outfitComboIds: Array.isArray(slots.outfitSlot?.outfitComboIds) ? slots.outfitSlot.outfitComboIds.map(String).filter(Boolean) : [],
             outfitComboId: String(slots.outfitSlot?.outfitComboId || ''),
             names: Array.isArray(slots.outfitSlot?.names) ? slots.outfitSlot.names.map(String).filter(Boolean) : [],
             text: String(slots.outfitSlot?.text || ''),
+        },
+        poseSlot: {
+            posePresetIds: Array.isArray(slots.poseSlot?.posePresetIds) ? slots.poseSlot.posePresetIds.map(String).filter(Boolean) : [],
+            names: Array.isArray(slots.poseSlot?.names) ? slots.poseSlot.names.map(String).filter(Boolean) : [],
+            text: String(slots.poseSlot?.text || ''),
         },
         sceneSlot: {
             text: String(slots.sceneSlot?.text || ''),
@@ -600,9 +722,6 @@ export function normalizeFullCombo(combo = {}) {
             outfit: String(slots.connectors?.outfit ?? '').trim() ? String(slots.connectors.outfit) : ', wearing ',
             scene: String(slots.connectors?.scene ?? '').trim() ? String(slots.connectors.scene) : ', ',
         },
-        actors: Array.isArray(slots.actors) ? slots.actors : [],
-        activeActorIndex: Number(slots.activeActorIndex) || 0,
-        classifyCharacterIds: Array.isArray(slots.classifyCharacterIds) ? slots.classifyCharacterIds.map(String).filter(Boolean) : [],
         profileId: String(slots.profileId || ''),
         sizeId: String(slots.sizeId || ''),
         createdAt: Number(combo?.createdAt) || now,
@@ -719,10 +838,18 @@ export async function seedDatabase(seedData = {}) {
 /* Backup / restore                                                           */
 /* -------------------------------------------------------------------------- */
 
-function blobToDataUrl(blob) {
+export function blobToDataUrl(blob) {
     return new Promise((resolve, reject) => {
         if (!blob) {
             resolve(null);
+            return;
+        }
+        if (typeof FileReader === 'undefined') {
+            Promise.resolve(blob.arrayBuffer?.()).then((buf) => {
+                if (!buf) { resolve(null); return; }
+                const base64 = typeof Buffer !== 'undefined' ? Buffer.from(buf).toString('base64') : '';
+                resolve(`data:${blob.type || 'application/octet-stream'};base64,${base64}`);
+            }).catch(reject);
             return;
         }
         const reader = new FileReader();
@@ -732,28 +859,51 @@ function blobToDataUrl(blob) {
     });
 }
 
-async function dataUrlToBlob(dataUrl) {
+export async function dataUrlToBlob(dataUrl) {
     if (!dataUrl || typeof dataUrl !== 'string') {
         return null;
     }
-    const response = await fetch(dataUrl);
-    if (!response.ok) {
+    if (dataUrl.startsWith('data:') && typeof fetch === 'function') {
+        try {
+            const response = await fetch(dataUrl);
+            if (response.ok) return response.blob();
+        } catch {
+            // fallback to manual decode
+        }
+    }
+    const match = /^data:([^;,]+)?(;base64)?,(.*)$/i.exec(dataUrl);
+    if (!match) {
         throw new Error('备份图片解码失败。');
     }
-    return response.blob();
+    const mime = match[1] || 'application/octet-stream';
+    const isB64 = Boolean(match[2]);
+    const raw = match[3] || '';
+    let bytes;
+    if (isB64) {
+        if (typeof Buffer !== 'undefined') {
+            bytes = new Uint8Array(Buffer.from(raw, 'base64'));
+        } else {
+            const bin = atob(raw);
+            bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        }
+    } else {
+        bytes = new TextEncoder().encode(decodeURIComponent(raw));
+    }
+    return new Blob([bytes], { type: mime });
 }
 
-async function serializeBlobFields(record, fields) {
+export async function serializeBlobFields(record, fields, { includeImages = true } = {}) {
     const output = { ...record };
     for (const [blobField, dataField] of fields) {
         const value = record?.[blobField];
-        output[blobField] = undefined;
-        output[dataField] = value ? await blobToDataUrl(value) : null;
+        delete output[blobField];
+        output[dataField] = includeImages && value ? await blobToDataUrl(value) : null;
     }
     return output;
 }
 
-async function restoreBlobFields(record, fields) {
+export async function restoreBlobFields(record, fields) {
     const output = { ...record };
     for (const [blobField, dataField] of fields) {
         output[blobField] = record?.[dataField] ? await dataUrlToBlob(record[dataField]) : (record?.[blobField] || null);
@@ -762,51 +912,189 @@ async function restoreBlobFields(record, fields) {
     return output;
 }
 
-const CHARACTER_BLOB_FIELDS = [
+export const CHARACTER_BLOB_FIELDS = [
     ['coverBlob', 'coverDataUrl'],
     ['coverThumbBlob', 'coverThumbDataUrl'],
 ];
-const OUTFIT_BLOB_FIELDS = [
+export const OUTFIT_BLOB_FIELDS = [
     ['previewBlob', 'previewDataUrl'],
     ['previewThumbBlob', 'previewThumbDataUrl'],
 ];
-const COMBO_BLOB_FIELDS = [
+export const COMBO_BLOB_FIELDS = [
     ['coverBlob', 'coverDataUrl'],
     ['coverThumbBlob', 'coverThumbDataUrl'],
 ];
 
+export const MODULE_EXPORT_TYPES = Object.freeze({
+    characters: 'cps-module-characters',
+    outfits: 'cps-module-outfits',
+    poses: 'cps-module-poses',
+    scenes: 'cps-module-scenes',
+    fullCombos: 'cps-module-full-combos',
+    atKeywords: 'cps-module-at-keywords',
+});
+
+/**
+ * Builds a modular JSON export payload for a single preset module.
+ */
+export async function buildModuleExportPayload(moduleKey, data, { includeImages = false } = {}) {
+    const exportType = MODULE_EXPORT_TYPES[moduleKey];
+    if (!exportType) {
+        throw new Error(`不支持的模块导出类型：${moduleKey}`);
+    }
+    const payload = {
+        schemaVersion: 1,
+        cpsExportType: exportType,
+        module: moduleKey,
+        includeImages: Boolean(includeImages),
+        exportedAt: new Date().toISOString(),
+        items: [],
+    };
+    if (moduleKey === 'characters') {
+        for (const record of Array.isArray(data) ? data : []) {
+            payload.items.push(await serializeBlobFields(normalizeCharacter(record), CHARACTER_BLOB_FIELDS, { includeImages }));
+        }
+    } else if (moduleKey === 'outfits') {
+        const outfits = Array.isArray(data?.outfits) ? data.outfits : (Array.isArray(data) ? data : []);
+        const outfitCombos = Array.isArray(data?.outfitCombos) ? data.outfitCombos : [];
+        payload.outfits = [];
+        payload.outfitCombos = [];
+        for (const record of outfits) {
+            payload.outfits.push(await serializeBlobFields(normalizeOutfit(record), OUTFIT_BLOB_FIELDS, { includeImages }));
+        }
+        for (const record of outfitCombos) {
+            payload.outfitCombos.push(await serializeBlobFields(normalizeOutfitCombo(record), COMBO_BLOB_FIELDS, { includeImages }));
+        }
+        payload.items = payload.outfits;
+    } else if (moduleKey === 'poses') {
+        for (const record of Array.isArray(data) ? data : []) {
+            payload.items.push(await serializeBlobFields(normalizePosePreset(record), COMBO_BLOB_FIELDS, { includeImages }));
+        }
+    } else if (moduleKey === 'scenes') {
+        for (const record of Array.isArray(data) ? data : []) {
+            payload.items.push(await serializeBlobFields(normalizeScenePreset(record), COMBO_BLOB_FIELDS, { includeImages }));
+        }
+    } else if (moduleKey === 'fullCombos') {
+        for (const record of Array.isArray(data) ? data : []) {
+            payload.items.push(await serializeBlobFields(normalizeFullCombo(record), COMBO_BLOB_FIELDS, { includeImages }));
+        }
+    } else if (moduleKey === 'atKeywords') {
+        payload.items = Array.isArray(data) ? data.map((k) => ({
+            id: String(k.id || ''),
+            alias: String(k.alias || '').trim(),
+            category: String(k.category || '其他').trim() || '其他',
+            replacement: String(k.replacement || '').trim(),
+            note: String(k.note || '').trim(),
+        })).filter((k) => k.alias) : [];
+    }
+    return payload;
+}
+
+/**
+ * Validates a modular JSON export payload against the expected moduleKey.
+ */
+export function validateModuleExportPayload(moduleKey, parsed) {
+    const expected = MODULE_EXPORT_TYPES[moduleKey];
+    if (!expected) throw new Error(`未知的导入模块：${moduleKey}`);
+    if (!parsed || typeof parsed !== 'object') {
+        throw new Error('JSON 格式不正确：根节点必须是对象。');
+    }
+    if (parsed.cpsExportType !== expected) {
+        throw new Error(`模块类型不匹配：期望 ${expected}，实际为 ${parsed.cpsExportType || '未知格式'}。请使用对应模块的导入入口。`);
+    }
+    if (moduleKey === 'outfits') {
+        const outfits = Array.isArray(parsed.outfits) ? parsed.outfits : (Array.isArray(parsed.items) ? parsed.items : []);
+        const outfitCombos = Array.isArray(parsed.outfitCombos) ? parsed.outfitCombos : [];
+        return { outfits, outfitCombos };
+    }
+    if (!Array.isArray(parsed.items)) {
+        throw new Error('JSON 缺少合法的 items 数组。');
+    }
+    return { items: parsed.items };
+}
+
+/**
+ * Pure merge helper for modular import with skip / overwrite by name (case-insensitive).
+ */
+export function mergeModuleRecordsByName(existingList, incomingList, { strategy = 'skip', keyField = 'name', normalize = (x) => x } = {}) {
+    const existingByKey = new Map();
+    for (const item of existingList || []) {
+        const key = String(item?.[keyField] || '').trim().toLowerCase();
+        if (key) existingByKey.set(key, item);
+    }
+    const toSave = [];
+    let added = 0;
+    let overwritten = 0;
+    let skipped = 0;
+    for (const raw of incomingList || []) {
+        const norm = normalize(raw);
+        const key = String(norm?.[keyField] || '').trim().toLowerCase();
+        if (!key) {
+            skipped += 1;
+            continue;
+        }
+        const hit = existingByKey.get(key);
+        if (hit) {
+            if (strategy === 'overwrite') {
+                const merged = normalize({
+                    ...hit,
+                    ...norm,
+                    id: hit.id,
+                    createdAt: hit.createdAt || norm.createdAt,
+                    updatedAt: Date.now(),
+                });
+                toSave.push(merged);
+                existingByKey.set(key, merged);
+                overwritten += 1;
+            } else {
+                skipped += 1;
+            }
+        } else {
+            toSave.push(norm);
+            existingByKey.set(key, norm);
+            added += 1;
+        }
+    }
+    return { toSave, added, overwritten, skipped };
+}
+
 /**
  * Builds an exportable, JSON-safe data snapshot.
- * @param {{includeHistory?: boolean, includeHistoryImages?: boolean}} options
+ * @param {{includeHistory?: boolean, includeHistoryImages?: boolean, includePresetImages?: boolean}} options
  */
-export async function buildDatabaseBackup({ includeHistory = true, includeHistoryImages = true } = {}) {
+export async function buildDatabaseBackup({ includeHistory = true, includeHistoryImages = true, includePresetImages = true } = {}) {
     const categories = await getAll(STORE_NAMES.categories);
     const tags = await getAll(STORE_NAMES.tags);
     const promptPresets = await getAll(STORE_NAMES.promptPresets);
     const charactersRaw = await getAll(STORE_NAMES.characters);
     const outfitsRaw = await getAll(STORE_NAMES.outfits);
+    const posePresetsRaw = await getAll(STORE_NAMES.posePresets);
     const scenePresetsRaw = await getAll(STORE_NAMES.scenePresets);
     const outfitCombosRaw = await getAll(STORE_NAMES.outfitCombos);
     const fullCombosRaw = await getAll(STORE_NAMES.fullCombos);
     const characters = [];
     for (const record of charactersRaw) {
-        characters.push(await serializeBlobFields(record, CHARACTER_BLOB_FIELDS));
+        characters.push(await serializeBlobFields(record, CHARACTER_BLOB_FIELDS, { includeImages: includePresetImages }));
     }
     const outfits = [];
     for (const record of outfitsRaw) {
-        outfits.push(await serializeBlobFields(record, OUTFIT_BLOB_FIELDS));
+        outfits.push(await serializeBlobFields(record, OUTFIT_BLOB_FIELDS, { includeImages: includePresetImages }));
+    }
+    const posePresets = [];
+    for (const record of posePresetsRaw) {
+        posePresets.push(await serializeBlobFields(normalizePosePreset(record), COMBO_BLOB_FIELDS, { includeImages: includePresetImages }));
     }
     const scenePresets = [];
     for (const record of scenePresetsRaw) {
-        scenePresets.push(await serializeBlobFields(normalizeScenePreset(record), COMBO_BLOB_FIELDS));
+        scenePresets.push(await serializeBlobFields(normalizeScenePreset(record), COMBO_BLOB_FIELDS, { includeImages: includePresetImages }));
     }
     const outfitCombos = [];
     for (const record of outfitCombosRaw) {
-        outfitCombos.push(await serializeBlobFields(normalizeOutfitCombo(record), COMBO_BLOB_FIELDS));
+        outfitCombos.push(await serializeBlobFields(normalizeOutfitCombo(record), COMBO_BLOB_FIELDS, { includeImages: includePresetImages }));
     }
     const fullCombos = [];
     for (const record of fullCombosRaw) {
-        fullCombos.push(await serializeBlobFields(normalizeFullCombo(record), COMBO_BLOB_FIELDS));
+        fullCombos.push(await serializeBlobFields(normalizeFullCombo(record), COMBO_BLOB_FIELDS, { includeImages: includePresetImages }));
     }
     const historyRaw = includeHistory ? await getAll(STORE_NAMES.history) : [];
     const history = [];
@@ -829,10 +1117,10 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
         history.push(item);
     }
     return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         type: 'st-comfy-prompt-studio-backup',
         exportedAt: new Date().toISOString(),
-        data: { categories, tags, promptPresets, characters, outfits, scenePresets, outfitCombos, fullCombos, history },
+        data: { categories, tags, promptPresets, characters, outfits, posePresets, scenePresets, outfitCombos, fullCombos, history },
     };
 }
 
@@ -842,7 +1130,6 @@ function normalizeArray(value, fallback = []) {
 
 /**
  * Restores data from a backup. Callers should ask for confirmation first.
- * @returns {Promise<{categories: number, tags: number, promptPresets: number, characters: number, outfits: number, history: number}>}
  */
 export async function restoreDatabaseBackup(backup, { includeHistory = true } = {}) {
     const data = backup && typeof backup === 'object' ? (backup.data || backup) : null;
@@ -854,6 +1141,7 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     const promptPresets = normalizeArray(data.promptPresets);
     const charactersRaw = normalizeArray(data.characters);
     const outfitsRaw = normalizeArray(data.outfits);
+    const posePresetsRaw = normalizeArray(data.posePresets);
     const scenePresetsRaw = normalizeArray(data.scenePresets);
     const outfitCombosRaw = normalizeArray(data.outfitCombos);
     const fullCombosRaw = normalizeArray(data.fullCombos);
@@ -894,6 +1182,11 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     for (const outfit of outfitsRaw) {
         const restored = await restoreBlobFields(outfit, OUTFIT_BLOB_FIELDS);
         outfits.push(normalizeOutfit(restored));
+    }
+    const posePresets = [];
+    for (const preset of posePresetsRaw) {
+        const restored = await restoreBlobFields(preset, COMBO_BLOB_FIELDS);
+        posePresets.push(normalizePosePreset(restored));
     }
     const scenePresets = [];
     for (const preset of scenePresetsRaw) {
@@ -945,11 +1238,10 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     await clearStore(STORE_NAMES.promptPresets);
     await clearStore(STORE_NAMES.characters);
     await clearStore(STORE_NAMES.outfits);
+    await clearStore(STORE_NAMES.posePresets);
     await clearStore(STORE_NAMES.scenePresets);
     await clearStore(STORE_NAMES.outfitCombos);
     await clearStore(STORE_NAMES.fullCombos);
-    // When a backup intentionally excludes history, keep the local history so
-    // a settings-only export/import does not silently destroy it.
     if (includeHistory) {
         await clearStore(STORE_NAMES.history);
     }
@@ -958,6 +1250,7 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     if (promptPresets.length) await bulkPut(STORE_NAMES.promptPresets, promptPresets);
     if (characters.length) await bulkPut(STORE_NAMES.characters, characters);
     if (outfits.length) await bulkPut(STORE_NAMES.outfits, outfits);
+    if (posePresets.length) await bulkPut(STORE_NAMES.posePresets, posePresets);
     if (scenePresets.length) await bulkPut(STORE_NAMES.scenePresets, scenePresets);
     if (outfitCombos.length) await bulkPut(STORE_NAMES.outfitCombos, outfitCombos);
     if (fullCombos.length) await bulkPut(STORE_NAMES.fullCombos, fullCombos);
@@ -970,6 +1263,7 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
         promptPresets: promptPresets.length,
         characters: characters.length,
         outfits: outfits.length,
+        posePresets: posePresets.length,
         scenePresets: scenePresets.length,
         outfitCombos: outfitCombos.length,
         fullCombos: fullCombos.length,

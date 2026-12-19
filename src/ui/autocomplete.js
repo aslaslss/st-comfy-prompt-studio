@@ -5,11 +5,11 @@
  * fixed-prompt textareas, including caret coordinate measurement and keyboard
  * navigation. Mixed into PromptStudioApp.prototype via Object.assign.
  */
-import { saveDraftText, getCustomKeywords } from '../profileManager.js';
+import { saveDraftText } from '../profileManager.js';
 import { parsePrompt } from '../promptParser.js';
 import { analyzeCompletion, searchTags, applyCompletion } from '../tagAutocomplete.js';
 import {
-    collectAtEntries,
+    AT_CATEGORY_FILTERS,
     analyzeAtCompletion,
     searchAtEntries,
     applyAtCompletion,
@@ -70,14 +70,21 @@ export const autocompleteMethods = {
         el.setAttribute('role', 'listbox');
         el.setAttribute('aria-label', '标签自动匹配');
         el.innerHTML = `
+            <div class="cps-ac-at-cats" data-ac-cats hidden role="tablist" aria-label="@词条分类筛选"></div>
             <button type="button" class="cps-ac-close" data-ac-close title="关闭联想（Esc）" aria-label="关闭联想">×</button>
             <div class="cps-ac-list" role="presentation"></div>`;
         el.addEventListener('mousedown', (event) => {
-            if (event.target.closest('.cps-ac-row, .cps-ac-close')) event.preventDefault();
+            if (event.target.closest('.cps-ac-row, .cps-ac-close, [data-ac-cat]')) event.preventDefault();
         });
         el.addEventListener('click', (event) => {
             if (event.target.closest('[data-ac-close]')) {
                 this.closeAutocomplete();
+                return;
+            }
+            const catBtn = event.target.closest('[data-ac-cat]');
+            if (catBtn) {
+                this.ac.atCategory = catBtn.dataset.acCat || 'all';
+                if (this.ac.target) this.updateAutocomplete(this.ac.target);
                 return;
             }
             const row = event.target.closest('.cps-ac-row');
@@ -167,14 +174,10 @@ export const autocompleteMethods = {
         if (isMainOrSlot) {
             const atInfo = analyzeAtCompletion(text, caret);
             if (atInfo.active) {
-                const entries = collectAtEntries({
-                    characters: this.characters || [],
-                    outfits: this.outfits || [],
-                    customKeywords: getCustomKeywords(),
-                    currentCardKey: this.currentStCardKey?.() || '',
-                });
-                const atItems = searchAtEntries(entries, atInfo.query, { limit: 25 });
-                if (atItems.length) {
+                const index = this.getAtIndex ? this.getAtIndex() : null;
+                const activeCat = this.ac.atCategory || 'all';
+                const atItems = index ? searchAtEntries(index, atInfo.query, { limit: 30, category: activeCat }) : [];
+                if (atItems.length || activeCat !== 'all') {
                     this.ac.open = true;
                     this.ac.mode = 'at';
                     this.ac.target = target;
@@ -216,14 +219,27 @@ export const autocompleteMethods = {
         const el = this.ensureAutocompletePopup();
         if (!el) return;
         el.hidden = false;
+        const catsEl = el.querySelector('[data-ac-cats]');
         const list = el.querySelector('.cps-ac-list');
         if (ac.mode === 'at') {
-            list.innerHTML = ac.items.map((item, index) => `
-                <div class="cps-ac-row cps-ac-row-at ${index === ac.index ? 'is-active' : ''}" role="option" aria-selected="${index === ac.index ? 'true' : 'false'}" data-ac-index="${index}">
-                    <span class="cps-ac-en"><b>@${htmlValue(item.alias)}</b></span>
-                    <span class="cps-ac-zh">${item.pinned ? '★ ' : ''}${htmlValue(item.categoryLabel || '')}</span>
-                </div>`).join('');
+            const activeCat = ac.atCategory || 'all';
+            if (catsEl) {
+                catsEl.hidden = false;
+                catsEl.innerHTML = AT_CATEGORY_FILTERS.map((cat) => `
+                    <button type="button" class="cps-ac-at-cat ${activeCat === cat.id ? 'is-active' : ''}" data-ac-cat="${cat.id}" role="tab" aria-selected="${activeCat === cat.id ? 'true' : 'false'}">${htmlValue(cat.label)}</button>`).join('');
+            }
+            list.innerHTML = ac.items.length
+                ? ac.items.map((item, index) => `
+                    <div class="cps-ac-row cps-ac-row-at ${index === ac.index ? 'is-active' : ''}" role="option" aria-selected="${index === ac.index ? 'true' : 'false'}" data-ac-index="${index}">
+                        <span class="cps-ac-en"><b>@${htmlValue(item.alias)}</b></span>
+                        <span class="cps-ac-zh">${item.pinned ? '★ ' : ''}${htmlValue(item.categoryLabel || item.category || '')}</span>
+                    </div>`).join('')
+                : '<div class="cps-ac-empty">该分类下暂无匹配的 @ 词条</div>';
         } else {
+            if (catsEl) {
+                catsEl.hidden = true;
+                catsEl.innerHTML = '';
+            }
             list.innerHTML = ac.items.map((item, index) => `
                 <div class="cps-ac-row ${index === ac.index ? 'is-active' : ''}" role="option" aria-selected="${index === ac.index ? 'true' : 'false'}" data-ac-index="${index}">
                     <span class="cps-ac-en">${htmlValue(item.en)}</span>

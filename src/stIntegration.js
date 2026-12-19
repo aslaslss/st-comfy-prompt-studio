@@ -381,6 +381,11 @@ export const AI_FEATURES = Object.freeze([
         label: 'AI 辅助选词',
         hint: '从已有标签库中按剧情挑选合适标签。',
     },
+    {
+        key: 'aiAssistant',
+        label: '插件 AI 助手',
+        hint: '主页全能管家，支持检索本地 Tag、预设库与可选酒馆世界书并直接修改插件内容。',
+    },
 ]);
 
 function apiProfileToConfig(profile, baseTr) {

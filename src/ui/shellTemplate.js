@@ -30,6 +30,9 @@ export function buildShellTemplate() {
             <button type="button" class="cps-header-btn cps-ci-light-btn" id="cps-chat-illust-toggle" data-action="ci-toggle-master" aria-pressed="false" title="聊天自然插图：已关闭（点击快速开启）">
                 <i class="fa-solid fa-paintbrush cps-ci-icon" aria-hidden="true"></i><span class="cps-ci-dot" aria-hidden="true"></span><span class="cps-ci-label">自然插图</span>
             </button>
+            <button type="button" class="cps-header-btn cps-aa-trigger-btn" data-action="open-ai-assistant" title="打开插件 AI 助手（全能管家）">
+                <i class="fa-solid fa-robot" aria-hidden="true"></i><span>AI 助手</span>
+            </button>
             <button type="button" class="cps-header-btn" data-action="open-ai" title="用当前酒馆 LLM 从标签库选词">
                 <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI 组词</span>
             </button>
@@ -106,7 +109,7 @@ export function buildShellTemplate() {
                         <div class="cps-editor-toolbar cps-director-toolbar">
                             <div class="cps-tool-group cps-tool-group-main">
                                 <div class="cps-split-btn">
-                                    <button type="button" class="cps-tool cps-tool-story" data-action="story-prompt-open" title="读取最近酒馆剧情，联动角色库生成提示词"><i class="fa-solid fa-book-open"></i>剧情生词</button>
+                                    <button type="button" class="cps-tool cps-tool-story" data-action="story-prompt-open" title="读取最近酒馆剧情，联动角色库生成提示词"><i class="fa-solid fa-book-open"></i>剧情生词<i class="fa-solid fa-caret-down cps-caret-inline cps-m-inline-caret" aria-hidden="true"></i></button>
                                     <button type="button" class="cps-tool cps-tool-story cps-split-caret" data-action="director-menu-story" aria-label="更多剧情生词选项" title="全剧情生成 / 只补动作与场景"><i class="fa-solid fa-caret-down"></i></button>
                                 </div>
                                 <button type="button" class="cps-tool" data-action="director-pick-character" title="从角色库快速选择出场角色并自动归类"><i class="fa-solid fa-user"></i>选角色</button>
@@ -118,14 +121,14 @@ export function buildShellTemplate() {
                             <div class="cps-tool-group cps-tool-group-clean cps-director-right-tools">
                                 <button type="button" class="cps-tool cps-tool-combos" data-action="open-full-combos" title="打开完整搭配预设（文本预设 / 完整搭配）"><i class="fa-solid fa-layer-group"></i>搭配预设</button>
                                 <div class="cps-split-btn cps-at-split">
-                                    <button type="button" class="cps-tool cps-tool-at-toggle is-active" id="cps-at-replace-toggle" data-action="toggle-at-replace" aria-pressed="true" title="出图/预览时静默展开 @名字 与 @快捷词（点击开关）"><i class="fa-solid fa-at"></i>替换<span class="cps-at-dot" aria-hidden="true"></span></button>
+                                    <button type="button" class="cps-tool cps-tool-at-toggle is-active" id="cps-at-replace-toggle" data-action="toggle-at-replace" aria-pressed="true" title="出图/预览时静默展开 @名字 与 @快捷词（点击开关）"><i class="fa-solid fa-at"></i>替换<span class="cps-at-dot" aria-hidden="true"></span><i class="fa-solid fa-caret-down cps-caret-inline cps-m-inline-caret" aria-hidden="true"></i></button>
                                     <button type="button" class="cps-tool cps-tool-at-toggle cps-split-caret" data-action="director-menu-at" aria-label="更多 @ 选项" title="@ 替换开关 / @ 快捷词管理"><i class="fa-solid fa-caret-down"></i></button>
                                 </div>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="open-at-keywords" title="管理自定义 @快捷词与角色/服装别名" aria-label="@ 词库"><i class="fa-solid fa-tags"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-undo" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled><i class="fa-solid fa-rotate-left"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-redo" title="重做 (Ctrl+Shift+Z)" aria-label="重做" disabled><i class="fa-solid fa-rotate-right"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="clear-all" title="清空编辑区（可撤销）" aria-label="清空"><i class="fa-solid fa-trash-can"></i></button>
-                                <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-menu-more" title="更多（清空禁用、删除按钮、自动匹配）" aria-label="更多"><i class="fa-solid fa-ellipsis"></i></button>
+                                <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-menu-more" title="更多（清空编辑区、清空禁用、删除按钮、自动匹配）" aria-label="更多"><i class="fa-solid fa-ellipsis"></i></button>
                             </div>
                         </div>
                         <div class="cps-capsule-aux-bar" id="cps-capsule-aux-bar" hidden>
@@ -139,10 +142,11 @@ export function buildShellTemplate() {
                             </label>
                         </div>
                         <div class="cps-quick-translate cps-director-cmdbar">
-                            <div class="cps-dir-cmd-toggle" role="group" aria-label="指令栏模式">
+                            <div class="cps-dir-cmd-toggle cps-d-only" role="group" aria-label="指令栏模式">
                                 <button type="button" class="is-active" data-action="director-input-mode" data-mode="translate">译入/追加</button>
                                 <button type="button" data-action="director-input-mode" data-mode="rewrite">AI 局部改写</button>
                             </div>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs cps-dir-cmd-mobile-toggle cps-m-only" data-action="director-input-mode-cycle" aria-label="切换译入或改写模式" title="点击切换：译入 / 改写">译入 ⇄</button>
                             <input id="cps-quick-zh" class="cps-input" type="text" placeholder="输入中文词或画面句，回车本地直查词库或译入剧情槽" autocomplete="off">
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="translate-quick">译入</button>
                         </div>

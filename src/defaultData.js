@@ -137,6 +137,7 @@ export const DEFAULT_AI_ROUTING = {
         translateRewrite: { target: 'default', retry: true },
         stylePolishSplit: { target: 'default', retry: true },
         aiCompose: { target: 'default', retry: true },
+        aiAssistant: { target: 'default', retry: true },
     },
 };
 
