@@ -5428,6 +5428,17 @@ html body.cps-light-theme .cps-modal-overlay .cps-viz-inspector {
     min-width: 0;
 }
 
+/* Prominent source badge on recommended-outfit cards (e.g. 来源：顾采薇) */
+.cps-outfit-mini > .cps-outfit-source {
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 0 6px;
+    font-size: 10px;
+    line-height: 1.55;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .cps-outfit-mini-actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -8412,6 +8423,12 @@ html body.cps-light-theme .cps-dialog-overlay .cps-extract-prompt-entry .cps-met
 
     .cps-outfit-mini > .cps-outfit-prompt {
         display: none;
+    }
+
+    .cps-outfit-mini > .cps-outfit-source {
+        padding: 0 5px;
+        font-size: 9.5px;
+        line-height: 1.5;
     }
 
     .cps-outfit-mini-actions {

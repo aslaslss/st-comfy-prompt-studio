@@ -9,7 +9,13 @@ SillyTavern 纯前端 UI 扩展，不执行 `npm install`，不需要 Webpack / 
 >
 > 默认档案、固定提示词面板、尺寸预设会保留，方便导入后马上出图。仓库自带的 `packs/` 只存放可选词库包，**不会**在启动时写入标签库。
 
-当前扩展版本：**1.10.0**（`manifest.json`）。
+当前扩展版本：**1.10.1**（`manifest.json`）。
+
+### v1.10.1 更新亮点
+
+- **修复「推荐服装」来源徽章缺失**：角色详情 →「推荐服装（角色自带）」卡片恢复 `来源：角色名` 徽章（套装 / 带来源角色的服装），亮色主题保持高对比度（≥ 4.5）；不改变 3:4 服装卡片的外层瘦身几何，并恢复后续「转换风格 → 保存到角色（MOSS）」链路。
+- **修复 6 类提取只返回 4 类**：测试桩 `parseMockExtractTypes()` 同时识别新旧类型标签（`表情动作` / `动作与表情`、`完整搭配（不含人物）` / `完整搭配`）并剥离括号后缀，6 类提取可完整返回 `actions` 与 `fullCombos`；`fullCombos` 继续保持严格不含人物的新规则。
+- **测试防泄漏**：`v1.6` 步骤的 36 个临时 Tag 与 11 个分类清理改为 `try / finally`，断言失败时也会恢复标签库为 3653，不再连锁污染后续移动端与生命周期步骤；同时适配 v1.10 反换皮重复徽标（`.cps-dup-badge` / `换皮` 文案）与测试数据撞型问题。
 
 ### v1.10.0 更新亮点
 
@@ -679,7 +685,7 @@ st-comfy-prompt-studio/
 
 以下结果均为实际运行记录；联调脚本放在工作区 `.research/`（不属于扩展仓库，不会随 GitHub 安装下发）。
 
-- **模块构成（1.7.0）**：`index.js`、`src/*.js`（23 个）与 `src/ui/*.js`（12 个）共 **36 个 ES Module**，零构建原生 ESM；全部通过 `node --check`。
+- **模块构成（1.10.1）**：`index.js`、`src/*.js`（25 个）与 `src/ui/*.js`（13 个）共 **39 个 ES Module**，零构建原生 ESM；全部通过 `node --check`。
 - **纯逻辑单测**：`node .research/cps-core.test.mjs` → `CORE TESTS PASS`（提示词解析/权重/禁用/序列化、工作流校验与自动绑定、占位符类型保持、触发器、LoRA 计划、`/object_info` 解析、`TaskQueue` 并发上限、`profileManager` 空工作流起点；`tagImport` 格式识别与解析：真实 WeiLin `tags_2025_03_31.sql` 3926 行 / 10 分类、NSFW 词库 161 行、Danbooru 分卷 2000 行，多行 `INSERT` / 反引号 / 转义 / 注释 / 中英文写反保护 / 通用表与位置插入，WeiLin JSON 包装、嵌套分类树、字典、DB dump；`packManager` 的三种镜像 URL 拼接、GitHub 树解析、本地优先合并与清单校验；`randomRules` 分类语义识别（含 `bulk` 名称与 >3000 条判定、`nsfw` 名称正则）、4 个内置模板配比、同名语义分类均分、无对应分类跳过、NSFW 开关分配 1~2 个、旧配置迁移 `legacy_custom`、模板 CRUD / 重命名 / 复制 / 删除内置抛错、`prepareRandomRules` 自动填充与定制保留、NSFW 剥离、常用防雷词去重；`randomPickTags` 的 NSFW 门控与 `avoidTags`；`profileManager` 的随机规则迁移与 `ui.autoMatch === true`；`tagAutocomplete` 的索引 bulk 判定、词段分析与前导括号、空格/下划线/单词边界/子串/中文/bulk 排序、`limit 40`、回填替换/自动补逗号/保留括号与换行；以及本轮新增的 `editorGlossary` 反查（权重/禁用/未收录/LoRA 识别与摘要）、`wardrobe`（8 部位分类、人衣校验词表、混搭拼接、推荐服装、筛选、同名合并 append/overwrite、标签库只读映射不修改原数组）、`extractPrompts`（4 种风格提示词特征、拆散件开关、JSON 容错解析与归一化、风格转换提示词与解析）、`loreDatabaseAdapter`（世界书名称收集/条目归一化/host 与 `/api/worldinfo/get` 回退、shujuku 三层只读与错误回退、`sheet_*` 多形态解析、智能选表与跳过原因、行预览、性别过滤/长剧情列排除/行子集/字数预算截断）；以及全局 AI / 副 API 调度：URL 规范化（带/不带 `/v1`、完整 `/v1/chat/completions`、`/models`、`/v1beta/openai`、`none`/`v1` 模式、`preferredStyle` 候选顺序、非法输入）、接口预览文案、模型列表多形态解析与去重排序、路由描述 `describeAiRoute`、`normalizeTranslationSettings` 与 `mergeDefaults` 旧设置迁移不丢 Key、fake fetch 验证副 API 模式不调用 `generateQuietPrompt` 且请求体/鉴权正确、LLM 模式只调用 `generateQuietPrompt`、401 关闭回退抛错 / 开启回退调 ST 并触发 `onFallback`、自动探测 404 回退并触发 `onPathResolved('none')`、`fetchModelList` 404 回退与 `autoResolved`、401 与 CORS 错误分类、`testAiConnection` 的 `label`；以及 API 配置档案：默认 `api_default` 与 15 字段、`normalizeApiProfile` 别名映射与 clamp、旧设置迁移保留旧 Key/模型/缓存、保存同步、新建/切换/重命名/同名报错、单配置与全部配置导出、导入生成新 id 与名称去重并写入 live translation、缺 profile 抛错、删除 active 回退、`replaceSettings` 保留 profiles 与旧备份迁移；第九次更新新增纯服装提示词 `buildOutfitOnlyPrompt`（`moss` 与 `tag/anima/nai` 两套精确正负面）、`THUMBNAIL_SPEC`、`normalizeBoundLora(s)` 去重与字段规范化、`normalizeCharacter` / `normalizeOutfit` 新字段保留、`normalizeExtractPrefs` 默认值与 `saveExtractPrefs` 深合并读写、`saveActiveProfileNow()` 写入 `updatedAt`、档案 A/B 的模型/采样/调度器/VAE/CLIP/宽高/步数/CFG/种子与两个 LoRA 兼容开关隔离、`replaceSettings` 迁移 `extractPrefs` 并保留 `profiles[].gen/updatedAt`；第十一次更新新增 `MOSS_EXTRACTION_RULES`（6 条）与 MOSS 系统提示词关键词及 Tag/Anima/NAI 隔离、`normalizeMossSegment/Outfit/Appearance`、`stripOutfitWearingText`、`sanitizeOutfitPromptForPure`、`endsWithWearing`、`composePureOutfitPrompt`、`composeWardrobeWritePrompt`（外貌 + 单件/两件/三件、纯服装替换/追加、空编辑区、末尾已 `wearing`、去重、已有外貌、无关既有文本、Tag 逗号回退、原 `outfit.prompt` 不被修改）、`buildOutfitOnlyMossPrompt` 与 `promptOverride`，以及 `buildOutfitOnlyPrompt` 新平铺模板断言；v1.6 新增 DB v6 `outfitCombos/scenePresets/fullCombos` 规范化与全量备份恢复、`pickRandomOutfits/pickRandomSceneFromTags`（数量、四池、6 类分组、魔法/NSFW 开关、硬屏蔽人物/服饰/汉服/杂项）、`classifyTagSlotByCategory`、`normalizeExtractTypes/normalizeExtractionResult` 六类过滤与角色自带服装不重复展开、`buildSceneMergePrompts` / `buildDirectorSentenceBilingualPrompts` 路由标记、`moveScratchToSlots` 槽位归类与锁定保留）。
 - **第十二次更新新增单测**：`normalizeCharacter` 保留 `boundCardKey` / `boundCardName` 且旧数据为空串、`normalizeStCardKey` / `buildStCardKey` / `countUnboundCharacters`、`filterCharacters` 按 `cardKey`（精确 / `__unbound__` / 空 / `all`）、`mergeCharacterWithExisting` overwrite 保留绑定、`story` 来源类型、`buildStoryPromptSystemPrompt` / `buildStoryPromptUserPrompt` 关键区块与 JSON 契约、`parseStoryPromptResponse`（去人称 `She wears` / `wearing … on her body`、非法 `newOutfitCategory` 兜底、空数组）、fake `SillyTavern.getContext` 下 `getActiveStCardInfo`（`card:${avatar}` / 无 avatar 回退 `card:${name}` / 群聊 `group:42` / 空上下文）与 `subscribeStCardChanges`（`chat_changed`、`character_selected`、解绑后不再触发）。
 - **manifest 校验**：`validate-extension-manifest.mjs` → `pass: true`，0 错误 / 0 警告。

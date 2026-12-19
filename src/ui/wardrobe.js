@@ -1209,11 +1209,13 @@ export const wardrobeMethods = {
         const recommendedHtml = recommended.length
             ? `<div class="cps-outfit-mini-list">${recommended.map((outfit) => {
                 const fullPrompt = outfitPromptText(outfit);
+                const sourceBadge = buildOutfitSourceBadge(outfit, this.characters);
                 return `<div class="cps-outfit-mini" title="${htmlValue(fullPrompt)}">
                     <div class="cps-outfit-mini-head">
                         <b class="cps-outfit-mini-title">${htmlValue(outfit.name)}</b>
                         <span class="cps-badge cps-badge-part">${htmlValue(outfitPartLabel(outfit.category))}</span>
                     </div>
+                    ${sourceBadge ? `<span class="cps-outfit-source cps-outfit-mini-source">${htmlValue(sourceBadge)}</span>` : ''}
                     <span class="cps-meta cps-outfit-prompt">${htmlValue(truncateText(fullPrompt, 48))}</span>
                     <span class="cps-outfit-mini-actions">
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">追加</button>

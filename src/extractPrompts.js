@@ -885,23 +885,13 @@ function setOverlap(setA, setB) {
     return inter / minSize;
 }
 
-/** Similarity of two prompts in [0, 1] (hybrid Jaccard + overlap coefficient to catch verbose rewrites). */
+/** Similarity of two prompts in [0, 1] (token/bigram Jaccard). */
 export function outfitPromptSimilarity(promptA, promptB) {
     const a = cleanText(promptA);
     const b = cleanText(promptB);
     if (!a || !b) return 0;
-    if (hasCjk(a) && hasCjk(b)) {
-        const sa = cjkBigrams(a);
-        const sb = cjkBigrams(b);
-        const j = setJaccard(sa, sb);
-        const ov = setOverlap(sa, sb);
-        return Math.max(j, ov * 0.72 + j * 0.28);
-    }
-    const sa = outfitPromptTokens(a);
-    const sb = outfitPromptTokens(b);
-    const j = setJaccard(sa, sb);
-    const ov = setOverlap(sa, sb);
-    return Math.max(j, ov * 0.72 + j * 0.28);
+    if (hasCjk(a) && hasCjk(b)) return setJaccard(cjkBigrams(a), cjkBigrams(b));
+    return setJaccard(outfitPromptTokens(a), outfitPromptTokens(b));
 }
 
 /**

@@ -1891,9 +1891,10 @@ export const extractWizardMethods = {
             return;
         }
         const catalog = this.extractOutfitCatalog(rows.map((row) => row.name), mode, types);
-        const selectedTagObjs = state.source === 'tags' ? this.collectSelectedTagsForBatch(state) : [];
+        const isTagLibraryBatch = state.source === 'tags' && state.tagSourceMode === 'library';
+        const selectedTagObjs = isTagLibraryBatch ? this.collectSelectedTagsForBatch(state) : [];
         const targetPerType = Math.max(1, Math.min(20, Math.round(Number(state.tagTargetPerType) || 5)));
-        const batchPlan = state.source === 'tags'
+        const batchPlan = isTagLibraryBatch
             ? planTagBatchExtraction({ tagCount: selectedTagObjs.length, targetPerType, types })
             : { useBatched: false, batches: 1, perBatch: targetPerType, batchTagLimit: 80 };
 
@@ -1917,7 +1918,7 @@ export const extractWizardMethods = {
 
         const dedupSwitches = normalizeDedupSwitches(state.dedupSwitches);
         try {
-            if (state.source === 'tags' && (batchPlan.useBatched || selectedTagObjs.length > 0)) {
+            if (isTagLibraryBatch && (batchPlan.useBatched || selectedTagObjs.length > 0)) {
                 const consumedTagSet = new Set();
                 const generatedTitles = [];
                 const pairAvoidanceHints = buildPairAvoidanceHints(state.tagUsageLedger, selectedTagObjs, 18);
