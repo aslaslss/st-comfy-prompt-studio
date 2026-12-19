@@ -5025,6 +5025,24 @@ html body.cps-light-theme .cps-modal-overlay .cps-viz-inspector {
 
 .cps-pane-wardrobe {
     flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.cps-wardrobe-quick-dock {
+    flex: 0 0 auto;
+    position: relative;
+    z-index: 25;
+}
+
+.cps-wardrobe-quick-dock[hidden] {
+    display: none !important;
+}
+
+.cps-wardrobe-btn-short {
+    display: none;
 }
 
 .cps-wardrobe-scroll {
@@ -13972,6 +13990,18 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
     border-top: 1px dashed var(--cps-line-soft);
 }
 
+.cps-ai-routing-list[hidden] {
+    display: none !important;
+}
+
+.cps-ai-routing-list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px 2px;
+}
+
 .cps-ai-routing-row {
     display: grid;
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.25fr) auto;
@@ -13983,6 +14013,7 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
     border: 1px solid var(--cps-line-soft);
 }
 
+.cps-ai-routing-label,
 .cps-ai-routing-name {
     display: inline-flex;
     align-items: center;
@@ -13993,6 +14024,7 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
     min-width: 0;
 }
 
+.cps-ai-routing-tip,
 .cps-ai-routing-help {
     display: inline-flex;
     align-items: center;
@@ -14003,7 +14035,7 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
     border: 1px solid var(--cps-line);
     color: var(--cps-ink-soft);
     font-size: 10px;
-    cursor: help;
+    cursor: pointer;
     flex-shrink: 0;
 }
 
@@ -14507,12 +14539,14 @@ html body .cps-overlay.cps-theme-light .cps-ci-var-chip {
     color: #1d222b;
 }
 
+html body .cps-overlay.cps-theme-light .cps-ai-routing-label,
 html body .cps-overlay.cps-theme-light .cps-ai-routing-name,
 html body .cps-overlay.cps-theme-light .cps-at-chip {
     color: #1d222b;
 }
 
 html body .cps-overlay.cps-theme-light .cps-ai-routing-retry,
+html body .cps-overlay.cps-theme-light .cps-ai-routing-tip,
 html body .cps-overlay.cps-theme-light .cps-ai-routing-help,
 html body .cps-overlay.cps-theme-light .cps-at-hit-label,
 html body .cps-overlay.cps-theme-light .cps-scene-rand-opts {
@@ -15163,27 +15197,37 @@ html body .cps-overlay.cps-theme-light .cps-scene-rand-opts {
 
 /* ---- 11. Bottom Sheet (Portal) for mobile popovers ---- */
 .cps-sheet-wrap {
-    position: fixed;
-    inset: 0;
-    z-index: 99998 !important;
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 100vw !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    z-index: 2147483000 !important;
     isolation: isolate;
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-end;
-    align-items: stretch;
-    pointer-events: auto;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: flex-end !important;
+    align-items: stretch !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
 }
 .cps-sheet-scrim {
     position: absolute;
     inset: 0;
     z-index: 0;
-    background: rgba(4, 7, 14, 0.56);
+    background: rgba(4, 7, 14, 0.62);
     pointer-events: auto;
 }
 .cps-sheet-wrap .cps-dir-popover.is-sheet,
 .cps-sheet-wrap .cps-dir-popover.is-sheet.is-wide {
     position: relative !important;
     z-index: 1 !important;
+    opacity: 1 !important;
+    visibility: visible !important;
     left: auto !important;
     right: auto !important;
     top: auto !important;
@@ -15208,7 +15252,7 @@ html body .cps-overlay.cps-theme-light .cps-scene-rand-opts {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     pointer-events: auto !important;
-    animation: cps-sheet-up 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    animation: cps-sheet-up 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .cps-sheet-wrap .cps-dir-popover.is-sheet.is-light {
     background: #ffffff !important;
@@ -15285,8 +15329,8 @@ html body .cps-overlay.cps-theme-light .cps-scene-rand-opts {
 body.cps-sheet-open { overflow: hidden; }
 
 @keyframes cps-sheet-up {
-    from { transform: translateY(24px); opacity: 0.6; }
-    to { transform: translateY(0); opacity: 1; }
+    from { transform: translateY(16px); }
+    to { transform: translateY(0); }
 }
 
 /* ---- 12. Desktop popover refinements (v1.6) ---- */
@@ -15402,7 +15446,7 @@ body.cps-sheet-open { overflow: hidden; }
         touch-action: pan-y;
         padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     }
-    .cps-wardrobe-scroll { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)) !important; }
+    .cps-wardrobe-scroll { padding-bottom: 16px !important; }
     .cps-workbench-scroll { padding: 8px 8px 16px; }
     .cps-settings-scroll { padding: 12px 10px 28px; }
 
@@ -15471,9 +15515,9 @@ body.cps-sheet-open { overflow: hidden; }
     /* 13.2 Header: symmetric, no empty shell buttons, close always reachable */
     .cps-header,
     .cps-overlay .cps-header {
-        height: 48px !important;
-        min-height: 48px !important;
-        max-height: 48px !important;
+        height: auto !important;
+        max-height: none !important;
+        min-height: calc(48px + env(safe-area-inset-top, 0px)) !important;
         padding: max(2px, env(safe-area-inset-top)) 4px 2px !important;
         gap: 4px !important;
         box-sizing: border-box !important;
@@ -15601,6 +15645,9 @@ body.cps-sheet-open { overflow: hidden; }
         pointer-events: auto;
         touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
+    }
+    .cps-director-toolbar .cps-tool:disabled {
+        opacity: 0.36 !important;
     }
     .cps-director-toolbar .cps-tool > i,
     .cps-director-toolbar .cps-tool > span {
@@ -15957,10 +16004,11 @@ body.cps-sheet-open { overflow: hidden; }
     /* 13.8 Wardrobe: subtab single-line horizontal scroll + symmetric toolbar */
     .cps-wardrobe-head-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; height: 48px; min-height: 48px; padding: 0 8px; }
     .cps-wardrobe-head-row .cps-wardrobe-meta { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-    .cps-wardrobe-tabs.cps-wardrobe-seg { order: 0; flex: 1 1 auto; min-width: 0; gap: 2px; padding: 2px; overflow: hidden; }
-    .cps-wardrobe-seg .cps-wardrobe-tab { flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 6px; gap: 4px; justify-content: center; font-size: 11.5px; overflow: hidden; }
+    .cps-wardrobe-tabs.cps-wardrobe-seg { order: 0; flex: 1 1 auto; min-width: 0; gap: 3px; padding: 2px; overflow-x: auto !important; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x pan-y; }
+    .cps-wardrobe-tabs.cps-wardrobe-seg::-webkit-scrollbar { display: none; }
+    .cps-wardrobe-seg .cps-wardrobe-tab { flex: 0 0 auto; min-width: max-content; height: 32px; padding: 0 8px; gap: 4px; justify-content: center; font-size: 11.5px; white-space: nowrap; }
     .cps-wardrobe-seg .cps-wardrobe-tab i { flex: 0 0 auto; font-size: 10px; }
-    .cps-wardrobe-seg .cps-wardrobe-tab span:not(.cps-seg-count) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cps-wardrobe-seg .cps-wardrobe-tab span:not(.cps-seg-count) { white-space: nowrap; }
     .cps-wardrobe-extract-btn { flex: 0 0 auto; height: 32px; min-height: 32px; padding: 0 10px; gap: 4px; font-size: 12px; }
     .cps-wardrobe-extract-btn .cps-extract-btn-text { display: none; }
     .cps-wardrobe-extract-btn .cps-extract-btn-short { display: inline; }
@@ -16016,9 +16064,10 @@ body.cps-sheet-open { overflow: hidden; }
     .cps-outfit-toolbar .cps-wardrobe-tool-actions {
         display: grid !important;
         grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-        gap: 6px;
+        row-gap: 5px;
+        column-gap: 5px;
         width: 100%;
-        height: 32px;
+        height: auto !important;
         flex-wrap: nowrap;
     }
     .cps-outfit-toolbar .cps-wardrobe-tool-actions .cps-btn {
@@ -16034,6 +16083,8 @@ body.cps-sheet-open { overflow: hidden; }
         white-space: nowrap;
     }
     .cps-outfit-toolbar .cps-wardrobe-tool-actions .cps-btn i { display: none; }
+    .cps-wardrobe-btn-full { display: none; }
+    .cps-wardrobe-btn-short { display: inline; }
     .cps-outfit-part-filters { flex-wrap: nowrap; gap: 5px; padding: 8px; overflow: hidden; }
     .cps-outfit-part-filters .cps-filter-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; min-width: 0; touch-action: pan-x pan-y; overscroll-behavior-x: contain; overscroll-behavior-y: auto; }
     .cps-wardrobe-search-row { flex-wrap: nowrap; gap: 6px; padding: 8px; }
@@ -16044,26 +16095,30 @@ body.cps-sheet-open { overflow: hidden; }
     .cps-combo-toolbar .cps-btn { height: 32px; min-height: 32px; font-size: 12px; }
     .cps-combo-toolbar .cps-meta { font-size: 10.5px; line-height: 1.4; }
 
-    /* 13.9 Quick workbench: fixed dock bar + fixed bottom sheet drawer */
-    .cps-quick-workbench.is-mobile {
-        position: fixed !important;
-        left: 0 !important;
-        right: 0 !important;
-        bottom: 0 !important;
+    /* 13.9 Quick workbench: compact docked bar + compact bottom sheet drawer */
+    #cps-wardrobe-quick-dock {
+        flex: 0 0 auto;
+        width: 100%;
+        position: relative;
+        z-index: 25;
+    }
+    .cps-quick-workbench.is-mobile.is-collapsed {
+        position: relative !important;
+        left: auto !important;
+        right: auto !important;
+        bottom: auto !important;
         top: auto !important;
-        z-index: 60;
-        width: auto !important;
+        z-index: 25;
+        width: 100% !important;
         margin: 0 !important;
-        border-radius: 16px 16px 0 0 !important;
+        border-radius: 12px 12px 0 0 !important;
         border-left: 0 !important;
         border-right: 0 !important;
         border-bottom: 0 !important;
-        box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.28) !important;
+        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.16) !important;
         box-sizing: border-box;
         overflow: hidden;
-    }
-    .cps-quick-workbench.is-mobile.is-collapsed {
-        height: calc(50px + env(safe-area-inset-bottom, 0px));
+        height: calc(44px + env(safe-area-inset-bottom, 0px));
         min-height: 0;
         padding-bottom: env(safe-area-inset-bottom, 0px);
     }
@@ -16071,8 +16126,8 @@ body.cps-sheet-open { overflow: hidden; }
         display: flex;
         align-items: center;
         gap: 6px;
-        height: 50px;
-        min-height: 50px;
+        height: 44px;
+        min-height: 44px;
         padding: 0 10px;
         border-bottom: 0;
         box-sizing: border-box;
@@ -16082,43 +16137,56 @@ body.cps-sheet-open { overflow: hidden; }
     .cps-quick-workbench.is-mobile.is-collapsed .cps-card-heading > .cps-meta { display: none; }
     .cps-quick-workbench.is-mobile .cps-quick-summary {
         display: block;
-        font-size: 11.5px;
-        line-height: 1.3;
+        font-size: 11px;
+        line-height: 1.25;
         color: var(--cps-ink-soft);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
     }
-    .cps-quick-workbench.is-mobile .cps-quick-head-actions { flex: 0 0 auto; gap: 6px; }
+    .cps-quick-workbench.is-mobile .cps-quick-head-actions { flex: 0 0 auto; gap: 5px; }
     .cps-quick-workbench.is-mobile .cps-quick-head-actions .cps-btn {
-        height: 34px;
-        min-height: 34px;
-        padding: 0 10px;
+        height: 30px;
+        min-height: 30px;
+        padding: 0 9px;
         gap: 4px;
-        font-size: 12px;
+        font-size: 11.5px;
         white-space: nowrap;
     }
     .cps-quick-workbench.is-mobile.is-collapsed .cps-quick-body { display: none !important; }
     .cps-quick-workbench.is-mobile:not(.is-collapsed) {
-        max-height: 76dvh;
+        position: fixed !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        top: auto !important;
+        z-index: 60;
+        width: auto !important;
+        margin: 0 !important;
+        max-height: 52dvh !important;
         display: flex;
         flex-direction: column;
         padding-bottom: env(safe-area-inset-bottom, 0px);
-        border-radius: 18px 18px 0 0 !important;
-        box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.5) !important;
-        animation: cps-sheet-up 200ms cubic-bezier(0.16, 1, 0.3, 1);
+        border-radius: 16px 16px 0 0 !important;
+        border-left: 0 !important;
+        border-right: 0 !important;
+        border-bottom: 0 !important;
+        box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.34) !important;
+        box-sizing: border-box;
+        overflow: hidden;
+        animation: cps-sheet-up 180ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     .cps-quick-workbench.is-mobile:not(.is-collapsed) .cps-card-head {
         flex: 0 0 auto;
         display: flex;
         align-items: center;
         gap: 6px;
-        min-height: 44px;
-        padding: 6px 10px;
+        min-height: 38px;
+        padding: 5px 10px;
         box-sizing: border-box;
     }
     .cps-quick-workbench.is-mobile:not(.is-collapsed) .cps-card-heading { min-width: 0; flex: 1 1 auto; }
-    .cps-quick-workbench.is-mobile:not(.is-collapsed) .cps-card-heading > b { font-size: 13px; }
+    .cps-quick-workbench.is-mobile:not(.is-collapsed) .cps-card-heading > b { font-size: 12.5px; }
     .cps-quick-workbench.is-mobile:not(.is-collapsed) .cps-card-heading > .cps-meta { display: none; }
     .cps-quick-workbench.is-mobile:not(.is-collapsed) .cps-quick-summary { display: none; }
     .cps-quick-workbench.is-mobile:not(.is-collapsed) .cps-quick-body {
@@ -16128,37 +16196,37 @@ body.cps-sheet-open { overflow: hidden; }
         overflow-y: auto !important;
         -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
-        gap: 8px;
-        padding: 8px 10px 14px;
+        gap: 6px;
+        padding: 6px 10px 10px;
     }
     .cps-quick-scrim {
         display: block;
         position: fixed;
         inset: 0;
         z-index: 59;
-        background: rgba(4, 6, 10, 0.58);
+        background: rgba(4, 6, 10, 0.34);
         touch-action: none;
     }
     .cps-quick-workbench.is-mobile .cps-quick-textarea {
-        min-height: 80px !important;
-        height: 84px;
-        max-height: 160px;
-        font-size: 15px;
-        line-height: 1.5;
+        min-height: 62px !important;
+        height: 68px;
+        max-height: 110px;
+        font-size: 13.5px;
+        line-height: 1.4;
     }
-    .cps-quick-workbench.is-mobile .cps-quick-toolbar { flex-direction: column; align-items: stretch; gap: 6px; }
+    .cps-quick-workbench.is-mobile .cps-quick-toolbar { flex-direction: column; align-items: stretch; gap: 5px; }
     .cps-quick-workbench.is-mobile .cps-quick-tool-left {
         display: grid !important;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 6px;
+        gap: 5px;
         width: 100%;
         overflow: visible !important;
         flex-wrap: nowrap;
     }
     .cps-quick-workbench.is-mobile .cps-quick-tool-left .cps-btn {
         width: 100%;
-        height: 32px;
-        min-height: 32px;
+        height: 30px;
+        min-height: 30px;
         padding: 0 4px;
         gap: 3px;
         font-size: 11px;
@@ -16169,23 +16237,70 @@ body.cps-sheet-open { overflow: hidden; }
     }
     .cps-quick-workbench.is-mobile .cps-quick-tool-left .cps-btn i { font-size: 10px; }
     .cps-quick-workbench.is-mobile .cps-quick-classify { width: 100%; gap: 4px; font-size: 11px; }
-    .cps-quick-workbench.is-mobile .cps-quick-run-row { flex-direction: column; align-items: stretch; gap: 6px; }
+    .cps-quick-workbench.is-mobile .cps-quick-run-row { flex-direction: column; align-items: stretch; gap: 5px; }
     .cps-quick-workbench.is-mobile .cps-quick-run-actions {
         display: grid !important;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 6px;
+        gap: 5px;
         width: 100%;
         overflow: visible !important;
         flex-wrap: nowrap;
     }
     .cps-quick-workbench.is-mobile .cps-quick-run-actions .cps-btn {
         width: 100%;
-        height: 34px;
-        min-height: 34px;
+        height: 30px;
+        min-height: 30px;
         padding: 0 6px;
-        font-size: 12.5px;
+        font-size: 12px;
         white-space: nowrap;
         justify-content: center;
+    }
+    /* 13.9b Compact mobile AI routing panel */
+    .cps-ai-routing-panel { padding: 8px; gap: 6px; }
+    .cps-ai-routing-panel .cps-settings-grid-2 {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) !important;
+        gap: 6px !important;
+    }
+    .cps-ai-routing-panel .cps-help {
+        font-size: 10.5px;
+        line-height: 1.25;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .cps-ai-routing-row {
+        grid-template-columns: minmax(0, 1fr) auto !important;
+        gap: 4px 6px !important;
+        padding: 6px 8px !important;
+    }
+    .cps-ai-routing-label,
+    .cps-ai-routing-name {
+        grid-row: 1;
+        grid-column: 1;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .cps-ai-routing-label b {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .cps-ai-routing-retry {
+        grid-row: 1;
+        grid-column: 2;
+        font-size: 11px;
+    }
+    .cps-ai-routing-row select {
+        grid-row: 2;
+        grid-column: 1 / -1;
+        height: 30px;
+        min-height: 30px;
+        font-size: 13px;
+        padding: 2px 24px 2px 8px;
     }
     .cps-quick-workbench.is-mobile .cps-quick-params {
         width: 100%;
@@ -16240,6 +16355,8 @@ body.cps-sheet-open { overflow: hidden; }
 
     /* 13.10 Sidebar drawer: preset tabs always visible */
     .cps-shell .cps-sidebar { display: flex; flex-direction: column; overflow: hidden; }
+    .cps-shell.is-sidebar-drawer-open .cps-sidebar { z-index: 80 !important; }
+    .cps-sidebar-scrim { z-index: 75 !important; }
     .cps-side-tabs {
         display: flex !important;
         margin: 8px 8px 6px;
@@ -16330,6 +16447,9 @@ body.cps-sheet-open { overflow: hidden; }
     .cps-sheet-wrap .cps-dir-popover.is-sheet,
     .cps-sheet-wrap .cps-dir-popover.is-sheet.is-wide {
         position: relative !important;
+        z-index: 1 !important;
+        opacity: 1 !important;
+        visibility: visible !important;
         left: auto !important;
         right: auto !important;
         top: auto !important;
@@ -16353,7 +16473,7 @@ body.cps-sheet-open { overflow: hidden; }
         gap: 0 !important;
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
-        animation: cps-sheet-up 200ms cubic-bezier(0.16, 1, 0.3, 1);
+        animation: cps-sheet-up 180ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     .cps-sheet-wrap .cps-dir-popover.is-sheet.is-light {
         background: #ffffff !important;
@@ -16373,6 +16493,13 @@ body.cps-sheet-open { overflow: hidden; }
     .cps-sheet-body .cps-dir-combo-chip { max-width: 170px; }
     .cps-sheet-body .cps-dir-pick-row { min-height: 44px; }
     .cps-sheet-body .cps-dir-menu-item { min-height: 46px; }
+    .cps-toast-stack {
+        top: calc(54px + env(safe-area-inset-top, 0px)) !important;
+        bottom: auto !important;
+        left: 10px !important;
+        right: 10px !important;
+        z-index: 2147483050 !important;
+    }
 
     /* 13.13 All mobile business dialogs: opaque bottom-docked 3-part Flex (no top clipping, no bleed-through, no bottom crop) */
     .cps-dialog-overlay,
@@ -16909,6 +17036,11 @@ body.cps-light-theme .cps-rand-stepper input[type="number"],
     border-color: var(--cps-accent);
     color: var(--cps-accent-ink);
     font-weight: 600;
+}
+.cps-x-cat-pill.has-picked:not(.is-active) {
+    border-color: rgba(99, 102, 241, 0.55);
+    background: rgba(99, 102, 241, 0.1);
+    color: var(--cps-ink);
 }
 .cps-x-tag-cat.is-bulk,
 .cps-x-cat-pill.is-bulk,

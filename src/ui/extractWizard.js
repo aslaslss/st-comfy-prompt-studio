@@ -549,22 +549,9 @@ export const extractWizardMethods = {
         if (state.tagSourceMode === 'library') {
             const picked = state.tagPickedIds || new Set();
             const buckets = this.extractTagBuckets(state);
-            const normalBuckets = buckets.filter((b) => !b.isBulk);
-            const bulkBuckets = buckets.filter((b) => b.isBulk);
-            const visibleBuckets = state.tagShowBulkCats ? buckets : normalBuckets;
-            const totalAllTags = buckets.reduce((sum, b) => sum + b.tags.length, 0);
             const activeCatId = state.tagCategoryId || 'all';
-            const catPills = [
-                `<button type="button" class="cps-filter-chip cps-x-cat-pill ${activeCatId === 'all' ? 'is-active' : ''}" data-xaction="tag-cat-select" data-cat="all" aria-pressed="${activeCatId === 'all' ? 'true' : 'false'}">全部 (${picked.size}/${totalAllTags})</button>`,
-                ...visibleBuckets.map((b) => {
-                    let sel = 0;
-                    for (const t of b.tags) if (picked.has(t.id)) sel += 1;
-                    const isActive = activeCatId === b.id;
-                    return `<button type="button" class="cps-filter-chip cps-x-cat-pill ${isActive ? 'is-active' : ''} ${b.isBulk ? 'is-bulk' : ''}" data-xaction="tag-cat-select" data-cat="${htmlValue(b.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${b.isBulk ? '超大杂项分类（超过 3000 条）' : ''}">${htmlValue(b.name)} (${sel}/${b.tags.length})</button>`;
-                }),
-                ...(bulkBuckets.length ? [`<button type="button" class="cps-filter-chip cps-x-cat-pill cps-x-cat-bulk-toggle" data-xaction="tag-toggle-bulk">${state.tagShowBulkCats ? '折叠超大杂项' : `+ 超大杂项 (${bulkBuckets.length} 类)`}</button>`] : []),
-            ].join('');
-            const randN = Math.max(1, Math.min(500, Math.round(Number(state.tagRandomCount) || 50)));
+            const catPills = this.extractTagCatPillsHtml(state, buckets);
+            const randN = Math.max(1, Math.min(2000, Math.round(Number(state.tagRandomCount) || 50)));
             const randQuickChips = [30, 50, 100, 200].map((n) => `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs ${randN === n ? 'is-active' : ''}" data-xaction="tag-cat-rand-preset" data-count="${n}">${n}</button>`).join('');
             const activeBucket = buckets.find((b) => b.id === activeCatId);
             const catScopeLabel = activeBucket ? `「${activeBucket.name}」` : '当前筛选';
@@ -578,8 +565,9 @@ export const extractWizardMethods = {
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-cat-pick-all"><i class="fa-solid fa-check-double"></i>全选${htmlValue(catScopeLabel)}</button>
                     <div class="cps-x-rand-group">
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-xaction="tag-cat-pick-rand"><i class="fa-solid fa-dice"></i>本类随机抽 ${randN} 个</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-all-cats-pick-rand" title="从除超大杂项外的每个常规分类各随机抽 ${randN} 个"><i class="fa-solid fa-layer-group"></i>各分类抽 ${randN} 个</button>
                         <span class="cps-x-rand-presets">${randQuickChips}</span>
-                        <input type="number" min="1" max="500" step="10" class="cps-input cps-input-sm cps-rand-num" data-xfield="tag-rand-count" value="${randN}" aria-label="本类随机抽取数量">
+                        <input type="number" min="1" max="2000" step="10" class="cps-input cps-input-sm cps-rand-num" data-xfield="tag-rand-count" value="${randN}" aria-label="本类随机抽取数量">
                         <label class="cps-check cps-check-compact" title="温和降权高频已用词（允许百搭词复用，降低极端高频词垄断）"><input type="checkbox" data-xcheck="tag-avoid-overused" ${state.tagAvoidOverused !== false ? 'checked' : ''}><span>开启避重抽词</span></label>
                     </div>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-cat-pick-clear">清空本类</button>
@@ -652,15 +640,46 @@ export const extractWizardMethods = {
         }).join('') + (list.length > 120 ? `<div class="cps-inline-empty cps-meta">当前分类共 ${list.length} 条，列表预览前 120 条（可直接点「全选本类」或「本类随机抽 N 个」批量操作全量）。</div>` : '');
     },
 
+    extractTagCatPillsHtml(state, buckets = null) {
+        const picked = state.tagPickedIds || new Set();
+        const allBuckets = buckets || this.extractTagBuckets(state);
+        const normalBuckets = allBuckets.filter((b) => !b.isBulk);
+        const bulkBuckets = allBuckets.filter((b) => b.isBulk);
+        const visibleBuckets = state.tagShowBulkCats ? allBuckets : normalBuckets;
+        const totalAllTags = allBuckets.reduce((sum, b) => sum + b.tags.length, 0);
+        const activeCatId = state.tagCategoryId || 'all';
+        return [
+            `<button type="button" class="cps-filter-chip cps-x-cat-pill ${activeCatId === 'all' ? 'is-active' : ''}" data-xaction="tag-cat-select" data-cat="all" aria-pressed="${activeCatId === 'all' ? 'true' : 'false'}">全部 (${picked.size}/${totalAllTags})</button>`,
+            ...visibleBuckets.map((b) => {
+                let sel = 0;
+                for (const t of b.tags) if (picked.has(t.id)) sel += 1;
+                const isActive = activeCatId === b.id;
+                const hasPicked = !isActive && sel > 0;
+                return `<button type="button" class="cps-filter-chip cps-x-cat-pill ${isActive ? 'is-active' : ''} ${hasPicked ? 'has-picked' : ''} ${b.isBulk ? 'is-bulk' : ''}" data-xaction="tag-cat-select" data-cat="${htmlValue(b.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${b.isBulk ? '超大杂项分类（超过 3000 条）' : ''}">${htmlValue(b.name)} (${sel}/${b.tags.length})</button>`;
+            }),
+            ...(bulkBuckets.length ? [`<button type="button" class="cps-filter-chip cps-x-cat-pill cps-x-cat-bulk-toggle" data-xaction="tag-toggle-bulk">${state.tagShowBulkCats ? '折叠超大杂项' : `+ 超大杂项 (${bulkBuckets.length} 类)`}</button>`] : []),
+        ].join('');
+    },
+
     renderExtractTagLibrary(state) {
         const modal = state.modal;
         if (!modal) return;
+        const buckets = this.extractTagBuckets(state);
+        const catBarEl = modal.body.querySelector('#cps-x-cat-bar');
+        if (catBarEl) catBarEl.innerHTML = this.extractTagCatPillsHtml(state, buckets);
+        const pickAllBtn = modal.body.querySelector('[data-xaction="tag-cat-pick-all"]');
+        if (pickAllBtn) {
+            const activeCatId = state.tagCategoryId || 'all';
+            const activeBucket = buckets.find((b) => b.id === activeCatId);
+            const catScopeLabel = activeBucket ? `「${activeBucket.name}」` : '当前筛选';
+            pickAllBtn.innerHTML = `<i class="fa-solid fa-check-double"></i>全选${htmlValue(catScopeLabel)}`;
+        }
         const listEl = modal.body.querySelector('#cps-x-tag-library');
         if (listEl) listEl.innerHTML = this.extractTagLibraryHtml(state);
         const countEl = modal.body.querySelector('#cps-x-tag-count');
         if (countEl) countEl.textContent = `已选 ${state.tagPickedIds ? state.tagPickedIds.size : 0} 个 Tag`;
         const summaryEl = modal.body.querySelector('#cps-x-tag-buckets');
-        if (summaryEl) summaryEl.textContent = this.extractTagSelectedSummaryText(state);
+        if (summaryEl) summaryEl.textContent = this.extractTagSelectedSummaryText(state, buckets);
     },
 
     filteredTables(state) {
@@ -1235,7 +1254,21 @@ export const extractWizardMethods = {
         if (path === 'tag-rand-count') {
             if (!state) return;
             const raw = Number(target.value);
-            state.tagRandomCount = Number.isFinite(raw) ? Math.max(1, Math.min(2000, Math.round(raw))) : 50;
+            const n = Number.isFinite(raw) ? Math.max(1, Math.min(2000, Math.round(raw))) : 50;
+            state.tagRandomCount = n;
+            const body = state.modal?.body;
+            if (body) {
+                const pickRandBtn = body.querySelector('[data-xaction="tag-cat-pick-rand"]');
+                if (pickRandBtn) pickRandBtn.innerHTML = `<i class="fa-solid fa-dice"></i>本类随机抽 ${n} 个`;
+                const allCatsBtn = body.querySelector('[data-xaction="tag-all-cats-pick-rand"]');
+                if (allCatsBtn) {
+                    allCatsBtn.innerHTML = `<i class="fa-solid fa-layer-group"></i>各分类抽 ${n} 个`;
+                    allCatsBtn.title = `从除超大杂项外的每个常规分类各随机抽 ${n} 个`;
+                }
+                body.querySelectorAll('[data-xaction="tag-cat-rand-preset"]').forEach((btn) => {
+                    btn.classList.toggle('is-active', Number(btn.dataset.count) === n);
+                });
+            }
             return;
         }
         if (path === 'target-per-type') {
@@ -1659,6 +1692,33 @@ export const extractWizardMethods = {
             state.preview = null;
             const modeNote = state.tagAvoidOverused !== false ? '（已启用软降权避重）' : '';
             toast(`已随机勾选 ${sampled.length} 个标签${modeNote}（当前共选 ${state.tagPickedIds.size} 个）。`, 'success');
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'tag-all-cats-pick-rand') {
+            const n = Math.max(1, Math.min(2000, Math.round(Number(state.tagRandomCount) || 50)));
+            const buckets = this.extractTagBuckets(state).filter((b) => !b.isBulk && b.tags.length > 0);
+            if (!buckets.length) {
+                toast('没有可抽取的常规标签分类。', 'warn');
+                return;
+            }
+            if (!(state.tagPickedIds instanceof Set)) state.tagPickedIds = new Set();
+            const beforeSize = state.tagPickedIds.size;
+            let touchedCats = 0;
+            for (const bucket of buckets) {
+                const unpicked = bucket.tags.filter((t) => !state.tagPickedIds.has(t.id));
+                const pool = unpicked.length ? unpicked : bucket.tags;
+                const sampled = sampleTagsSoftWeighted(pool, n, {
+                    ledger: state.tagUsageLedger,
+                    avoidOverused: state.tagAvoidOverused !== false,
+                });
+                if (sampled.length) touchedCats += 1;
+                for (const tag of sampled) state.tagPickedIds.add(tag.id);
+            }
+            const addedCount = state.tagPickedIds.size - beforeSize;
+            state.preview = null;
+            const modeNote = state.tagAvoidOverused !== false ? '（已启用软降权避重）' : '';
+            toast(`已从 ${touchedCats} 个常规分类各随机抽最多 ${n} 个，新增 ${addedCount} 个（当前共选 ${state.tagPickedIds.size} 个）${modeNote}。`, 'success');
             this.renderExtractModal(state);
             return;
         }

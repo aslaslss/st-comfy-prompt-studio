@@ -292,6 +292,7 @@ export const settingsMethods = {
         this.updateSeedHint();
         this.updateStorageCountsUI();
         this.renderLibraryControls();
+        this.bindAiRoutingPanelEvents(root);
     },
 
     connectionSectionHtml() {
@@ -490,8 +491,47 @@ export const settingsMethods = {
                         <span class="cps-help">网络波动、超时或格式异常时自动指数退避重试。</span>
                     </div>
                 </div>
-                <div class="cps-ai-routing-list" id="cps-ai-routing-list" ${routing.mode === 'per_feature' ? '' : 'hidden'}>${featureRows}</div>
+                <div class="cps-ai-routing-list" id="cps-ai-routing-list" ${routing.mode === 'per_feature' ? '' : 'hidden'}>
+                    <div class="cps-ai-routing-list-head">
+                        <span class="cps-meta">各功能独立路由</span>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-ai-route-reset><i class="fa-solid fa-rotate-left" aria-hidden="true"></i>全部恢复跟随默认</button>
+                    </div>
+                    ${featureRows}
+                </div>
             </div>`;
+    },
+
+    bindAiRoutingPanelEvents(root) {
+        const panel = root?.querySelector('#cps-ai-routing-panel');
+        if (!panel || panel.dataset.aiRoutingBound === '1') return;
+        panel.dataset.aiRoutingBound = '1';
+        panel.addEventListener('click', (e) => {
+            const target = e.target instanceof Element ? e.target : null;
+            if (!target) return;
+            const resetBtn = target.closest('[data-ai-route-reset]');
+            if (resetBtn) {
+                const features = {};
+                for (const feat of AI_FEATURES) {
+                    features[feat.key] = { target: 'default', retry: true };
+                }
+                saveAiRoutingSettings({ features });
+                panel.querySelectorAll('[data-ai-route-target]').forEach((sel) => {
+                    sel.value = 'default';
+                });
+                panel.querySelectorAll('[data-ai-route-retry]').forEach((cb) => {
+                    cb.checked = true;
+                });
+                toast('已将全部功能恢复为跟随默认副 API。', 'success');
+                return;
+            }
+            const tip = target.closest('.cps-ai-routing-tip');
+            if (tip) {
+                e.preventDefault();
+                e.stopPropagation();
+                const hint = tip.getAttribute('title') || tip.getAttribute('aria-label') || '';
+                if (hint) toast(hint, 'info');
+            }
+        });
     },
 
     aiSettingsSectionHtml(tr) {

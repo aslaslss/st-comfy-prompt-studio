@@ -869,6 +869,7 @@ export class PromptStudioApp {
             this.wasMobileViewport = mobile;
             this.mobileSidebarOpen = false;
             this.applyShellState();
+            this.renderWardrobe?.();
         }
     }
 
@@ -2084,8 +2085,9 @@ export class PromptStudioApp {
     onRootClick(event) {
         const targetEl = event.target instanceof Element ? event.target : event.target?.parentElement;
         if (!targetEl) return;
+        if (targetEl.closest?.('.cps-sheet-wrap')) return;
         const isPopoverTrigger = Boolean(targetEl.closest?.(
-            '.cps-dir-popover, .cps-sheet-wrap, [data-action^="director-"], [data-action="toggle-at-replace"], [data-action="open-at-keywords"], [data-action="at-hit-popover"], [data-action="library-mobile-menu"], [data-action="story-prompt-open"]'
+            '.cps-dir-popover, .cps-sheet-wrap, [data-action^="director-"], [data-action="toggle-at-replace"], [data-action="open-at-keywords"], [data-action="at-hit-popover"], [data-action="library-mobile-menu"], [data-action="story-prompt-open"], [data-action="open-full-combos"]'
         ));
         if (this.directorPopoverEl && !isPopoverTrigger) {
             this.closeDirectorPopover();

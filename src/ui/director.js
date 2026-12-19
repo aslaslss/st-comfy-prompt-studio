@@ -2362,6 +2362,14 @@ export const directorMethods = {
             document.removeEventListener('click', this._directorOutsideHandler, true);
             this._directorOutsideHandler = null;
         }
+        if (this._directorScrollHandler) {
+            window.removeEventListener('scroll', this._directorScrollHandler, true);
+            this._directorScrollHandler = null;
+        }
+        if (this._directorResizeHandler) {
+            window.removeEventListener('resize', this._directorResizeHandler);
+            this._directorResizeHandler = null;
+        }
         if (this.directorPopoverEl) {
             this.directorPopoverEl.remove();
             this.directorPopoverEl = null;
@@ -2429,85 +2437,130 @@ export const directorMethods = {
     },
 
     openDirectorPopover(kind, anchorEl, html, { wide = false } = {}) {
-        if (this.directorPopoverKind === kind && this.directorPopoverEl) {
-            this.closeDirectorPopover();
-            return null;
-        }
-        this.closeDirectorPopover();
-        const themeClass = this.uiState().theme === 'light' ? 'is-light' : '';
-        const mobile = this.isMobileViewport();
-        const openedAt = Date.now();
-        this.directorPopoverOpenedAt = openedAt;
-        let pop;
-        if (mobile) {
-            const wrap = document.createElement('div');
-            wrap.className = `cps-sheet-wrap ${themeClass}`;
-            wrap.dataset.kind = kind;
-            wrap.style.zIndex = '99998';
-            const scrim = document.createElement('div');
-            scrim.className = 'cps-sheet-scrim';
-            scrim.style.zIndex = '0';
-            const sheet = document.createElement('div');
-            sheet.className = `cps-dir-popover is-sheet ${wide ? 'is-wide' : ''} ${themeClass}`;
-            sheet.dataset.kind = kind;
-            sheet.style.zIndex = '1';
-            sheet.setAttribute('role', 'dialog');
-            sheet.setAttribute('aria-modal', 'true');
-            sheet.addEventListener('click', (e) => e.stopPropagation());
-            const head = document.createElement('div');
-            head.className = 'cps-sheet-head';
-            head.innerHTML = `<span class="cps-sheet-grip" aria-hidden="true"></span><b class="cps-sheet-title">${htmlValue(this.directorPopoverTitle(kind))}</b><button type="button" class="cps-sheet-close" data-sheet-close aria-label="关闭菜单" title="关闭">×</button>`;
-            head.querySelector('[data-sheet-close]')?.addEventListener('click', (e) => {
-                e.stopPropagation();
+        try {
+            if (this.directorPopoverKind === kind && this.directorPopoverEl) {
+                const alive = this.directorPopoverEl.isConnected
+                    && this.directorPopoverEl.getBoundingClientRect().height > 20;
                 this.closeDirectorPopover();
-            });
-            pop = document.createElement('div');
-            pop.className = 'cps-sheet-body';
-            pop.innerHTML = html;
-            sheet.append(head, pop);
-            wrap.append(scrim, sheet);
-            document.body.appendChild(wrap);
-            document.body.classList.add('cps-sheet-open');
-            this.directorPopoverEl = wrap;
-            requestAnimationFrame(() => {
-                if (this.directorPopoverEl !== wrap) return;
-                scrim.addEventListener('click', (e) => {
-                    if (Date.now() - openedAt < 180) return;
+                if (alive) return null;
+            } else {
+                this.closeDirectorPopover();
+            }
+            const active = document.activeElement;
+            if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && typeof active.blur === 'function') {
+                try { active.blur(); } catch { /* ignore */ }
+            }
+            const themeClass = this.uiState().theme === 'light' ? 'is-light' : '';
+            const mobile = this.isMobileViewport()
+                || Boolean(window.matchMedia?.('(pointer: coarse)').matches && window.innerWidth <= 900);
+            const openedAt = Date.now();
+            this.directorPopoverOpenedAt = openedAt;
+            let pop;
+            if (mobile) {
+                const wrap = document.createElement('div');
+                wrap.className = `cps-sheet-wrap ${themeClass}`;
+                wrap.dataset.kind = kind;
+                wrap.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;width:100vw;height:100dvh;max-height:100dvh;z-index:2147483000;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;visibility:visible;opacity:1;pointer-events:auto;';
+                const scrim = document.createElement('div');
+                scrim.className = 'cps-sheet-scrim';
+                scrim.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;z-index:0;background:rgba(4,7,14,0.62);pointer-events:auto;';
+                const sheet = document.createElement('div');
+                sheet.className = `cps-dir-popover is-sheet ${wide ? 'is-wide' : ''} ${themeClass}`;
+                sheet.dataset.kind = kind;
+                sheet.style.zIndex = '1';
+                sheet.style.opacity = '1';
+                sheet.style.visibility = 'visible';
+                sheet.setAttribute('role', 'dialog');
+                sheet.setAttribute('aria-modal', 'true');
+                sheet.addEventListener('click', (e) => e.stopPropagation());
+                sheet.addEventListener('pointerdown', (e) => e.stopPropagation());
+                const head = document.createElement('div');
+                head.className = 'cps-sheet-head';
+                head.innerHTML = `<span class="cps-sheet-grip" aria-hidden="true"></span><b class="cps-sheet-title">${htmlValue(this.directorPopoverTitle(kind))}</b><button type="button" class="cps-sheet-close" data-sheet-close aria-label="关闭菜单" title="关闭">×</button>`;
+                head.querySelector('[data-sheet-close]')?.addEventListener('click', (e) => {
                     e.stopPropagation();
                     this.closeDirectorPopover();
                 });
-            });
-        } else {
-            pop = document.createElement('div');
-            pop.className = `cps-dir-popover ${wide ? 'is-wide' : ''} ${themeClass}`;
-            pop.dataset.kind = kind;
-            pop.innerHTML = html;
-            document.body.appendChild(pop);
-            this.directorPopoverEl = pop;
-            const onOutside = (e) => {
-                if (Date.now() - openedAt < 120) return;
-                if (!this.directorPopoverEl || this.directorPopoverEl !== pop) return;
-                const tgt = e.target instanceof Node ? e.target : null;
-                if (tgt && pop.contains(tgt)) return;
-                if (anchorEl && tgt && anchorEl.contains?.(tgt)) return;
-                this.closeDirectorPopover();
-            };
-            requestAnimationFrame(() => {
-                if (this.directorPopoverEl !== pop) return;
-                this._directorOutsideHandler = onOutside;
-                document.addEventListener('click', onOutside, true);
-            });
+                pop = document.createElement('div');
+                pop.className = 'cps-sheet-body';
+                pop.innerHTML = html;
+                sheet.append(head, pop);
+                wrap.append(scrim, sheet);
+                const host = this.root && this.root.isConnected ? this.root : document.body;
+                host.appendChild(wrap);
+                document.body.classList.add('cps-sheet-open');
+                this.directorPopoverEl = wrap;
+                requestAnimationFrame(() => {
+                    if (this.directorPopoverEl !== wrap) return;
+                    scrim.addEventListener('click', (e) => {
+                        if (Date.now() - openedAt < 360) return;
+                        e.stopPropagation();
+                        this.closeDirectorPopover();
+                    });
+                });
+            } else {
+                pop = document.createElement('div');
+                pop.className = `cps-dir-popover ${wide ? 'is-wide' : ''} ${themeClass}`;
+                pop.dataset.kind = kind;
+                pop.innerHTML = html;
+                document.body.appendChild(pop);
+                this.directorPopoverEl = pop;
+                const onOutside = (e) => {
+                    if (Date.now() - openedAt < 120) return;
+                    if (!this.directorPopoverEl || this.directorPopoverEl !== pop) return;
+                    const tgt = e.target instanceof Node ? e.target : null;
+                    if (tgt && pop.contains(tgt)) return;
+                    if (anchorEl && tgt && anchorEl.contains?.(tgt)) return;
+                    this.closeDirectorPopover();
+                };
+                const onScroll = (e) => {
+                    if (!this.directorPopoverEl || this.directorPopoverEl !== pop) return;
+                    const tgt = e.target instanceof Node ? e.target : null;
+                    if (tgt && pop.contains(tgt)) return;
+                    if (!anchorEl || !anchorEl.isConnected) {
+                        this.closeDirectorPopover();
+                        return;
+                    }
+                    const rect = anchorEl.getBoundingClientRect();
+                    if (rect.bottom < 48 || rect.top > window.innerHeight - 36) {
+                        this.closeDirectorPopover();
+                    } else {
+                        this.repositionDirectorPopover();
+                    }
+                };
+                const onResize = () => {
+                    if (!this.directorPopoverEl || this.directorPopoverEl !== pop) return;
+                    if (!anchorEl || !anchorEl.isConnected) {
+                        this.closeDirectorPopover();
+                        return;
+                    }
+                    this.repositionDirectorPopover();
+                };
+                requestAnimationFrame(() => {
+                    if (this.directorPopoverEl !== pop) return;
+                    this._directorOutsideHandler = onOutside;
+                    this._directorScrollHandler = onScroll;
+                    this._directorResizeHandler = onResize;
+                    document.addEventListener('click', onOutside, true);
+                    window.addEventListener('scroll', onScroll, true);
+                    window.addEventListener('resize', onResize);
+                });
+            }
+            this.directorPopoverKind = kind;
+            this.directorPopoverAnchor = anchorEl || null;
+            this.directorPopoverWide = Boolean(wide);
+            if (!mobile) {
+                this.positionDirectorPopoverEl(pop, anchorEl, wide);
+            }
+            return pop;
+        } catch (err) {
+            this.reportError?.(err, '打开菜单失败');
+            return null;
         }
-        this.directorPopoverKind = kind;
-        this.directorPopoverAnchor = anchorEl || null;
-        this.directorPopoverWide = Boolean(wide);
-        if (!mobile) {
-            this.positionDirectorPopoverEl(pop, anchorEl, wide);
-        }
-        return pop;
     },
 
     openDirectorMenu(kind, anchorEl) {
+        try {
         if (kind === 'story') {
             const pop = this.openDirectorPopover('story', anchorEl, `
                 <button type="button" class="cps-dir-menu-item" data-menu-act="story-full">
@@ -2633,11 +2686,19 @@ export const directorMethods = {
                 }
             });
         }
+        } catch (err) {
+            this.reportError?.(err, '打开菜单失败');
+        }
     },
 
     openDirectorCharacterPicker(anchorEl) {
+        try {
         const info = this.activeStCard || getActiveStCardInfo();
         let scope = info?.cardKey ? 'current' : 'all';
+        if (scope === 'current' && (this.characters || []).length > 0) {
+            const currentCardList = filterCharacters(this.characters || [], { cardKey: info.cardKey });
+            if (!currentCardList.length) scope = 'all';
+        }
         let query = '';
         const selected = new Set(this.pendingClassifyCharacterIds || []);
 
@@ -2762,9 +2823,13 @@ export const directorMethods = {
                 toast(`已写入角色：${pickedChars.map((c) => c.name).join('、')}${pickedChars.length >= 2 ? '（已启用分身防串衣）' : ''}`, 'success');
             }
         });
+        } catch (err) {
+            this.reportError?.(err, '打开菜单失败');
+        }
     },
 
     openDirectorOutfitPicker(anchorEl) {
+        try {
         let part = 'all';
         let query = '';
         const selected = new Set();
@@ -2915,6 +2980,9 @@ export const directorMethods = {
                 toast(`已写入服装槽：${picked.map((o) => o.name).join(' + ')}`, 'success');
             }
         });
+        } catch (err) {
+            this.reportError?.(err, '打开菜单失败');
+        }
     },
 
     /* ---- Director Action Dispatcher ---- */

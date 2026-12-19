@@ -904,6 +904,9 @@ export const wardrobeMethods = {
         const poseCount = (this.posePresets || []).length;
         const sceneCount = (this.scenePresets || []).length;
         const fullCount = (this.fullCombos || []).length;
+        const mobile = this.isMobileViewport();
+        const dockEl = this.root.querySelector('#cps-wardrobe-quick-dock');
+        const quickHtml = this.quickWorkbenchHtml();
         rootEl.innerHTML = `
             <section class="cps-card cps-wardrobe-head">
                 <div class="cps-wardrobe-head-row">
@@ -918,7 +921,16 @@ export const wardrobeMethods = {
                 </div>
             </section>
             <div id="cps-wardrobe-body">${bodyHtml}</div>
-            ${this.quickWorkbenchHtml()}`;
+            ${mobile && dockEl ? '' : quickHtml}`;
+        if (dockEl) {
+            if (mobile) {
+                dockEl.innerHTML = quickHtml;
+                dockEl.hidden = false;
+            } else {
+                dockEl.innerHTML = '';
+                dockEl.hidden = true;
+            }
+        }
         rootEl.scrollTop = scroll;
         this.updateQuickWorkbenchStatus();
         if (activeCharacter) this.bindWardrobeDetailImageGestures(activeCharacter);
@@ -1372,7 +1384,7 @@ export const wardrobeMethods = {
                         ${sourceTab !== 'library' ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-export" data-module="outfits" title="导出服装单品与搭配 JSON"><i class="fa-solid fa-file-export" aria-hidden="true"></i>导出 JSON</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-import" data-module="outfits" title="导入服装单品与搭配 JSON"><i class="fa-solid fa-file-import" aria-hidden="true"></i>导入 JSON</button>` : ''}
                         ${sourceTab === 'closet' ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-outfit-delete-selected" data-action="outfit-delete-selected" ${selectedCount ? '' : 'disabled'} title="删除服装卡片左上角已勾选的服装"><i class="fa-solid fa-square-check" aria-hidden="true"></i>删除选中 (${selectedCount})</button>
-                        <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-clear-all" ${this.outfits.length ? '' : 'disabled'} title="清空衣柜：不会影响只读的标签库服饰"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>一键清空衣柜</button>` : ''}
+                        <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-clear-all" ${this.outfits.length ? '' : 'disabled'} title="清空衣柜：不会影响只读的标签库服饰"><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span class="cps-wardrobe-btn-full">一键清空衣柜</span><span class="cps-wardrobe-btn-short">清空衣柜</span></button>` : ''}
                     </div>
                 </div>
                 ${contentHtml}
@@ -2859,8 +2871,8 @@ export const wardrobeMethods = {
                         <span class="cps-quick-summary" id="cps-quick-summary">${htmlValue(summary)}</span>
                     </div>
                     <div class="cps-quick-head-actions">
-                        ${mobile && collapsed ? '<button type="button" class="cps-btn cps-btn-primary cps-btn-sm cps-quick-bar-generate" data-action="quick-generate" aria-label="一键生成"><i class="fa-solid fa-bolt" aria-hidden="true"></i>一键生成</button>' : ''}
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-quick-toggle-btn" data-action="quick-toggle" aria-expanded="${collapsed ? 'false' : 'true'}"><i class="fa-solid fa-chevron-${collapsed ? 'up' : 'down'}" aria-hidden="true"></i>${mobile ? (collapsed ? '展开微调' : '收起') : (collapsed ? '展开' : '折叠')}</button>
+                        ${mobile && collapsed ? '<button type="button" class="cps-btn cps-btn-primary cps-btn-sm cps-quick-bar-generate" data-action="quick-generate" aria-label="一键生成"><i class="fa-solid fa-bolt" aria-hidden="true"></i>生成</button>' : ''}
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-quick-toggle-btn" data-action="quick-toggle" aria-expanded="${collapsed ? 'false' : 'true'}"><i class="fa-solid fa-chevron-${collapsed ? 'up' : 'down'}" aria-hidden="true"></i>${mobile ? (collapsed ? '展开' : '收起') : (collapsed ? '展开' : '折叠')}</button>
                     </div>
                 </div>
                 <div class="cps-quick-body">
@@ -2908,6 +2920,20 @@ export const wardrobeMethods = {
     },
 
     renderQuickWorkbench() {
+        const mobile = this.isMobileViewport();
+        const dockEl = this.root?.querySelector('#cps-wardrobe-quick-dock');
+        if (mobile && dockEl) {
+            const rootQuick = this.root?.querySelector('#cps-wardrobe-root #cps-quick-workbench');
+            if (rootQuick) {
+                const oldScrim = rootQuick.previousElementSibling?.classList?.contains('cps-quick-scrim') ? rootQuick.previousElementSibling : null;
+                if (oldScrim) oldScrim.remove();
+                rootQuick.remove();
+            }
+            dockEl.innerHTML = this.quickWorkbenchHtml();
+            dockEl.hidden = false;
+            this.updateQuickWorkbenchStatus();
+            return;
+        }
         const el = this.root?.querySelector('#cps-quick-workbench');
         if (!el) return;
         const wrapper = document.createElement('div');

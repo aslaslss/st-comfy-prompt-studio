@@ -274,6 +274,7 @@ export function buildShellTemplate() {
             </section>
             <section class="cps-pane cps-pane-wardrobe" id="cps-pane-wardrobe" hidden>
                 <div class="cps-wardrobe-scroll" id="cps-wardrobe-root"></div>
+                <div class="cps-wardrobe-quick-dock" id="cps-wardrobe-quick-dock"></div>
             </section>
             <section class="cps-pane cps-pane-settings" id="cps-pane-settings" hidden>
                 <div class="cps-settings-scroll" id="cps-settings-root"></div>
