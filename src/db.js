@@ -534,6 +534,7 @@ export function normalizePosePreset(preset = {}) {
         style,
         prompt,
         aliases: normalizePresetAliases(preset?.aliases),
+        dedupSig: preset?.dedupSig && typeof preset.dedupSig === 'object' ? { ...preset.dedupSig } : null,
         items: Array.isArray(preset?.items)
             ? preset.items.map((item) => (typeof item === 'string' ? { kind: 'tag', text: item } : item)).filter((item) => item && (item.text || item.id))
             : [],
@@ -615,6 +616,7 @@ export function normalizeScenePreset(preset = {}) {
         category,
         style,
         aliases: normalizePresetAliases(preset?.aliases),
+        dedupSig: preset?.dedupSig && typeof preset.dedupSig === 'object' ? { ...preset.dedupSig } : null,
         scene: String(preset?.scene || preset?.prompt || '').trim(),
         prompt: String(preset?.prompt || preset?.scene || '').trim(),
         connectorScene: String(preset?.connectorScene || ', '),
@@ -657,6 +659,7 @@ export function normalizeOutfitCombo(combo = {}) {
         name: String(combo?.name || '未命名服装搭配').trim() || '未命名服装搭配',
         style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
         aliases: normalizePresetAliases(combo?.aliases),
+        dedupSig: combo?.dedupSig && typeof combo.dedupSig === 'object' ? { ...combo.dedupSig } : null,
         items: Array.isArray(combo?.items) ? combo.items.filter((item) => item && (item.text || item.id || item.name)) : [],
         prompt: String(combo?.prompt || '').trim(),
         coverBlob: combo?.coverBlob || null,
@@ -699,6 +702,7 @@ export function normalizeFullCombo(combo = {}) {
         name: String(combo?.name || '未命名完整搭配').trim() || '未命名完整搭配',
         style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
         aliases: normalizePresetAliases(combo?.aliases),
+        dedupSig: combo?.dedupSig && typeof combo.dedupSig === 'object' ? { ...combo.dedupSig } : null,
         coverBlob: combo?.coverBlob || null,
         coverThumbBlob: combo?.coverThumbBlob || null,
         outfitSlot: {

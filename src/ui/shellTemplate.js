@@ -114,16 +114,16 @@ export function buildShellTemplate() {
                                 </div>
                                 <button type="button" class="cps-tool" data-action="director-pick-character" title="从角色库快速选择出场角色并自动归类"><i class="fa-solid fa-user"></i>选角色</button>
                                 <button type="button" class="cps-tool" data-action="director-pick-outfit" title="从衣柜 / 服装搭配预设快速选择套装或多件混搭"><i class="fa-solid fa-shirt"></i>换装/搭配</button>
-                                <button type="button" class="cps-tool" data-action="director-menu-style-ai" title="在 MOSS / Tag / Anima / NAI 间互转或一键润色"><i class="fa-solid fa-wand-magic-sparkles"></i><span class="cps-tool-label-full">风格转换 / 润色</span><span class="cps-tool-label-short">风格/润色</span> <i class="fa-solid fa-caret-down cps-caret-inline"></i></button>
                                 <button type="button" class="cps-tool" data-action="director-menu-random" title="随机换穿搭、随机动作场景、传统随机 Tag 与规则"><i class="fa-solid fa-dice"></i>随机灵感 <i class="fa-solid fa-caret-down cps-caret-inline"></i></button>
                             </div>
                             <span class="cps-tool-divider" aria-hidden="true"></span>
                             <div class="cps-tool-group cps-tool-group-clean cps-director-right-tools">
-                                <button type="button" class="cps-tool cps-tool-combos" data-action="open-full-combos" title="打开完整搭配预设（文本预设 / 完整搭配）"><i class="fa-solid fa-layer-group"></i>搭配预设</button>
+                                <button type="button" class="cps-tool" data-action="director-menu-style-ai" title="在 MOSS / Tag / Anima / NAI 间互转或一键润色"><i class="fa-solid fa-wand-magic-sparkles"></i><span class="cps-tool-label-full">风格转换 / 润色</span><span class="cps-tool-label-short">风格/润色</span> <i class="fa-solid fa-caret-down cps-caret-inline"></i></button>
                                 <div class="cps-split-btn cps-at-split">
                                     <button type="button" class="cps-tool cps-tool-at-toggle is-active" id="cps-at-replace-toggle" data-action="toggle-at-replace" aria-pressed="true" title="出图/预览时静默展开 @名字 与 @快捷词（点击开关）"><i class="fa-solid fa-at"></i>替换<span class="cps-at-dot" aria-hidden="true"></span><i class="fa-solid fa-caret-down cps-caret-inline cps-m-inline-caret" aria-hidden="true"></i></button>
                                     <button type="button" class="cps-tool cps-tool-at-toggle cps-split-caret" data-action="director-menu-at" aria-label="更多 @ 选项" title="@ 替换开关 / @ 快捷词管理"><i class="fa-solid fa-caret-down"></i></button>
                                 </div>
+                                <button type="button" class="cps-tool cps-tool-combos" data-action="open-full-combos" title="打开完整搭配预设（文本预设 / 完整搭配）"><i class="fa-solid fa-layer-group"></i>搭配预设</button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="open-at-keywords" title="管理自定义 @快捷词与角色/服装别名" aria-label="@ 词库"><i class="fa-solid fa-tags"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-undo" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled><i class="fa-solid fa-rotate-left"></i></button>
                                 <button type="button" class="cps-tool cps-tool-icon-only" data-action="director-redo" title="重做 (Ctrl+Shift+Z)" aria-label="重做" disabled><i class="fa-solid fa-rotate-right"></i></button>

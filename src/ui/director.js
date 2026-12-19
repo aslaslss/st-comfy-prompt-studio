@@ -2443,11 +2443,14 @@ export const directorMethods = {
             const wrap = document.createElement('div');
             wrap.className = `cps-sheet-wrap ${themeClass}`;
             wrap.dataset.kind = kind;
+            wrap.style.zIndex = '99998';
             const scrim = document.createElement('div');
             scrim.className = 'cps-sheet-scrim';
+            scrim.style.zIndex = '0';
             const sheet = document.createElement('div');
             sheet.className = `cps-dir-popover is-sheet ${wide ? 'is-wide' : ''} ${themeClass}`;
             sheet.dataset.kind = kind;
+            sheet.style.zIndex = '1';
             sheet.setAttribute('role', 'dialog');
             sheet.setAttribute('aria-modal', 'true');
             sheet.addEventListener('click', (e) => e.stopPropagation());
@@ -2484,8 +2487,9 @@ export const directorMethods = {
             const onOutside = (e) => {
                 if (Date.now() - openedAt < 120) return;
                 if (!this.directorPopoverEl || this.directorPopoverEl !== pop) return;
-                if (pop.contains(e.target)) return;
-                if (anchorEl && anchorEl.contains?.(e.target)) return;
+                const tgt = e.target instanceof Node ? e.target : null;
+                if (tgt && pop.contains(tgt)) return;
+                if (anchorEl && tgt && anchorEl.contains?.(tgt)) return;
                 this.closeDirectorPopover();
             };
             requestAnimationFrame(() => {

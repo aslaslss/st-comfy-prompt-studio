@@ -1208,10 +1208,13 @@ export const wardrobeMethods = {
         const galleryCount = this.historyRecordsForCharacter(character.id).length;
         const recommendedHtml = recommended.length
             ? `<div class="cps-outfit-mini-list">${recommended.map((outfit) => {
-                const badge = buildOutfitSourceBadge(outfit, this.characters);
-                return `<div class="cps-outfit-mini">
-                    <span class="cps-outfit-mini-name"><b>${htmlValue(outfit.name)}</b><span class="cps-badge cps-badge-part">${htmlValue(outfitPartLabel(outfit.category))}</span>${badge ? `<span class="cps-outfit-source">${htmlValue(badge)}</span>` : ''}</span>
-                    <span class="cps-meta cps-outfit-prompt">${htmlValue(truncateText(outfitPromptText(outfit), 90))}</span>
+                const fullPrompt = outfitPromptText(outfit);
+                return `<div class="cps-outfit-mini" title="${htmlValue(fullPrompt)}">
+                    <div class="cps-outfit-mini-head">
+                        <b class="cps-outfit-mini-title">${htmlValue(outfit.name)}</b>
+                        <span class="cps-badge cps-badge-part">${htmlValue(outfitPartLabel(outfit.category))}</span>
+                    </div>
+                    <span class="cps-meta cps-outfit-prompt">${htmlValue(truncateText(fullPrompt, 48))}</span>
                     <span class="cps-outfit-mini-actions">
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">追加</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">替换</button>
@@ -1251,10 +1254,20 @@ export const wardrobeMethods = {
                     <div class="cps-detail-profile-grid">
                         <div class="cps-detail-cover-col">
                             <div class="cps-detail-cover-frame" id="cps-character-cover-frame">
-                                ${coverUrl ? `<img src="${htmlValue(coverUrl)}" alt="${htmlValue(character.name)} 封面" class="cps-detail-cover-img">` : `<div class="cps-gallery-placeholder cps-gallery-placeholder-char"><span class="cps-gallery-initial">${htmlValue((character.name || '?').slice(0, 1))}</span><span class="cps-gallery-summary">${htmlValue(truncateText(character.summary || character.appearance || '暂无封面', 60))}</span></div>`}
+                                ${coverUrl ? `<img src="${htmlValue(coverUrl)}" alt="${htmlValue(character.name)} 封面" class="cps-detail-cover-img">` : `<div class="cps-gallery-placeholder cps-gallery-placeholder-char"><span class="cps-gallery-initial">${htmlValue((character.name || '?').slice(0, 1))}</span><span class="cps-gallery-summary">${htmlValue(truncateText(character.summary || character.appearance || '暂无封面', 36))}</span></div>`}
                             </div>
-                            ${coverButtons}
-                            <span class="cps-meta">${cover?.kind === 'manual' ? '当前：手动设置封面' : cover?.kind === 'history' ? '当前：图库选定封面' : cover?.kind === 'latest' ? '当前：自动取最新生图' : '当前：无图占位卡面'}</span>
+                            <div class="cps-detail-cover-side">
+                                <div class="cps-detail-cover-brief">
+                                    <b>${htmlValue(character.name)}</b>
+                                    <div class="cps-detail-cover-badges">
+                                        <span class="cps-badge cps-badge-gender">${htmlValue(genderLabel(character.gender))}</span>
+                                        <span class="cps-badge cps-badge-style">${htmlValue(styleLabel(character.style))}</span>
+                                    </div>
+                                    ${character.summary ? `<p class="cps-detail-cover-summary">${htmlValue(truncateText(character.summary, 64))}</p>` : ''}
+                                </div>
+                                ${coverButtons}
+                                <span class="cps-meta cps-detail-cover-status">${cover?.kind === 'manual' ? '当前：手动设置封面' : cover?.kind === 'history' ? '当前：图库选定封面' : cover?.kind === 'latest' ? '当前：自动取最新生图' : '当前：无图占位卡面'}</span>
+                            </div>
                         </div>
                         <div class="cps-detail-profile-fields">
                             <div class="cps-settings-grid cps-settings-grid-2">

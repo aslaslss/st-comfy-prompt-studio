@@ -2082,24 +2082,26 @@ export class PromptStudioApp {
     }
 
     onRootClick(event) {
-        const isPopoverTrigger = Boolean(event.target.closest?.(
+        const targetEl = event.target instanceof Element ? event.target : event.target?.parentElement;
+        if (!targetEl) return;
+        const isPopoverTrigger = Boolean(targetEl.closest?.(
             '.cps-dir-popover, .cps-sheet-wrap, [data-action^="director-"], [data-action="toggle-at-replace"], [data-action="open-at-keywords"], [data-action="at-hit-popover"], [data-action="library-mobile-menu"], [data-action="story-prompt-open"]'
         ));
         if (this.directorPopoverEl && !isPopoverTrigger) {
             this.closeDirectorPopover();
         }
-        if (this.aiModelMenuOpen && !event.target.closest?.('.cps-ai-combo')) {
+        if (this.aiModelMenuOpen && !targetEl.closest?.('.cps-ai-combo')) {
             this.aiModelMenuOpen = false;
             this.updateAiModelMenu();
         }
-        if (event.target.id === 'cps-translation-model') {
+        if (targetEl.id === 'cps-translation-model') {
             this.aiModelMenuOpen = true;
             this.aiModelQuery = '';
             this.updateAiModelMenu();
             return;
         }
-        if (event.target.closest?.('[data-batch-tag], .cps-batch-check')) return;
-        const promptPreviewHit = event.target.closest?.('.cps-outfit-card .cps-outfit-prompt');
+        if (targetEl.closest?.('[data-batch-tag], .cps-batch-check')) return;
+        const promptPreviewHit = targetEl.closest?.('.cps-outfit-card .cps-outfit-prompt');
         if (promptPreviewHit) {
             const card = promptPreviewHit.closest('.cps-outfit-card');
             if (card?.dataset.outfitId) {
@@ -2108,7 +2110,7 @@ export class PromptStudioApp {
                 return;
             }
         }
-        const actionEl = event.target.closest?.('[data-action]');
+        const actionEl = targetEl.closest?.('[data-action]');
         if (!actionEl) return;
         if (actionEl.tagName === 'INPUT' || actionEl.tagName === 'SELECT' || actionEl.tagName === 'TEXTAREA') return;
         const action = actionEl.dataset.action;

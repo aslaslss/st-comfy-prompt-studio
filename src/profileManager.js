@@ -252,6 +252,13 @@ export function normalizeExtractPrefs(input) {
             columnOverrides[String(key)] = value;
         }
     }
+    const rawSwitches = isPlainObject(source.dedupSwitches) ? source.dedupSwitches : {};
+    const dedupSwitches = {
+        sceneWeatherTime: rawSwitches.sceneWeatherTime !== false,
+        actionExprFraming: rawSwitches.actionExprFraming !== false,
+        outfitColorMaterial: rawSwitches.outfitColorMaterial !== false,
+        characterExprMakeup: rawSwitches.characterExprMakeup !== false,
+    };
     return {
         source: allowedSource.includes(source.source) ? source.source : 'worldbook',
         shujuku: {
@@ -273,6 +280,8 @@ export function normalizeExtractPrefs(input) {
         types,
         attachRecent: source.attachRecent === true,
         attachCount,
+        tagAvoidOverused: source.tagAvoidOverused !== false,
+        dedupSwitches,
     };
 }
 
@@ -288,6 +297,7 @@ export function saveExtractPrefs(patch = {}) {
         ...patch,
         shujuku: { ...current.shujuku, ...(isPlainObject(patch.shujuku) ? patch.shujuku : {}) },
         worldbook: { ...current.worldbook, ...(isPlainObject(patch.worldbook) ? patch.worldbook : {}) },
+        dedupSwitches: { ...current.dedupSwitches, ...(isPlainObject(patch.dedupSwitches) ? patch.dedupSwitches : {}) },
     });
     settings.extractPrefs = next;
     saveSettingsSoon();

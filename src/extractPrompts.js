@@ -13,6 +13,19 @@ import {
     outfitPromptText,
     stripOutfitWearingText,
 } from './wardrobe.js';
+import {
+    DEFAULT_DEDUP_SWITCHES,
+    normalizeDedupSwitches,
+    normalizeDedupSig,
+    extractHeuristicDedupSig,
+    formatDedupSigCompact,
+    stripCategorySurfaceTokens,
+    evaluatePresetDuplicate,
+    sampleTagsSoftWeighted,
+    buildPairAvoidanceHints,
+} from './dedupEngine.js';
+
+export const TAG_SYNTHESIS_MARKER = '[CPS_TAG_SYNTHESIS]';
 
 export const EXTRACT_STYLES = Object.freeze([
     {
@@ -335,12 +348,16 @@ function normalizeExtractedOutfit(raw, defaultSourceName = '', { partOnly = fals
         : (Array.isArray(raw.parts) ? raw.parts : []).map((part) => normalizeExtractedPart(part, defaultSourceName)).filter(Boolean);
     const sourceCharacterName = cleanText(raw.sourceCharacterName || raw.source_character_name || defaultSourceName);
     const matchedOutfitId = cleanText(raw.matchedOutfitId || raw.matched_outfit_id || raw.outfitId || raw.matchedOutfit || '');
+    const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || matchedOutfitId || '');
+    const dedupSig = normalizeDedupSig('outfit', raw.dedupSig || raw.dedup_sig);
     return {
         name: name || prompt.slice(0, 24),
         category,
         prompt: prompt || name,
         sourceCharacterName,
         matchedOutfitId,
+        ...(closestExistingId ? { closestExistingId } : {}),
+        ...(dedupSig ? { dedupSig } : {}),
         parts,
     };
 }
@@ -364,6 +381,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         const summary = cleanText(raw.summary || raw.intro || raw.description || '');
         const gender = normalizeGender(raw.gender || 'other');
         const outfits = (Array.isArray(raw.outfits) ? raw.outfits : []).map((outfit) => normalizeExtractedOutfit(outfit, name)).filter(Boolean);
+        const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || '');
+        const dedupSig = normalizeDedupSig('character', raw.dedupSig || raw.dedup_sig);
         if (!name && !appearance && !outfits.length) return null;
         return {
             name: name || '未命名角色',
@@ -371,6 +390,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
             summary,
             appearance,
             outfits,
+            ...(closestExistingId ? { closestExistingId } : {}),
+            ...(dedupSig ? { dedupSig } : {}),
         };
     }).filter(Boolean);
     const outfits = (Array.isArray(source.outfits) ? source.outfits : []).map((outfit) => normalizeExtractedOutfit(outfit, '')).filter(Boolean);
@@ -429,6 +450,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                 const prompt = cleanText(raw.prompt || raw.description || raw.content || '');
                 if (!name && !prompt) return null;
                 const finalName = name || prompt.slice(0, 24);
+                const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || raw.matchedOutfitId || raw.matched_outfit_id || '');
+                const dedupSig = normalizeDedupSig('outfitCombo', raw.dedupSig || raw.dedup_sig);
                 return {
                     name: finalName,
                     style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
@@ -436,6 +459,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                     prompt: prompt || finalName,
                     sourceCharacterName: cleanText(raw.sourceCharacterName || raw.source_character_name || ''),
                     matchedOutfitId: cleanText(raw.matchedOutfitId || raw.matched_outfit_id || ''),
+                    ...(closestExistingId ? { closestExistingId } : {}),
+                    ...(dedupSig ? { dedupSig } : {}),
                 };
             })
             .filter(Boolean)
@@ -450,12 +475,16 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         const name = cleanText(raw.name || raw.title || '');
         if (!name && !prompt) return null;
         const finalName = name || prompt.slice(0, 24);
+        const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || '');
+        const dedupSig = normalizeDedupSig(type, raw.dedupSig || raw.dedup_sig);
         return {
             name: finalName,
             prompt: prompt || finalName,
             type,
             category: cleanText(raw.category || ''),
             aliases: parseAliases(raw.aliases, finalName),
+            ...(closestExistingId ? { closestExistingId } : {}),
+            ...(dedupSig ? { dedupSig } : {}),
         };
     }).filter(Boolean);
     const rawScenes = source.scenes || source.scenePresets || source.scene_presets || [];
@@ -473,6 +502,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                 const scene = cleanText(raw.scene || raw.sceneSlot?.text || raw.sceneSlot || raw.scenePrompt || '');
                 if (!name && !outfit && !pose && !scene) return null;
                 const finalName = name || [outfit, pose, scene].filter(Boolean).join(' / ').slice(0, 24);
+                const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || '');
+                const dedupSig = normalizeDedupSig('fullCombo', raw.dedupSig || raw.dedup_sig);
                 return {
                     name: finalName,
                     style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
@@ -482,6 +513,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                     scene,
                     connectorOutfit: (String(raw.connectorOutfit ?? raw.connector_outfit ?? '').trim() ? String(raw.connectorOutfit ?? raw.connector_outfit) : ', wearing '),
                     connectorScene: (String(raw.connectorScene ?? raw.connector_scene ?? '').trim() ? String(raw.connectorScene ?? raw.connector_scene) : ', '),
+                    ...(closestExistingId ? { closestExistingId } : {}),
+                    ...(dedupSig ? { dedupSig } : {}),
                 };
             })
             .filter(Boolean)
@@ -844,13 +877,31 @@ function hasCjk(text) {
     return /[\u4e00-\u9fff]/.test(String(text || ''));
 }
 
-/** Similarity of two outfit prompts in [0, 1] (token Jaccard, bigram Jaccard for CJK). */
+function setOverlap(setA, setB) {
+    const minSize = Math.min(setA.size, setB.size);
+    if (minSize < 3) return 0;
+    let inter = 0;
+    for (const item of setA) if (setB.has(item)) inter += 1;
+    return inter / minSize;
+}
+
+/** Similarity of two prompts in [0, 1] (hybrid Jaccard + overlap coefficient to catch verbose rewrites). */
 export function outfitPromptSimilarity(promptA, promptB) {
     const a = cleanText(promptA);
     const b = cleanText(promptB);
     if (!a || !b) return 0;
-    if (hasCjk(a) && hasCjk(b)) return setJaccard(cjkBigrams(a), cjkBigrams(b));
-    return setJaccard(outfitPromptTokens(a), outfitPromptTokens(b));
+    if (hasCjk(a) && hasCjk(b)) {
+        const sa = cjkBigrams(a);
+        const sb = cjkBigrams(b);
+        const j = setJaccard(sa, sb);
+        const ov = setOverlap(sa, sb);
+        return Math.max(j, ov * 0.72 + j * 0.28);
+    }
+    const sa = outfitPromptTokens(a);
+    const sb = outfitPromptTokens(b);
+    const j = setJaccard(sa, sb);
+    const ov = setOverlap(sa, sb);
+    return Math.max(j, ov * 0.72 + j * 0.28);
 }
 
 /**
@@ -1044,13 +1095,19 @@ function shuffleArray(list, rng = Math.random) {
 }
 
 /**
- * Cross-category balanced sampling with consumption-weighted priority.
- * Unconsumed tags are ALWAYS picked before consumed tags within each category.
- * Returns an array of sampled tag objects (length <= limit).
+ * Cross-category balanced sampling.
+ * v1.10+: When `tagUsageLedger` or `softWeighted: true` is provided, uses soft
+ * frequency weighting `1 / (1 + count * 0.6)` so common base tags (skirt,
+ * window, blush, sunlight) are never hard-banned across batches.
+ * When called with legacy `consumedTagSet` only (no ledger), preserves
+ * unconsumed-first round-robin compatibility.
  */
 export function sampleBalancedTagsForBatch(selectedTags = [], {
     limit = 80,
     consumedTagSet = new Set(),
+    tagUsageLedger = null,
+    softWeighted = false,
+    avoidOverused = true,
     categories = [],
     rng = Math.random,
 } = {}) {
@@ -1069,6 +1126,40 @@ export function sampleBalancedTagsForBatch(selectedTags = [], {
     const totalAvailable = [...byCat.values()].reduce((sum, arr) => sum + arr.length, 0);
     const target = Math.min(totalAvailable, Math.max(1, Math.round(Number(limit) || 80)));
     if (!totalAvailable || !byCat.size) return [];
+
+    if (softWeighted || tagUsageLedger) {
+        const mergedCounts = { ...(tagUsageLedger?.tagCounts || {}) };
+        if (consumedTagSet && consumedTagSet.size) {
+            for (const tok of consumedTagSet) {
+                const k = cleanText(tok).toLowerCase().replace(/\s+/g, '_');
+                if (k) mergedCounts[k] = (mergedCounts[k] || 0) + 1;
+            }
+        }
+        const ledgerForBatch = { tagCounts: mergedCounts, tagPairHistory: tagUsageLedger?.tagPairHistory || {} };
+        const queues = [];
+        for (const [catName, items] of byCat.entries()) {
+            const ordered = sampleTagsSoftWeighted(items, items.length, {
+                ledger: ledgerForBatch,
+                avoidOverused,
+                rng,
+            });
+            if (ordered.length) queues.push({ catName, queue: ordered, cursor: 0 });
+        }
+        const picked = [];
+        let progress = true;
+        while (picked.length < target && progress) {
+            progress = false;
+            for (const q of queues) {
+                if (picked.length >= target) break;
+                if (q.cursor < q.queue.length) {
+                    picked.push(q.queue[q.cursor]);
+                    q.cursor += 1;
+                    progress = true;
+                }
+            }
+        }
+        return picked;
+    }
 
     const isConsumed = (en) => {
         if (!consumedTagSet || !consumedTagSet.size) return false;
@@ -1104,7 +1195,6 @@ export function sampleBalancedTagsForBatch(selectedTags = [], {
             }
         }
     };
-    // Always exhaust unconsumed tags across all categories first, then fill remainder from consumed
     drainRoundRobin(unconsumedQueues);
     if (picked.length < target) drainRoundRobin(consumedQueues);
     return picked;
@@ -1193,28 +1283,45 @@ export function extractConsumedTagTokens(itemOrBatch = {}, poolEnList = []) {
     return consumed;
 }
 
-/** Builds compact existing-preset title/keyword fingerprints to avoid repeating DB records. */
+/** Builds compact existing-preset `id | 名称 | dedupSig | 核心骨架词` fingerprints to block reskinning. */
 export function buildExistingPresetFingerprints({
+    characters = [],
     outfits = [],
     outfitCombos = [],
     posePresets = [],
     scenePresets = [],
     fullCombos = [],
+    switches = DEFAULT_DEDUP_SWITCHES,
 } = {}) {
-    const summarize = (list, label, limit = 30) => {
-        const names = (list || []).map((item) => cleanText(item?.name)).filter(Boolean).slice(0, limit);
-        return names.length ? `- 已有${label}（${list.length}条，示例）：${names.join('、')}` : '';
+    const normSwitches = normalizeDedupSwitches(switches);
+    const summarize = (list, type, label, limit = 25) => {
+        if (!Array.isArray(list) || !list.length) return '';
+        const lines = list.slice(0, limit).map((item) => {
+            const id = cleanText(item?.id || '');
+            const name = cleanText(item?.name || '未命名');
+            const sig = normalizeDedupSig(type, item?.dedupSig) || extractHeuristicDedupSig(type, item);
+            const sigText = formatDedupSigCompact(sig);
+            const rawText = type === 'character'
+                ? cleanText(item?.appearance || '')
+                : type === 'fullCombo'
+                    ? [item?.outfit || item?.outfitSlot?.text, item?.pose || item?.poseSlot?.text, item?.scene || item?.sceneSlot?.text].filter(Boolean).join(', ')
+                    : cleanText(item?.prompt || item?.scene || item?.pose || '');
+            const core = [...stripCategorySurfaceTokens(type, rawText, normSwitches)].slice(0, 6).join(', ');
+            return `${id || '-'} | ${name} | ${sigText || '-'} | ${core || '-'}`;
+        });
+        return `- 已有${label}（${list.length}条，显示前 ${lines.length} 条；格式: id | 名称 | dedupSig | 核心骨架词）：\n  ` + lines.join('\n  ');
     };
     return [
-        summarize(outfits, '衣柜单品', 30),
-        summarize(outfitCombos, '服装搭配', 25),
-        summarize(posePresets, '表情动作', 25),
-        summarize(scenePresets, '场景预设', 25),
-        summarize(fullCombos, '完整搭配', 25),
+        summarize(characters, 'character', '角色预设', 20),
+        summarize(outfits, 'outfit', '衣柜单品', 25),
+        summarize(outfitCombos, 'outfitCombo', '服装搭配', 25),
+        summarize(posePresets, 'action', '表情动作', 25),
+        summarize(scenePresets, 'scene', '场景预设', 25),
+        summarize(fullCombos, 'fullCombo', '完整搭配', 25),
     ].filter(Boolean);
 }
 
-/** Builds the system prompt for a Tag-batch creative preset generation round. */
+/** Builds the system prompt for a Tag-batch creative preset generation round (`[CPS_TAG_SYNTHESIS]`). */
 export function buildTagBatchSystemPrompt({
     style = 'moss',
     splitSetParts = false,
@@ -1226,21 +1333,47 @@ export function buildTagBatchSystemPrompt({
     existingFingerprints = [],
     previousTitles = [],
     existingOutfits = [],
+    dedupSwitches = DEFAULT_DEDUP_SWITCHES,
+    pairAvoidanceHints = [],
+    forbiddenSigs = [],
 } = {}) {
     const countTarget = Math.max(1, Math.round(Number(perBatch ?? batchPlanCount) || 3));
+    const switches = normalizeDedupSwitches(dedupSwitches);
     const base = buildExtractSystemPrompt({ style, splitSetParts, mode: 'both', types, existingOutfits });
     const batchHeader = totalBatches && totalBatches > 1 && batchIndex
-        ? `## 大规模 Tag 创意搭配规则（第 ${batchIndex} / ${totalBatches} 批）`
-        : '## 大规模 Tag 创意搭配规则';
+        ? `## ${TAG_SYNTHESIS_MARKER} 大规模 Tag 创意搭配规则（第 ${batchIndex} / ${totalBatches} 批）`
+        : `## ${TAG_SYNTHESIS_MARKER} 大规模 Tag 创意搭配规则`;
+    const antiReskinLines = [
+        '## 反换皮防重红线与核心结构指纹（dedupSig）',
+        '- 允许单个高频百搭词（如 skirt、window、blush、sunlight、white stockings）在不同核心构想中合理复用 1~2 个，但**严禁输出“核心骨架雷同、仅换表层皮肤”的换皮预设**！',
+        '- 每条生成的预设都**必须**附带极简标准化对象 `dedupSig`（纯英文小写下划线原型词，剥离一切表层修饰）；若发现与下方已有预设指纹撞骨架，请填写 `closestExistingId` 并改构全新核心方案：',
+        '  - `actions`（表情动作）：`dedupSig: { "posture": "核心体位/姿态", "interaction": "交互/手部主动作" }`（严禁写表情、情绪、眼神、景别、汗水/液体）。',
+        '  - `scenes`（完整场景）：`dedupSig: { "location": "核心地点/场所", "setting": "indoor|outdoor|semi_outdoor" }`（严禁写天气、时段、季节、灯光色温、微小道具）。',
+        '  - `outfits` / `outfitCombos`（服装）：`dedupSig: { "archetype": "核心款型原型", "pieces": ["主件1", "主件2"] }`（严禁写颜色、花纹、材质、小配饰）。',
+        '  - `characters`（人物）：`dedupSig: { "ageBuild": "年龄体型", "hair": "发色发型", "eyes": "瞳色" }`（严禁写表情、妆容、饰品）。',
+        '  - `fullCombos`（完整搭配）：`dedupSig: { "outfitArchetype": "服装原型", "posture": "核心体位", "location": "核心地点" }`（三项核心中至少 2 项须与已有预设显著不同）。',
+    ];
+    if (switches.sceneWeatherTime) antiReskinLines.push('- 【场景红线】禁止仅靠换天气（雨/雪/晴）、换时段（黄昏/夜晚/清晨）或换光影/色调来复用同一核心地点。');
+    if (switches.actionExprFraming) antiReskinLines.push('- 【动作红线】禁止仅靠换表情（脸红/微笑/哭泣）、换视线（看镜头/别过头）或换景别（特写/全景）来复用同一核心体位与主动作。');
+    if (switches.outfitColorMaterial) antiReskinLines.push('- 【服装红线】禁止仅靠换颜色（黑/白/红）、换材质（丝绸/蕾丝/皮质）或增减小配饰来复用同一款型与主件组合。');
+    if (switches.characterExprMakeup) antiReskinLines.push('- 【人物红线】禁止仅靠换表情、妆容或头饰来复用同一发色发型+瞳色+体型设定。');
     const extra = [
         '',
         batchHeader,
         '- 传入的各分类 Tag 仅是「灵感备选池」，每套方案只需精选 3~8 个彼此风格协调的词进行有机融合，严禁把所有词硬堆在一起变成杂乱“洋葱怪”！',
         `- 本批请为每个勾选类型精确生成约 ${countTarget} 套彼此题材、风格、构图明显区分的高质量方案；每条都必须附带简短好记的中文名与 1~2 个简短 @别名（aliases）。`,
         '- 若勾选了 fullCombos（完整搭配），严禁包含任何人物外貌/发色/瞳色/角色名，仅填写 outfit（纯服装）+ pose（表情动作）+ scene（场景环境光影）。',
+        '',
+        ...antiReskinLines,
     ];
     if (existingFingerprints.length) {
-        extra.push('', '## 老库已有预设指纹（严禁重复或改名撞题）', ...existingFingerprints);
+        extra.push('', '## 老库已有预设指纹（严禁重复、同义改写或换皮撞骨架）', ...existingFingerprints);
+    }
+    if (pairAvoidanceHints.length) {
+        extra.push('', '## 高频共现组合避让清单（严禁再把以下已用过的核心词组重新凑成雷同套组）', ...pairAvoidanceHints.map((h) => `- ${h}`));
+    }
+    if (forbiddenSigs.length) {
+        extra.push('', '## 本轮重生成禁止名单（以下 dedupSig 骨架已被判定重复，必须彻底避开并改用全新核心原型）', ...forbiddenSigs.map((s) => `- ${s}`));
     }
     if (previousTitles.length) {
         extra.push('', `## 前序批次已产出方案（本批严禁撞题或雷同，共 ${previousTitles.length} 条）`, previousTitles.slice(-40).join('、'));
@@ -1260,6 +1393,8 @@ export function buildTagBatchUserPrompt({
     totalBatches = 1,
     generatedTitles = [],
     existingFingerprints = [],
+    pairAvoidanceHints = [],
+    forbiddenSigs = [],
     recentMessages = [],
 } = {}) {
     const countTarget = Math.max(1, Math.round(Number(perBatch ?? batchPlanCount) || 3));
@@ -1267,20 +1402,33 @@ export function buildTagBatchUserPrompt({
     const fields = {};
     if (compact) fields['分类备选 Tag 池'] = compact;
     if (generatedTitles.length) fields['前序批次已产出（严禁撞题）'] = generatedTitles.slice(-40).join('、');
-    if (existingFingerprints.length) fields['已有预设指纹（严禁重复）'] = existingFingerprints.join('；');
+    if (pairAvoidanceHints.length) fields['高频共现避让组合'] = pairAvoidanceHints.join('；');
+    if (forbiddenSigs.length) fields['禁止重复的核心指纹 (dedupSig)'] = forbiddenSigs.join('；');
+    if (existingFingerprints.length) fields['已有预设指纹（严禁换皮重复）'] = existingFingerprints.join('\n');
     const rows = Object.keys(fields).length
         ? [{ name: '', gender: '', sourceTable: `Tag 灵感备选池（第 ${batchIndex}/${totalBatches} 批 · 每类精选 ${countTarget} 套）`, fields }]
         : [];
     return buildExtractUserPrompt({ rows, mode: 'both', types, recentMessages, sourceKind: 'tags' });
 }
 
-/** Computes Jaccard similarity for either two prompt strings or two preset objects. */
+function stripPrefixName(name) {
+    const raw = cleanText(name);
+    const idx = raw.search(/[·・\-:：]/);
+    return idx > 0 && idx < raw.length - 1 ? raw.slice(idx + 1).trim() : raw;
+}
+
+/** Computes enhanced similarity for either two prompt strings or two preset objects. */
 export function presetJaccardSimilarity(itemA, itemB, { getName = (x) => x?.name || '', getPrompt, getText } = {}) {
     if (typeof itemA === 'string' && typeof itemB === 'string') {
         return outfitPromptSimilarity(itemA, itemB);
     }
     const readText = getPrompt || getText || ((x) => x?.prompt || x?.scene || '');
-    const nameScore = outfitNameSimilarity(getName(itemA), getName(itemB));
+    const rawA = getName(itemA);
+    const rawB = getName(itemB);
+    const nameScore = Math.max(
+        outfitNameSimilarity(rawA, rawB),
+        outfitNameSimilarity(stripPrefixName(rawA), stripPrefixName(rawB)),
+    );
     const promptScore = outfitPromptSimilarity(readText(itemA), readText(itemB));
     return Math.max(nameScore, promptScore);
 }
@@ -1291,13 +1439,55 @@ export function presetJaccardSimilarity(itemA, itemB, { getName = (x) => x?.name
  * in the same batch list. Duplicates get `dupName`, `dupReason`, `dupScore`, and `checked: false`.
  */
 export function detectBatchDuplicates(candidates = [], existingItems = [], {
+    type = '',
+    switches = DEFAULT_DEDUP_SWITCHES,
     getName = (x) => x?.name || '',
     getPrompt,
     getText,
-    threshold = 0.58,
+    threshold = 0.5,
 } = {}) {
-    const readText = getPrompt || getText || ((x) => x?.prompt || x?.scene || '');
+    const readText = getPrompt || getText || ((x) => x?.prompt || x?.scene || x?.pose || '');
     const accepted = [];
+    if (type) {
+        const normSwitches = normalizeDedupSwitches(switches);
+        const existingById = new Map((existingItems || []).filter((x) => x?.id).map((x) => [String(x.id), x]));
+        return (candidates || []).map((item) => {
+            const candSig = normalizeDedupSig(type, item?.dedupSig) || extractHeuristicDedupSig(type, item);
+            const enriched = { ...item, dedupSig: candSig };
+            let best = null;
+            const checkAgainst = (other, sourceLabel) => {
+                const res = evaluatePresetDuplicate(type, enriched, other, { switches: normSwitches, existingById });
+                if (res.isDuplicate && (!best || res.score > best.score)) {
+                    best = { ...res, sourceLabel, otherName: getName(other) || res.matchedName || '未命名' };
+                }
+            };
+            for (const ex of existingItems || []) checkAgainst(ex, '已有预设');
+            for (const prev of accepted) checkAgainst(prev, '本批');
+            if (best) {
+                return {
+                    ...enriched,
+                    checked: false,
+                    dupLevel: 'red',
+                    dupName: best.otherName,
+                    dupScore: best.score,
+                    dupReason: best.reason,
+                    matchedId: best.matchedId || '',
+                    matchedSig: best.matchedSig || null,
+                };
+            }
+            accepted.push(enriched);
+            return {
+                ...enriched,
+                checked: item.checked !== false,
+                dupLevel: 'green',
+                dupName: '',
+                dupScore: 0,
+                dupReason: '',
+                matchedId: '',
+                matchedSig: null,
+            };
+        });
+    }
     return (candidates || []).map((item) => {
         let bestHit = null;
         let bestReason = '';
@@ -1319,6 +1509,7 @@ export function detectBatchDuplicates(candidates = [], existingItems = [], {
             return {
                 ...item,
                 checked: false,
+                dupLevel: 'red',
                 dupName: bestHit.name,
                 dupScore: bestHit.score,
                 dupReason: bestReason,
@@ -1328,6 +1519,7 @@ export function detectBatchDuplicates(candidates = [], existingItems = [], {
         return {
             ...item,
             checked: item.checked !== false,
+            dupLevel: 'green',
             dupName: '',
             dupScore: 0,
             dupReason: '',
