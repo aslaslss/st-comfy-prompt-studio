@@ -8,6 +8,13 @@ import {
     getRandomRules,
     getCustomKeywords,
     saveCustomKeywords,
+    getEngineRules,
+    normalizeSeedMode,
+    normalizeFixedSeed,
+    getSeedBookmarks,
+    addSeedBookmark,
+    renameSeedBookmark,
+    removeSeedBookmark,
     makeId,
 } from '../profileManager.js';
 import {
@@ -107,7 +114,8 @@ function cleanAiPlainText(raw) {
 
 export const directorMethods = {
     initDirectorState() {
-        this.directorUndoStack = createUndoStack(15);
+        const maxUndo = getEngineRules().undoMaxSteps || 15;
+        this.directorUndoStack = createUndoStack(maxUndo);
         this.directorSlots = {
             character: '',
             outfit: '',
@@ -1766,8 +1774,9 @@ export const directorMethods = {
         toast(`已保存完整搭配「${saved.name}」（纯通用搭配，不含角色外貌）。`, 'success');
     },
 
-    async applyFullCombo(combo) {
+    async applyFullCombo(combo, { mode = 'replace' } = {}) {
         if (!combo) return;
+        const isAppend = mode === 'append';
         this.pushDirectorUndoSnapshot();
         const style = normalizeDirectorStyle(combo.style || 'moss', 'moss');
         this.saveUi({ directorStyle: style, storyPromptStyle: style, ...(style === 'moss' ? { editorMode: 'blocks' } : {}) });
@@ -1777,15 +1786,36 @@ export const directorMethods = {
         const ss = combo.sceneSlot || {};
         // Strictly character-free: NEVER modify s.character, s.characterLocked, s.characterNames, s.actors, or pendingClassifyCharacterIds.
         if (!s.outfitLocked) {
-            s.outfit = String(os.text || '');
-            s.outfitNames = Array.isArray(os.names) ? [...os.names] : [];
-            s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
+            const nextOutfit = String(os.text || '').trim();
+            if (isAppend) {
+                if (nextOutfit) {
+                    const cur = String(s.outfit || '').trim();
+                    s.outfit = cur ? joinPromptFragments([cur, nextOutfit]) : nextOutfit;
+                }
+                const mergedNames = [...(s.outfitNames || []), ...(Array.isArray(os.names) ? os.names : [])];
+                s.outfitNames = Array.from(new Set(mergedNames.filter(Boolean)));
+                if (!s.connectorOutfit) s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
+            } else {
+                s.outfit = String(os.text || '');
+                s.outfitNames = Array.isArray(os.names) ? [...os.names] : [];
+                s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
+            }
         }
         if (!s.sceneLocked) {
             const combinedScene = [String(ps.text || '').trim(), String(ss.text || '').trim()].filter(Boolean).join(', ');
-            s.scene = combinedScene;
-            s.activeTweaks = Array.isArray(ss.tweaks) ? [...ss.tweaks] : [];
-            s.connectorScene = combo.connectors?.scene || ', ';
+            if (isAppend) {
+                if (combinedScene) {
+                    const cur = String(s.scene || '').trim();
+                    s.scene = cur ? joinPromptFragments([cur, combinedScene]) : combinedScene;
+                }
+                const mergedTweaks = [...(s.activeTweaks || []), ...(Array.isArray(ss.tweaks) ? ss.tweaks : [])];
+                s.activeTweaks = Array.from(new Set(mergedTweaks.filter(Boolean)));
+                if (!s.connectorScene) s.connectorScene = combo.connectors?.scene || ', ';
+            } else {
+                s.scene = combinedScene;
+                s.activeTweaks = Array.isArray(ss.tweaks) ? [...ss.tweaks] : [];
+                s.connectorScene = combo.connectors?.scene || ', ';
+            }
         }
         this._directorSyncing = true;
         try {
@@ -1797,12 +1827,13 @@ export const directorMethods = {
         this.renderDirectorHeaderControls?.();
         this.applyEditorMode?.();
         this.renderAtHitBar?.();
+        this.renderQuickWorkbench?.();
         this.updateEditorMeta?.();
         if (this.isMobileViewport() && this.mobileSidebarOpen) {
             this.mobileSidebarOpen = false;
             this.applyShellState?.();
         }
-        toast(`已套用完整搭配「${combo.name}」（服装 + 动作/场景，已保留当前角色槽）。`, 'success');
+        toast(`${isAppend ? '已追加' : '已套用'}完整搭配「${combo.name}」（服装 + 动作/场景，已保留当前角色槽）。`, 'success');
     },
 
     openAtMenu(anchorEl) {
@@ -1884,10 +1915,11 @@ export const directorMethods = {
     resolveEditorPromptWithAt(rawText) {
         const enabled = this.uiState().atReplaceEnabled !== false;
         const index = this.getAtIndex();
+        const maxDepth = getEngineRules().atMaxDepth || 2;
         return expandAtKeywords(rawText, index, {
             enabled,
             tempOverrides: this.atTempOverrides || {},
-            maxDepth: 2,
+            maxDepth,
         });
     },
 
@@ -1945,7 +1977,7 @@ export const directorMethods = {
             const val = String(pop.querySelector('#cps-at-pop-val')?.value || '').trim();
             if (act === 'save') {
                 if (!val) {
-                    toast('替换内容不能为空，无法写回词库。', 'warn');
+                    toast('替换内容不能为空，无法写回词库。', 'warning');
                     return;
                 }
                 this.closeDirectorPopover();
@@ -2007,7 +2039,7 @@ export const directorMethods = {
                     }
                 }
                 if (!saved) {
-                    toast(`未在词库中找到 @${entry.alias} 对应的记录，未能写回。`, 'warn');
+                    toast(`未在词库中找到 @${entry.alias} 对应的记录，未能写回。`, 'warning');
                     return;
                 }
                 delete this.atTempOverrides[entry.aliasLower];
@@ -2367,11 +2399,19 @@ export const directorMethods = {
         const fixed = this.currentFixed?.() || {};
         const fullPositive = this.buildFinalPositivePrompt();
         const negative = String(fixed.negative || '').trim();
+        const atDisabled = this.uiState().atReplaceEnabled === false;
+        const editorHasAt = /@/.test(String(this.editorText || ''));
+        const showAtReminder = atDisabled && editorHasAt;
         const modal = this.openAppDialog({
             title: '最终组装词预览',
             subtitle: '与「参与出图 / tokens」统计口径一致：包含固定前置词、当前编辑区、@ 展开、单人锁锚点（若已开启）与固定后置词。',
             wide: true,
             body: `
+                ${showAtReminder ? `<div class="cps-at-disabled-notice" data-at-preview-notice>
+                    <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                    <span>检测到编辑区含 @ 关键词，但「@ 关键词自动展开」当前处于关闭状态，最终组装词里不会展开这些 @。</span>
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-at-preview-enable>一键开启 @ 自动替换</button>
+                </div>` : ''}
                 <div class="cps-field">
                     <label>最终正面提示词</label>
                     <textarea class="cps-input cps-code-editor" rows="6" readonly>${htmlValue(fullPositive || '（空）')}</textarea>
@@ -2381,6 +2421,19 @@ export const directorMethods = {
                     <textarea class="cps-input cps-code-editor" rows="3" readonly>${htmlValue(negative || '（无负面词）')}</textarea>
                 </div>`,
         });
+        if (showAtReminder) {
+            const notice = modal.body.querySelector('[data-at-preview-notice]');
+            notice?.querySelector('[data-at-preview-enable]')?.addEventListener('click', () => {
+                this.saveUi({ atReplaceEnabled: true });
+                this.invalidateAtIndex?.();
+                this.renderAtHitBar?.();
+                const nextPositive = this.buildFinalPositivePrompt();
+                const ta = modal.body.querySelector('textarea');
+                if (ta) ta.value = nextPositive || '（空）';
+                notice.remove();
+                toast('已开启 @ 关键词自动展开，最终组装词已刷新。', 'success');
+            });
+        }
         const footer = document.createElement('div');
         footer.className = 'cps-form-actions';
         const copyBtn = document.createElement('button');
@@ -2479,6 +2532,7 @@ export const directorMethods = {
         if (key === 'slot-outfit') return '服装槽操作';
         if (key === 'slot-scene') return '剧情槽操作';
         if (key === 'library-manage') return '标签库管理';
+        if (key === 'seed-manager') return '种子管理与收藏夹';
         if (key.startsWith('conn-')) return '槽间连接词';
         if (key.startsWith('at-')) return '@ 替换内容';
         return '菜单';
@@ -3316,5 +3370,180 @@ export const directorMethods = {
             default:
                 return false;
         }
+    },
+
+    async bookmarkSeedFlow({ seed, profileName = '', size = '', label = '' } = {}) {
+        const clean = normalizeFixedSeed(seed);
+        if (!clean) {
+            toast('没有有效的非负整数种子可收藏。', 'warning');
+            return null;
+        }
+        let note = String(label || '').trim();
+        if (!note) {
+            const entered = await promptDialog({
+                title: '收藏种子',
+                message: `为种子 ${clean} 填写一个简短备注（可选，例如：清透日系光影）。`,
+                placeholder: `种子 ${clean.slice(0, 8)}`,
+                defaultValue: '',
+                confirmText: '收藏',
+            });
+            if (entered === null) return null;
+            note = String(entered || '').trim();
+        }
+        const activeProf = this.currentProfile?.();
+        const profName = profileName || activeProf?.name || '';
+        const sizeStr = size || (activeProf?.gen?.width && activeProf?.gen?.height ? `${activeProf.gen.width}×${activeProf.gen.height}` : '');
+        const entry = addSeedBookmark({ seed: clean, label: note, profileName: profName, size: sizeStr });
+        if (entry) {
+            this.renderQuickParamsBar?.();
+            toast(`已收藏种子 ${clean}${entry.label ? `（${entry.label}）` : ''}。`, 'success');
+        }
+        return entry;
+    },
+
+    openSeedPopover(anchorEl) {
+        const renderContent = () => {
+            const ui = this.uiState();
+            const mode = normalizeSeedMode(ui.seedMode, Boolean(ui.lockLastSeed));
+            const lastSeed = Number.isInteger(Number(ui.lastSeed)) && Number(ui.lastSeed) >= 0 ? String(ui.lastSeed) : '';
+            const fixedSeed = normalizeFixedSeed(ui.fixedSeed);
+            const bookmarks = getSeedBookmarks();
+            return `
+                <div class="cps-seed-pop">
+                    <div class="cps-seed-pop-head">
+                        <b>种子管理与收藏夹</b>
+                        <span class="cps-meta">${lastSeed ? `上次：${htmlValue(lastSeed)}` : '尚无上次出图种子'}</span>
+                    </div>
+                    <div class="cps-seed-mode-seg" role="tablist" aria-label="种子模式">
+                        <button type="button" class="cps-seed-mode-btn ${mode === 'random' ? 'is-active' : ''}" data-seed-mode="random">🎲 随机 (-1)</button>
+                        <button type="button" class="cps-seed-mode-btn ${mode === 'lock_last' ? 'is-active' : ''}" data-seed-mode="lock_last">🔒 锁定上次</button>
+                        <button type="button" class="cps-seed-mode-btn ${mode === 'fixed' ? 'is-active' : ''}" data-seed-mode="fixed">📌 固定种子</button>
+                    </div>
+                    <div class="cps-seed-input-row">
+                        <input type="text" inputmode="numeric" class="cps-input cps-input-sm" data-seed-input value="${htmlValue(fixedSeed)}" placeholder="输入非负整数固定种子...">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-seed-step="-1" title="种子减 1">−1</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-seed-step="1" title="种子加 1">+1</button>
+                    </div>
+                    <div class="cps-seed-quick-row">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-seed-act="fill-last" ${lastSeed ? '' : 'disabled'}>填入上次</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-seed-act="copy"><i class="fa-solid fa-copy"></i>复制</button>
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-seed-act="bookmark"><i class="fa-solid fa-star"></i>收藏此种子</button>
+                    </div>
+                    <div class="cps-seed-bookmarks-wrap">
+                        <div class="cps-seed-bookmarks-head">
+                            <span>种子收藏夹（${bookmarks.length}/100）</span>
+                        </div>
+                        ${bookmarks.length ? `<div class="cps-seed-bookmarks-list">${bookmarks.map((bm) => `
+                            <div class="cps-seed-bm-item" data-bm-id="${htmlValue(bm.id)}">
+                                <div class="cps-seed-bm-info">
+                                    <b>${htmlValue(bm.label || `种子 ${bm.seed.slice(0, 8)}`)}</b>
+                                    <span class="cps-meta"><code>${htmlValue(bm.seed)}</code>${bm.profileName ? ` · ${htmlValue(bm.profileName)}` : ''}${bm.size ? ` · ${htmlValue(bm.size)}` : ''}</span>
+                                </div>
+                                <div class="cps-seed-bm-ops">
+                                    <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-bm-act="use" data-bm-id="${htmlValue(bm.id)}" title="固定使用此种子">📌 使用</button>
+                                    <button type="button" class="cps-icon-btn cps-icon-btn-xs" data-bm-act="copy" data-bm-id="${htmlValue(bm.id)}" title="复制种子"><i class="fa-solid fa-copy"></i></button>
+                                    <button type="button" class="cps-icon-btn cps-icon-btn-xs" data-bm-act="rename" data-bm-id="${htmlValue(bm.id)}" title="重命名"><i class="fa-solid fa-pen"></i></button>
+                                    <button type="button" class="cps-icon-btn cps-icon-btn-xs" data-bm-act="delete" data-bm-id="${htmlValue(bm.id)}" title="删除"><i class="fa-solid fa-trash"></i></button>
+                                </div>
+                            </div>`).join('')}</div>` : '<div class="cps-meta cps-seed-bm-empty">还没有收藏种子。遇到满意的光影或构图时点「★ 收藏」即可收入这里。</div>'}
+                    </div>
+                </div>`;
+        };
+        const pop = this.openDirectorPopover('seed-manager', anchorEl, renderContent(), { wide: true });
+        if (!pop) return;
+        const refresh = () => {
+            pop.innerHTML = renderContent();
+            this.renderQuickParamsBar?.();
+        };
+        const getEffectiveInputSeed = () => {
+            const inp = pop.querySelector('[data-seed-input]');
+            const typed = normalizeFixedSeed(inp?.value);
+            if (typed) return typed;
+            const ui = this.uiState();
+            return normalizeFixedSeed(ui.fixedSeed) || (Number.isInteger(Number(ui.lastSeed)) && Number(ui.lastSeed) >= 0 ? String(ui.lastSeed) : '');
+        };
+        pop.addEventListener('input', (ev) => {
+            const inp = ev.target?.closest?.('[data-seed-input]');
+            if (!inp) return;
+            const clean = normalizeFixedSeed(inp.value);
+            if (clean) {
+                this.saveUi({ fixedSeed: clean, seedMode: 'fixed', lockLastSeed: false });
+                this.renderQuickParamsBar?.();
+            } else if (!String(inp.value || '').trim()) {
+                this.saveUi({ fixedSeed: '' });
+                this.renderQuickParamsBar?.();
+            }
+        });
+        pop.addEventListener('click', async (ev) => {
+            const modeBtn = ev.target?.closest?.('[data-seed-mode]');
+            if (modeBtn) {
+                const nextMode = normalizeSeedMode(modeBtn.dataset.seedMode, false);
+                this.saveUi({ seedMode: nextMode, lockLastSeed: nextMode === 'lock_last' });
+                refresh();
+                return;
+            }
+            const stepBtn = ev.target?.closest?.('[data-seed-step]');
+            if (stepBtn) {
+                const delta = Number(stepBtn.dataset.seedStep) || 0;
+                const cur = getEffectiveInputSeed();
+                const base = cur ? Number(cur) : 0;
+                const next = Math.max(0, base + delta);
+                this.saveUi({ fixedSeed: String(next), seedMode: 'fixed', lockLastSeed: false });
+                refresh();
+                return;
+            }
+            const actBtn = ev.target?.closest?.('[data-seed-act]');
+            if (actBtn) {
+                const act = actBtn.dataset.seedAct;
+                if (act === 'fill-last') {
+                    const last = this.uiState().lastSeed;
+                    if (Number.isInteger(Number(last)) && Number(last) >= 0) {
+                        this.saveUi({ fixedSeed: String(last), seedMode: 'fixed', lockLastSeed: false });
+                        refresh();
+                    }
+                } else if (act === 'copy') {
+                    const s = getEffectiveInputSeed();
+                    if (!s) { toast('当前没有可复制的种子。', 'info'); return; }
+                    await copyText(s);
+                    toast(`已复制种子 ${s}。`, 'success');
+                } else if (act === 'bookmark') {
+                    const s = getEffectiveInputSeed();
+                    if (!s) { toast('请先输入一个有效种子或先出图一次。', 'info'); return; }
+                    await this.bookmarkSeedFlow({ seed: s });
+                    refresh();
+                }
+                return;
+            }
+            const bmBtn = ev.target?.closest?.('[data-bm-act]');
+            if (bmBtn) {
+                const act = bmBtn.dataset.bmAct;
+                const id = bmBtn.dataset.bmId;
+                const bm = getSeedBookmarks().find((item) => item.id === id);
+                if (!bm) return;
+                if (act === 'use') {
+                    this.saveUi({ seedMode: 'fixed', fixedSeed: bm.seed, lockLastSeed: false });
+                    this.renderQuickParamsBar?.();
+                    this.closeDirectorPopover();
+                    toast(`已固定种子 ${bm.seed}（${bm.label}）。`, 'success');
+                } else if (act === 'copy') {
+                    await copyText(bm.seed);
+                    toast(`已复制种子 ${bm.seed}。`, 'success');
+                } else if (act === 'rename') {
+                    const nextLabel = await promptDialog({
+                        title: '重命名种子收藏',
+                        message: `修改种子 ${bm.seed} 的备注名称：`,
+                        defaultValue: bm.label || '',
+                        confirmText: '保存',
+                    });
+                    if (nextLabel !== null) {
+                        renameSeedBookmark(id, nextLabel);
+                        refresh();
+                    }
+                } else if (act === 'delete') {
+                    removeSeedBookmark(id);
+                    refresh();
+                }
+            }
+        });
     },
 };

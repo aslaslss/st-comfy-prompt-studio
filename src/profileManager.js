@@ -259,6 +259,18 @@ export function normalizeExtractPrefs(input) {
         outfitColorMaterial: rawSwitches.outfitColorMaterial !== false,
         characterExprMakeup: rawSwitches.characterExprMakeup !== false,
     };
+    const dedupConfig = normalizeDedupConfig(source.dedupConfig);
+    const allowedDedupModes = ['soft', 'skip_used', 'skip_scanned', 'off'];
+    let tagDedupMode = allowedDedupModes.includes(source.tagDedupMode) ? source.tagDedupMode : '';
+    if (!tagDedupMode) tagDedupMode = source.tagAvoidOverused === false ? 'off' : 'soft';
+    const rawManualBatches = Number(source.manualBatches);
+    const manualBatches = Number.isFinite(rawManualBatches) ? Math.max(0, Math.min(10, Math.round(rawManualBatches))) : 0;
+    const rawManualTagLimit = Number(source.manualTagLimit);
+    let manualTagLimit = 0;
+    if (Number.isFinite(rawManualTagLimit) && rawManualTagLimit !== 0) {
+        if (rawManualTagLimit < 0) manualTagLimit = -1;
+        else manualTagLimit = Math.max(40, Math.min(200, Math.round(rawManualTagLimit)));
+    }
     return {
         source: allowedSource.includes(source.source) ? source.source : 'worldbook',
         shujuku: {
@@ -280,8 +292,42 @@ export function normalizeExtractPrefs(input) {
         types,
         attachRecent: source.attachRecent === true,
         attachCount,
-        tagAvoidOverused: source.tagAvoidOverused !== false,
+        tagAvoidOverused: tagDedupMode !== 'off',
+        tagDedupMode,
+        tagHideScanned: source.tagHideScanned === true,
+        manualBatches,
+        manualTagLimit,
         dedupSwitches,
+        dedupConfig,
+    };
+}
+
+export const DEDUP_PRESET_THRESHOLDS = Object.freeze({
+    loose: 0.78,
+    balanced: 0.68,
+    strict: 0.58,
+});
+
+export function normalizeDedupConfig(input) {
+    const src = isPlainObject(input) ? input : {};
+    const allowedPresets = ['loose', 'balanced', 'strict'];
+    const preset = allowedPresets.includes(src.preset) ? src.preset : 'balanced';
+    const rawTh = Number(src.threshold);
+    const threshold = Number.isFinite(rawTh)
+        ? Math.max(0.5, Math.min(0.9, Math.round(rawTh * 100) / 100))
+        : DEDUP_PRESET_THRESHOLDS[preset];
+    const customBaseTokens = Array.isArray(src.customBaseTokens)
+        ? Array.from(new Set(src.customBaseTokens.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))).slice(0, 200)
+        : [];
+    return {
+        preset,
+        threshold,
+        strictOutfitPartIsolation: src.strictOutfitPartIsolation !== false,
+        verifyAiDupHit: src.verifyAiDupHit !== false,
+        useNameSimilarity: src.useNameSimilarity !== false,
+        customBaseTokens,
+        autoRemoveDuplicates: src.autoRemoveDuplicates !== false,
+        hideDupPreview: src.hideDupPreview === true,
     };
 }
 
@@ -298,10 +344,412 @@ export function saveExtractPrefs(patch = {}) {
         shujuku: { ...current.shujuku, ...(isPlainObject(patch.shujuku) ? patch.shujuku : {}) },
         worldbook: { ...current.worldbook, ...(isPlainObject(patch.worldbook) ? patch.worldbook : {}) },
         dedupSwitches: { ...current.dedupSwitches, ...(isPlainObject(patch.dedupSwitches) ? patch.dedupSwitches : {}) },
+        dedupConfig: { ...current.dedupConfig, ...(isPlainObject(patch.dedupConfig) ? patch.dedupConfig : {}) },
     });
     settings.extractPrefs = next;
     saveSettingsSoon();
     return next;
+}
+
+/* ---------------- AI Assistant prefs (v1.12.0) ---------------- */
+
+export function defaultAiAssistantPrefs() {
+    return {
+        temperature: 0.45,
+        maxTokens: 0,
+        historyTurns: 8,
+        tagLimit: 80,
+        styleOverride: 'auto',
+        allowSearchRound: true,
+        autoSafeCreate: false,
+        autoBindCard: true,
+        autoGenerateAlias: true,
+        sources: {
+            tags: true,
+            presets: true,
+            stCard: false,
+            recentChat: false,
+            recentCount: 6,
+        },
+        customSystemInstruction: '',
+    };
+}
+
+export function normalizeAiAssistantPrefs(input) {
+    const def = defaultAiAssistantPrefs();
+    const src = isPlainObject(input) ? input : {};
+    const srcSources = isPlainObject(src.sources) ? src.sources : {};
+    const rawTemp = Number(src.temperature);
+    const temperature = Number.isFinite(rawTemp) && rawTemp >= 0 && rawTemp <= 1.2 ? Math.round(rawTemp * 100) / 100 : def.temperature;
+    const rawMaxTokens = Number(src.maxTokens);
+    let maxTokens = 0;
+    if (Number.isFinite(rawMaxTokens) && rawMaxTokens > 0) {
+        maxTokens = Math.max(512, Math.min(8192, Math.round(rawMaxTokens)));
+    }
+    const rawHistory = Number(src.historyTurns);
+    const historyTurns = Number.isFinite(rawHistory) ? Math.max(2, Math.min(20, Math.round(rawHistory))) : def.historyTurns;
+    const rawTagLimit = Number(src.tagLimit);
+    const tagLimit = Number.isFinite(rawTagLimit) ? Math.max(20, Math.min(120, Math.round(rawTagLimit))) : def.tagLimit;
+    const allowedStyle = ['auto', 'moss', 'tag', 'anima', 'nai'];
+    const rawRecent = Number(srcSources.recentCount);
+    return {
+        temperature,
+        maxTokens,
+        historyTurns,
+        tagLimit,
+        styleOverride: allowedStyle.includes(src.styleOverride) ? src.styleOverride : def.styleOverride,
+        allowSearchRound: src.allowSearchRound !== false,
+        autoSafeCreate: src.autoSafeCreate === true,
+        autoBindCard: src.autoBindCard !== false,
+        autoGenerateAlias: src.autoGenerateAlias !== false,
+        sources: {
+            tags: srcSources.tags !== false,
+            presets: srcSources.presets !== false,
+            stCard: srcSources.stCard === true,
+            recentChat: srcSources.recentChat === true,
+            recentCount: Number.isFinite(rawRecent) ? Math.max(1, Math.min(20, Math.round(rawRecent))) : def.sources.recentCount,
+        },
+        customSystemInstruction: String(src.customSystemInstruction || '').slice(0, 4000),
+    };
+}
+
+export function getAiAssistantPrefs() {
+    const settings = getSettings();
+    if (!settings) return normalizeAiAssistantPrefs(null);
+    if (!isPlainObject(settings.aiAssistantPrefs)) {
+        settings.aiAssistantPrefs = normalizeAiAssistantPrefs(null);
+    }
+    return settings.aiAssistantPrefs;
+}
+
+export function saveAiAssistantPrefs(patch = {}) {
+    const settings = getSettings();
+    const current = normalizeAiAssistantPrefs(settings.aiAssistantPrefs);
+    const next = normalizeAiAssistantPrefs({
+        ...current,
+        ...(isPlainObject(patch) ? patch : {}),
+        sources: {
+            ...current.sources,
+            ...(isPlainObject(patch?.sources) ? patch.sources : {}),
+        },
+    });
+    settings.aiAssistantPrefs = next;
+    saveSettingsSoon();
+    notifySettingsChange('ai-assistant-prefs');
+    return next;
+}
+
+/* ---------------- Auto story sync settings (v1.12.0) ---------------- */
+
+export function defaultAutoStorySyncSettings() {
+    return {
+        enabled: false,
+        autoAddCharacters: true,
+        autoAddOutfits: true,
+        everyNMessages: 1,
+        recentCount: 3,
+        style: 'moss',
+        notifyToast: true,
+    };
+}
+
+export function normalizeAutoStorySync(input) {
+    const def = defaultAutoStorySyncSettings();
+    const src = isPlainObject(input) ? input : {};
+    const rawEvery = Number(src.everyNMessages);
+    const rawRecent = Number(src.recentCount);
+    const allowedStyle = ['auto', 'moss', 'tag', 'anima', 'nai'];
+    return {
+        enabled: src.enabled === true,
+        autoAddCharacters: src.autoAddCharacters !== false,
+        autoAddOutfits: src.autoAddOutfits !== false,
+        everyNMessages: Number.isFinite(rawEvery) ? Math.max(1, Math.min(20, Math.round(rawEvery))) : def.everyNMessages,
+        recentCount: Number.isFinite(rawRecent) ? Math.max(1, Math.min(10, Math.round(rawRecent))) : def.recentCount,
+        style: allowedStyle.includes(src.style) ? src.style : def.style,
+        notifyToast: src.notifyToast !== false,
+    };
+}
+
+export function getAutoStorySyncSettings() {
+    const settings = getSettings();
+    if (!settings) return normalizeAutoStorySync(null);
+    if (!isPlainObject(settings.autoStorySync)) {
+        settings.autoStorySync = normalizeAutoStorySync(null);
+    }
+    return settings.autoStorySync;
+}
+
+export function saveAutoStorySyncSettings(patch = {}) {
+    const settings = getSettings();
+    const current = normalizeAutoStorySync(settings.autoStorySync);
+    const next = normalizeAutoStorySync({
+        ...current,
+        ...(isPlainObject(patch) ? patch : {}),
+    });
+    settings.autoStorySync = next;
+    saveSettingsSoon();
+    notifySettingsChange('auto-story-sync');
+    return next;
+}
+
+/* ---------------- Seed 3-state & bookmarks (Batch 2) ---------------- */
+
+export function normalizeSeedMode(mode, legacyLockLastSeed = false) {
+    const m = String(mode || '').trim().toLowerCase();
+    if (m === 'random' || m === 'lock_last' || m === 'fixed') return m;
+    return legacyLockLastSeed ? 'lock_last' : 'random';
+}
+
+export function normalizeFixedSeed(raw) {
+    const str = String(raw ?? '').trim();
+    if (!str) return '';
+    if (!/^\d+$/.test(str)) return '';
+    const n = Number(str);
+    if (!Number.isSafeInteger(n) || n < 0) return '';
+    return String(n);
+}
+
+export function normalizeSeedBookmarks(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const seed = normalizeFixedSeed(item.seed);
+        if (!seed) continue;
+        const id = String(item.id || `sb_${seed}_${out.length}`).trim();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push({
+            id,
+            seed,
+            label: String(item.label || '').trim().slice(0, 80),
+            profileName: String(item.profileName || '').trim().slice(0, 80),
+            size: String(item.size || '').trim().slice(0, 40),
+            createdAt: Number(item.createdAt) || Date.now(),
+        });
+        if (out.length >= 100) break;
+    }
+    return out;
+}
+
+export function getSeedBookmarks() {
+    const ui = getSettings()?.ui;
+    return normalizeSeedBookmarks(ui?.seedBookmarks);
+}
+
+export function addSeedBookmark({ seed, label = '', profileName = '', size = '' } = {}) {
+    const cleanSeed = normalizeFixedSeed(seed);
+    if (!cleanSeed) return null;
+    const settings = getSettings();
+    const list = normalizeSeedBookmarks(settings.ui?.seedBookmarks);
+    const existing = list.find((item) => item.seed === cleanSeed);
+    const cleanLabel = String(label || '').trim().slice(0, 80);
+    if (existing) {
+        if (cleanLabel) existing.label = cleanLabel;
+        if (profileName) existing.profileName = String(profileName).trim().slice(0, 80);
+        if (size) existing.size = String(size).trim().slice(0, 40);
+        settings.ui.seedBookmarks = list;
+        saveSettingsSoon();
+        notifySettingsChange('seed-bookmarks');
+        return existing;
+    }
+    const entry = {
+        id: makeId('sb'),
+        seed: cleanSeed,
+        label: cleanLabel || `种子 ${cleanSeed.slice(0, 8)}`,
+        profileName: String(profileName || '').trim().slice(0, 80),
+        size: String(size || '').trim().slice(0, 40),
+        createdAt: Date.now(),
+    };
+    settings.ui.seedBookmarks = [entry, ...list].slice(0, 100);
+    saveSettingsSoon();
+    notifySettingsChange('seed-bookmarks');
+    return entry;
+}
+
+export function renameSeedBookmark(id, label = '') {
+    const settings = getSettings();
+    const list = normalizeSeedBookmarks(settings.ui?.seedBookmarks);
+    const target = list.find((item) => item.id === String(id || ''));
+    if (!target) return null;
+    target.label = String(label || '').trim().slice(0, 80) || `种子 ${target.seed.slice(0, 8)}`;
+    settings.ui.seedBookmarks = list;
+    saveSettingsSoon();
+    notifySettingsChange('seed-bookmarks');
+    return target;
+}
+
+export function removeSeedBookmark(id) {
+    const settings = getSettings();
+    const list = normalizeSeedBookmarks(settings.ui?.seedBookmarks);
+    const next = list.filter((item) => item.id !== String(id || ''));
+    settings.ui.seedBookmarks = next;
+    saveSettingsSoon();
+    notifySettingsChange('seed-bookmarks');
+    return next;
+}
+
+export function clearSeedBookmarks() {
+    const settings = getSettings();
+    settings.ui.seedBookmarks = [];
+    saveSettingsSoon();
+    notifySettingsChange('seed-bookmarks');
+    return [];
+}
+
+/* ---------------- Auto cover config (Batch 2) ---------------- */
+
+export function defaultAutoCoverConfig() {
+    return {
+        enabled: true,
+        types: {
+            character: true,
+            outfit: true,
+            outfit_combo: true,
+            pose: true,
+            scene: true,
+            full_combo: true,
+        },
+        soloOnlyForCharacter: true,
+        outfitOnlyPure: false,
+        notifyToast: true,
+    };
+}
+
+export function normalizeAutoCoverConfig(input) {
+    const def = defaultAutoCoverConfig();
+    const src = isPlainObject(input) ? input : {};
+    const srcTypes = isPlainObject(src.types) ? src.types : {};
+    return {
+        enabled: src.enabled !== false,
+        types: {
+            character: srcTypes.character !== false,
+            outfit: srcTypes.outfit !== false,
+            outfit_combo: srcTypes.outfit_combo !== false,
+            pose: srcTypes.pose !== false,
+            scene: srcTypes.scene !== false,
+            full_combo: srcTypes.full_combo !== false,
+        },
+        soloOnlyForCharacter: src.soloOnlyForCharacter !== false,
+        outfitOnlyPure: src.outfitOnlyPure === true,
+        notifyToast: src.notifyToast !== false,
+    };
+}
+
+export function getAutoCoverConfig() {
+    const settings = getSettings();
+    if (!settings) return defaultAutoCoverConfig();
+    if (!isPlainObject(settings.autoCoverConfig)) {
+        settings.autoCoverConfig = defaultAutoCoverConfig();
+    }
+    return normalizeAutoCoverConfig(settings.autoCoverConfig);
+}
+
+export function saveAutoCoverConfig(patch = {}) {
+    const settings = getSettings();
+    const current = normalizeAutoCoverConfig(settings.autoCoverConfig);
+    const next = normalizeAutoCoverConfig({
+        ...current,
+        ...(isPlainObject(patch) ? patch : {}),
+        types: {
+            ...current.types,
+            ...(isPlainObject(patch?.types) ? patch.types : {}),
+        },
+    });
+    settings.autoCoverConfig = next;
+    saveSettingsSoon();
+    notifySettingsChange('auto-cover-config');
+    return next;
+}
+
+/* ---------------- Engine rules & transparency center (Batch 2) ---------------- */
+
+export function defaultEngineRules() {
+    return {
+        atMaxDepth: 2,
+        atInsertLang: 'zh',
+        atSlotSmartMatch: true,
+        atAutoApplyCharLora: true,
+        softWeightDecay: 0.6,
+        bulkCategoryThreshold: 3000,
+        undoMaxSteps: 15,
+        thumbMaxWidth: 320,
+        thumbQuality: 0.78,
+    };
+}
+
+export function normalizeEngineRules(input) {
+    const def = defaultEngineRules();
+    const src = isPlainObject(input) ? input : {};
+    const rawDepth = Number(src.atMaxDepth);
+    const rawDecay = Number(src.softWeightDecay);
+    const rawBulk = Number(src.bulkCategoryThreshold);
+    const rawUndo = Number(src.undoMaxSteps);
+    const rawWidth = Number(src.thumbMaxWidth);
+    const rawQual = Number(src.thumbQuality);
+    return {
+        atMaxDepth: Number.isFinite(rawDepth) ? Math.max(1, Math.min(3, Math.round(rawDepth))) : def.atMaxDepth,
+        atInsertLang: src.atInsertLang === 'en' ? 'en' : 'zh',
+        atSlotSmartMatch: src.atSlotSmartMatch !== false,
+        atAutoApplyCharLora: src.atAutoApplyCharLora !== false,
+        softWeightDecay: Number.isFinite(rawDecay) ? Math.max(0.1, Math.min(2.0, Math.round(rawDecay * 100) / 100)) : def.softWeightDecay,
+        bulkCategoryThreshold: Number.isFinite(rawBulk) ? Math.max(500, Math.min(10000, Math.round(rawBulk))) : def.bulkCategoryThreshold,
+        undoMaxSteps: Number.isFinite(rawUndo) ? Math.max(10, Math.min(50, Math.round(rawUndo))) : def.undoMaxSteps,
+        thumbMaxWidth: Number.isFinite(rawWidth) ? Math.max(200, Math.min(640, Math.round(rawWidth))) : def.thumbMaxWidth,
+        thumbQuality: Number.isFinite(rawQual) ? Math.max(0.5, Math.min(0.95, Math.round(rawQual * 100) / 100)) : def.thumbQuality,
+    };
+}
+
+export function getEngineRules() {
+    const settings = getSettings();
+    if (!settings) return defaultEngineRules();
+    if (!isPlainObject(settings.engineRules)) {
+        settings.engineRules = defaultEngineRules();
+    }
+    return normalizeEngineRules(settings.engineRules);
+}
+
+export function saveEngineRules(patch = {}) {
+    const settings = getSettings();
+    const current = normalizeEngineRules(settings.engineRules);
+    const next = normalizeEngineRules({
+        ...current,
+        ...(isPlainObject(patch) ? patch : {}),
+    });
+    settings.engineRules = next;
+    saveSettingsSoon();
+    notifySettingsChange('engine-rules');
+    return next;
+}
+
+export function resetAllEngineRules() {
+    const settings = getSettings();
+    settings.engineRules = defaultEngineRules();
+    settings.autoCoverConfig = defaultAutoCoverConfig();
+    settings.extractPrefs = normalizeExtractPrefs({
+        ...normalizeExtractPrefs(settings.extractPrefs),
+        dedupSwitches: {
+            promptOverlap: true,
+            charSignature: true,
+            outfitComboSubset: true,
+            sceneAtmosphere: true,
+        },
+        dedupConfig: normalizeDedupConfig(null),
+        dedupMode: 'balanced',
+    });
+    if (isPlainObject(settings.ui)) {
+        settings.ui.atReplaceEnabled = true;
+        settings.ui.directorSoloLock = false;
+        settings.ui.smartSlotByCategory = true;
+    }
+    saveSettingsSoon();
+    notifySettingsChange('engine-rules-reset');
+    return {
+        engineRules: settings.engineRules,
+        autoCoverConfig: settings.autoCoverConfig,
+        extractPrefs: settings.extractPrefs,
+    };
 }
 
 /**
@@ -392,11 +840,16 @@ function buildDefaultSettings() {
             editMode: false,
             glossaryCollapsed: false,
             wardrobeTab: 'characters',
+            wardrobeAssetTab: 'outfits',
+            wardrobeCharsCollapsed: false,
+            wardrobeAssetsCollapsed: false,
+            wardrobeQuickCollapsed: false,
             outfitSourceTab: 'closet',
             activeCharacterId: '',
             characterGenderFilter: 'all',
             characterStyleFilter: 'all',
             characterCardScope: 'current',
+            characterSourceFilter: 'all',
             storyPromptStyle: 'moss',
             storyPromptAutoCharacter: true,
             storyPromptAutoOutfit: false,
@@ -412,10 +865,17 @@ function buildDefaultSettings() {
             smartSlotByCategory: true,
             lastSeed: -1,
             lockLastSeed: false,
+            seedMode: 'random',
+            fixedSeed: '',
+            seedBookmarks: [],
             sceneRandomMagic: false,
             sceneRandomNsfw: false,
         },
         extractPrefs: normalizeExtractPrefs(null),
+        aiAssistantPrefs: normalizeAiAssistantPrefs(null),
+        autoStorySync: normalizeAutoStorySync(null),
+        autoCoverConfig: defaultAutoCoverConfig(),
+        engineRules: defaultEngineRules(),
         draft: {
             text: '',
         },
@@ -543,6 +1003,16 @@ export function initSettings({ force = false } = {}) {
     merged.customKeywords = normalizeCustomKeywords(current?.customKeywords ?? merged.customKeywords);
     merged.chatIllustration = normalizeChatIllustrationSettings(current?.chatIllustration ?? merged.chatIllustration);
     merged.extractPrefs = normalizeExtractPrefs(current?.extractPrefs ?? merged.extractPrefs);
+    merged.aiAssistantPrefs = normalizeAiAssistantPrefs(current?.aiAssistantPrefs ?? merged.aiAssistantPrefs);
+    merged.autoStorySync = normalizeAutoStorySync(current?.autoStorySync ?? merged.autoStorySync);
+    merged.autoCoverConfig = normalizeAutoCoverConfig(current?.autoCoverConfig ?? merged.autoCoverConfig);
+    merged.engineRules = normalizeEngineRules(current?.engineRules ?? merged.engineRules);
+    if (isPlainObject(merged.ui)) {
+        merged.ui.seedMode = normalizeSeedMode(current?.ui?.seedMode ?? merged.ui.seedMode, Boolean(current?.ui?.lockLastSeed ?? merged.ui.lockLastSeed));
+        merged.ui.lockLastSeed = merged.ui.seedMode === 'lock_last';
+        merged.ui.fixedSeed = normalizeFixedSeed(current?.ui?.fixedSeed ?? merged.ui.fixedSeed);
+        merged.ui.seedBookmarks = normalizeSeedBookmarks(current?.ui?.seedBookmarks ?? merged.ui.seedBookmarks);
+    }
     const settings = ensureActiveReferences(merged);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
     ctx.extensionSettings[MODULE_NAME] = settings;
@@ -1586,6 +2056,8 @@ export function replaceSettings(nextSettings) {
     settings.customKeywords = normalizeCustomKeywords(nextSettings?.customKeywords ?? settings.customKeywords);
     settings.chatIllustration = normalizeChatIllustrationSettings(nextSettings?.chatIllustration ?? settings.chatIllustration);
     settings.extractPrefs = normalizeExtractPrefs(nextSettings?.extractPrefs ?? settings.extractPrefs);
+    settings.aiAssistantPrefs = normalizeAiAssistantPrefs(nextSettings?.aiAssistantPrefs ?? settings.aiAssistantPrefs);
+    settings.autoStorySync = normalizeAutoStorySync(nextSettings?.autoStorySync ?? settings.autoStorySync);
     if (isPlainObject(settings.profiles)) {
         const normalizedProfiles = {};
         for (const [id, profile] of Object.entries(settings.profiles)) {

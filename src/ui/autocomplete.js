@@ -5,7 +5,7 @@
  * fixed-prompt textareas, including caret coordinate measurement and keyboard
  * navigation. Mixed into PromptStudioApp.prototype via Object.assign.
  */
-import { saveDraftText } from '../profileManager.js';
+import { saveDraftText, getEngineRules } from '../profileManager.js';
 import { parsePrompt } from '../promptParser.js';
 import { analyzeCompletion, searchTags, applyCompletion } from '../tagAutocomplete.js';
 import {
@@ -41,6 +41,15 @@ export const autocompleteMethods = {
         }, Math.max(0, Number(delay) || 0));
     },
 
+    revokeAutocompleteThumbUrls() {
+        const urls = this.ac?.thumbUrls;
+        if (!Array.isArray(urls) || !urls.length) return;
+        for (const u of urls) {
+            try { URL.revokeObjectURL(u); } catch {}
+        }
+        urls.length = 0;
+    },
+
     closeAutocomplete() {
         const ac = this.ac;
         if (!ac) return;
@@ -48,11 +57,14 @@ export const autocompleteMethods = {
             clearTimeout(ac.timer);
             ac.timer = null;
         }
+        this.revokeAutocompleteThumbUrls();
         ac.open = false;
         ac.items = [];
         ac.index = 0;
         ac.target = null;
         ac.context = null;
+        ac.manualCatLock = false;
+        ac.lastSlotTarget = '';
         if (ac.el) {
             ac.el.hidden = true;
             const list = ac.el.querySelector('.cps-ac-list');
@@ -84,6 +96,7 @@ export const autocompleteMethods = {
             const catBtn = event.target.closest('[data-ac-cat]');
             if (catBtn) {
                 this.ac.atCategory = catBtn.dataset.acCat || 'all';
+                this.ac.manualCatLock = true;
                 if (this.ac.target) this.updateAutocomplete(this.ac.target);
                 return;
             }
@@ -175,8 +188,36 @@ export const autocompleteMethods = {
             const atInfo = analyzeAtCompletion(text, caret);
             if (atInfo.active) {
                 const index = this.getAtIndex ? this.getAtIndex() : null;
+                const rules = getEngineRules();
+                const smartMatch = rules.atSlotSmartMatch !== false;
+                const rawSlot = target.id === 'cps-slot-character' ? 'character'
+                    : target.id === 'cps-slot-outfit' ? 'outfit'
+                        : target.id === 'cps-slot-scene' ? 'scene'
+                            : 'editor';
+                const slotContext = smartMatch ? rawSlot : 'editor';
+                if (!this.ac.manualCatLock || this.ac.lastSlotTarget !== target.id) {
+                    this.ac.lastSlotTarget = target.id;
+                    this.ac.manualCatLock = false;
+                    this.ac.atCategory = !smartMatch ? 'all'
+                        : slotContext === 'character' ? 'character'
+                            : slotContext === 'outfit' ? 'outfit'
+                                : 'all';
+                }
                 const activeCat = this.ac.atCategory || 'all';
-                const atItems = index ? searchAtEntries(index, atInfo.query, { limit: 30, category: activeCat }) : [];
+                const recommendedOutfitIds = [];
+                if (slotContext === 'outfit') {
+                    const activeCharId = this.pendingClassifyCharacterIds?.[0]
+                        || this.directorSlots?.actors?.[0]?.characterId
+                        || this.uiState?.().activeCharacterId
+                        || '';
+                    const activeChar = activeCharId ? (this.characters || []).find((c) => c.id === activeCharId) : null;
+                    if (Array.isArray(activeChar?.recommendedOutfitIds)) {
+                        recommendedOutfitIds.push(...activeChar.recommendedOutfitIds);
+                    }
+                }
+                const atItems = index
+                    ? searchAtEntries(index, atInfo.query, { limit: 30, category: activeCat, slotContext, recommendedOutfitIds })
+                    : [];
                 if (atItems.length || activeCat !== 'all') {
                     this.ac.open = true;
                     this.ac.mode = 'at';
@@ -218,6 +259,8 @@ export const autocompleteMethods = {
         const ac = this.ac;
         const el = this.ensureAutocompletePopup();
         if (!el) return;
+        this.revokeAutocompleteThumbUrls();
+        if (!Array.isArray(ac.thumbUrls)) ac.thumbUrls = [];
         el.hidden = false;
         const catsEl = el.querySelector('[data-ac-cats]');
         const list = el.querySelector('.cps-ac-list');
@@ -228,12 +271,33 @@ export const autocompleteMethods = {
                 catsEl.innerHTML = AT_CATEGORY_FILTERS.map((cat) => `
                     <button type="button" class="cps-ac-at-cat ${activeCat === cat.id ? 'is-active' : ''}" data-ac-cat="${cat.id}" role="tab" aria-selected="${activeCat === cat.id ? 'true' : 'false'}">${htmlValue(cat.label)}</button>`).join('');
             }
+            const catIcon = (kind) => {
+                if (kind === 'character') return 'fa-user';
+                if (kind === 'outfit' || kind === 'outfit_combo') return 'fa-shirt';
+                if (kind === 'pose') return 'fa-person-running';
+                if (kind === 'scene') return 'fa-clapperboard';
+                if (kind === 'full_combo') return 'fa-layer-group';
+                return 'fa-at';
+            };
             list.innerHTML = ac.items.length
-                ? ac.items.map((item, index) => `
+                ? ac.items.map((item, index) => {
+                    const primary = item.primaryAlias || item.alias || '';
+                    const secondary = item.secondaryAlias || '';
+                    let thumbHtml = `<span class="cps-ac-thumb cps-ac-thumb-icon" aria-hidden="true"><i class="fa-solid ${catIcon(item.kind)}"></i></span>`;
+                    if (item.coverBlob instanceof Blob) {
+                        try {
+                            const url = URL.createObjectURL(item.coverBlob);
+                            ac.thumbUrls.push(url);
+                            thumbHtml = `<img class="cps-ac-thumb" src="${htmlValue(url)}" alt="" loading="lazy">`;
+                        } catch {}
+                    }
+                    const subHtml = secondary ? `<span class="cps-ac-sub">(${htmlValue(secondary)})</span>` : '';
+                    return `
                     <div class="cps-ac-row cps-ac-row-at ${index === ac.index ? 'is-active' : ''}" role="option" aria-selected="${index === ac.index ? 'true' : 'false'}" data-ac-index="${index}">
-                        <span class="cps-ac-en"><b>@${htmlValue(item.alias)}</b></span>
+                        <span class="cps-ac-at-main">${thumbHtml}<span class="cps-ac-en"><b>@${htmlValue(primary)}</b>${subHtml}</span></span>
                         <span class="cps-ac-zh">${item.pinned ? '★ ' : ''}${htmlValue(item.categoryLabel || item.category || '')}</span>
-                    </div>`).join('')
+                    </div>`;
+                }).join('')
                 : '<div class="cps-ac-empty">该分类下暂无匹配的 @ 词条</div>';
         } else {
             if (catsEl) {
@@ -331,7 +395,11 @@ export const autocompleteMethods = {
         }
         let result;
         if (mode === 'at') {
-            const applied = applyAtCompletion(target.value, ctx, entry.alias);
+            const insertLang = getEngineRules().atInsertLang || 'zh';
+            const chosenAlias = insertLang === 'en' && entry.secondaryAlias
+                ? entry.secondaryAlias
+                : (entry.primaryAlias || entry.alias);
+            const applied = applyAtCompletion(target.value, ctx, chosenAlias);
             result = { changed: true, text: applied.text, caret: applied.caret };
         } else {
             const caret = typeof target.selectionStart === 'number' ? target.selectionStart : (target.value || '').length;

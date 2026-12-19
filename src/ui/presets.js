@@ -111,10 +111,10 @@ export const presetMethods = {
         }).join('');
     },
 
-    async loadFullCombo(id) {
+    async loadFullCombo(id, options = {}) {
         const combo = (this.fullCombos || []).find((item) => item.id === id);
         if (!combo) return;
-        await this.applyFullCombo?.(combo);
+        await this.applyFullCombo?.(combo, options);
         this.renderSidebar();
         if (this.isMobileViewport?.() && this.mobileSidebarOpen) {
             this.mobileSidebarOpen = false;
@@ -144,8 +144,11 @@ export const presetMethods = {
         });
         if (!confirmed) return;
         await deleteFullCombo(id);
+        this.presetSelectedSet?.('fullCombo')?.delete(id);
+        this.expandedPresetPreviewKeys?.delete?.(`fullCombo:${id}`);
         this.fullCombos = await getFullCombos();
         this.renderSidebar();
+        if (this.uiState?.().activeTab === 'wardrobe') this.renderWardrobe?.();
         toast('完整搭配已删除。', 'success');
     },
 

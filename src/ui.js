@@ -69,6 +69,10 @@ import {
     saveActiveProfileNow,
     getExtractPrefs,
     saveExtractPrefs,
+    normalizeSeedMode,
+    normalizeFixedSeed,
+    getAutoCoverConfig,
+    getEngineRules,
     makeId,
     deepClone,
 } from './profileManager.js';
@@ -103,10 +107,14 @@ import {
     saveOutfits,
     deleteOutfit,
     getOutfitCombos,
+    saveOutfitCombo,
     getPosePresets,
+    savePosePreset,
     migrateLegacyActionScenePresets,
     getFullCombos,
+    saveFullCombo,
     getScenePresets,
+    saveScenePreset,
 } from './db.js';
 import {
     parseImportText,
@@ -310,6 +318,7 @@ import {
     fileSafeName,
     clamp,
     createImageThumbnail,
+    setDefaultThumbnailOptions,
 } from './uiKit.js';
 import {
     CJK_RE,
@@ -346,6 +355,7 @@ import { applySoloShield, classifyTagSlotByCategory } from './directorEngine.js'
 import { imageActionMethods, bindUnifiedImageGestures } from './imageActions.js';
 import { chatIllustrationMethods } from './chatIllustration.js';
 import { aiAssistantMethods } from './ui/aiAssistant.js';
+import { autoStorySyncMethods } from './autoStorySync.js';
 import { DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT } from './defaultData.js';
 
 let activeApp = null;
@@ -422,6 +432,9 @@ export class PromptStudioApp {
         this.profileDirty = false;
         this.historyFilter = 'all';
         this.mixOutfitIds = new Set();
+        this.selectedCharacterIds = new Set();
+        this.selectedPresetIds = {};
+        this.expandedPresetPreviewKeys = new Set();
         this.mixPreviewCollapsed = false;
         this.mixPreviewForcedOpen = false;
         this.expandedOutfitPromptIds = new Set();
@@ -432,6 +445,9 @@ export class PromptStudioApp {
         this.libraryOutfitQuery = '';
         this.libraryOutfitLimit = 120;
         this.extractState = null;
+        this.extractSession = null;
+        this.autoStorySyncBusy = false;
+        this.autoStorySyncCounter = 0;
         this.aiModelMenuOpen = false;
         this.aiModelQuery = '';
         this.aiModelsLoading = false;
@@ -473,6 +489,8 @@ export class PromptStudioApp {
         if (this.bootPromise) return this.bootPromise;
         this.bootPromise = (async () => {
             this.settings = initSettings();
+            const bootRules = getEngineRules();
+            setDefaultThumbnailOptions({ maxWidth: bootRules.thumbMaxWidth, quality: bootRules.thumbQuality });
             this.activeStCard = getActiveStCardInfo();
             let dbError = null;
             try {
@@ -666,6 +684,7 @@ export class PromptStudioApp {
         this.unbindStCardEvents = null;
         this.destroyChatIllustrationHost?.();
         this.destroyAiAssistantDrawer?.();
+        this.destroyAutoStorySync?.();
         if (this.onDocumentPointerDown) document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
         if (this.onWindowResize) window.removeEventListener('resize', this.onWindowResize);
         this.queue?.destroy?.();
@@ -743,6 +762,7 @@ export class PromptStudioApp {
         window.addEventListener('resize', this.onWindowResize);
         this.activeStCard = getActiveStCardInfo();
         this.unbindStCardEvents = subscribeStCardChanges(() => this.handleStCardChanged());
+        this.initAutoStorySync?.();
         this.applyTheme();
         this.wasMobileViewport = this.isMobileViewport();
         this.applyShellState();
@@ -1054,8 +1074,20 @@ export class PromptStudioApp {
         const currentHeight = Number(activeProfile?.gen?.height || 1216);
         const matchedSize = sizes.find((s) => Number(s.width) === currentWidth && Number(s.height) === currentHeight);
         const ui = this.uiState();
-        const lockSeed = Boolean(ui.lockLastSeed);
-        const lastSeed = ui.lastSeed ? String(ui.lastSeed) : '';
+        const seedMode = normalizeSeedMode(ui.seedMode, Boolean(ui.lockLastSeed));
+        const lastSeed = Number.isInteger(Number(ui.lastSeed)) && Number(ui.lastSeed) >= 0 ? String(ui.lastSeed) : '';
+        const fixedSeed = normalizeFixedSeed(ui.fixedSeed);
+        const isLockedMode = seedMode === 'lock_last' || (seedMode === 'fixed' && Boolean(fixedSeed));
+        const seedLabel = seedMode === 'fixed' && fixedSeed
+            ? `📌 固定 ${fixedSeed.slice(0, 8)}${fixedSeed.length > 8 ? '…' : ''}`
+            : seedMode === 'lock_last'
+                ? (lastSeed ? `🔒 锁上次 (${lastSeed.slice(0, 6)}…)` : '🔒 锁上次')
+                : '🎲 随机';
+        const seedTitle = seedMode === 'fixed' && fixedSeed
+            ? `当前固定种子 ${fixedSeed}，点击打开种子管理与收藏夹`
+            : seedMode === 'lock_last'
+                ? `已锁定上次种子 ${lastSeed || '（尚无上次种子）'}，点击打开种子管理与收藏夹`
+                : '当前随机种子，点击打开种子管理与收藏夹';
         bar.innerHTML = `
             <select class="cps-qp-select" data-select-action="quick-profile-select" title="快速切换出图配置档案" aria-label="切换配置档案">
                 ${profiles.map((p) => `<option value="${htmlValue(p.id)}" ${p.id === activeProfile?.id ? 'selected' : ''}>${htmlValue(p.name || '未命名')}</option>`).join('')}
@@ -1064,9 +1096,8 @@ export class PromptStudioApp {
                 ${!matchedSize ? `<option value="" selected>${currentWidth}×${currentHeight}</option>` : ''}
                 ${sizes.map((s) => `<option value="${htmlValue(s.id)}" ${matchedSize?.id === s.id ? 'selected' : ''}>${htmlValue(s.label || `${s.width}×${s.height}`)}</option>`).join('')}
             </select>
-            <button type="button" class="cps-qp-seed-btn ${lockSeed ? 'is-locked' : ''}" data-action="quick-seed-toggle" title="${lockSeed ? `已锁定上次种子 ${lastSeed || '（尚无上次种子，下次出图后锁定）'}，点击切回随机` : '当前随机种子，点击锁定上次出图种子'}">
-                <i class="fa-solid ${lockSeed ? 'fa-lock' : 'fa-dice'}" aria-hidden="true"></i>
-                <span>${lockSeed ? (lastSeed ? `锁 ${lastSeed.slice(0, 8)}` : '锁上次') : '随机'}</span>
+            <button type="button" class="cps-qp-seed-btn ${isLockedMode ? 'is-locked' : ''}" data-action="quick-seed-toggle" title="${htmlValue(seedTitle)}">
+                <span>${htmlValue(seedLabel)}</span>
             </button>`;
     }
 
@@ -1849,6 +1880,7 @@ export class PromptStudioApp {
         body.innerHTML = `
             <div class="cps-result-meta">
                 <span class="cps-pill cps-pill-accent">seed ${htmlValue(record.seed)}</span>
+                ${Number.isInteger(Number(record.seed)) && Number(record.seed) >= 0 ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs cps-seed-fav-btn" data-action="result-bookmark-seed" title="收藏当前种子到种子收藏夹"><i class="fa-solid fa-star"></i>收藏种子</button>` : ''}
                 <span class="cps-pill">${htmlValue(record.gen?.width || '?')} × ${htmlValue(record.gen?.height || '?')}</span>
                 <span class="cps-pill">${htmlValue(record.gen?.steps || '?')} 步 · CFG ${htmlValue(record.gen?.cfg || '?')}</span>
                 <span class="cps-pill">${htmlValue(record.workflowName || '工作流')}</span>
@@ -1886,32 +1918,40 @@ export class PromptStudioApp {
                     ${record.warnings?.length ? `<div class="cps-inline-warning">${record.warnings.map((warning) => `<span>${htmlValue(warning)}</span>`).join('')}</div>` : ''}
                 </div>
             </div>`;
+        const fallbackRes = this.previewResult;
         bindUnifiedImageGestures(body, {
             selector: '.cps-result-image',
             onTap: (imgWrap) => {
+                const liveRes = this.previewResult || fallbackRes;
+                const liveRec = liveRes?.record || record;
+                const liveImages = (liveRes?.images || images).filter(Boolean);
                 const idx = Number(imgWrap.dataset.previewIndex) || 0;
                 this.openUnifiedLightbox({
-                    items: images.map((img, i) => ({
-                        historyId: record.id,
-                        record,
+                    items: liveImages.map((img, i) => ({
+                        historyId: liveRec.id,
+                        record: liveRec,
                         blob: img?.blob || img?.thumbBlob,
-                        caption: `${record.workflowName || '出图'} · seed ${record.seed} (${i + 1}/${images.length})`,
+                        caption: `${liveRec.workflowName || '出图'} · seed ${liveRec.seed} (${i + 1}/${liveImages.length})`,
                     })),
                     index: idx,
                     onChanged: () => this.afterHistoryMutated?.(),
                 });
             },
             onLongPress: () => {
+                const liveRes = this.previewResult || fallbackRes;
+                const liveRec = liveRes?.record || record;
                 this.openQuickImageEditDrawer({
-                    historyId: record.id,
-                    record,
+                    historyId: liveRec.id,
+                    record: liveRec,
                     onChanged: () => this.afterHistoryMutated?.(),
                 });
             },
             onDelete: () => {
+                const liveRes = this.previewResult || fallbackRes;
+                const liveRec = liveRes?.record || record;
                 this.instantDeleteImageFlow({
-                    historyId: record.id,
-                    record,
+                    historyId: liveRec.id,
+                    record: liveRec,
                     onChanged: () => {
                         this.previewResult = null;
                         this.revokePreviewUrls();
@@ -2090,7 +2130,7 @@ export class PromptStudioApp {
         if (!targetEl) return;
         if (targetEl.closest?.('.cps-sheet-wrap')) return;
         const isPopoverTrigger = Boolean(targetEl.closest?.(
-            '.cps-dir-popover, .cps-sheet-wrap, [data-action^="director-"], [data-action="toggle-at-replace"], [data-action="open-at-keywords"], [data-action="at-hit-popover"], [data-action="library-mobile-menu"], [data-action="story-prompt-open"], [data-action="open-full-combos"]'
+            '.cps-dir-popover, .cps-sheet-wrap, [data-action^="director-"], [data-action="toggle-at-replace"], [data-action="open-at-keywords"], [data-action="at-hit-popover"], [data-action="library-mobile-menu"], [data-action="story-prompt-open"], [data-action="open-full-combos"], [data-action="quick-seed-toggle"]'
         ));
         if (this.directorPopoverEl && !isPopoverTrigger) {
             this.closeDirectorPopover();
@@ -2289,7 +2329,20 @@ export class PromptStudioApp {
                 const val = target.type === 'checkbox' ? Boolean(target.checked) : target.value;
                 saveChatIllustrationSettings({ [key]: val });
                 this.updateChatIllustHeaderToggle?.();
-                if (key === 'enabled') this.renderSettings({ preserveScroll: true });
+                if (key === 'countMode') {
+                    this.renderSettings({ preserveScroll: true });
+                } else if (key === 'enabled') {
+                    if (val) this.remountAllChatIllustrations?.();
+                    this.renderSettings({ preserveScroll: true });
+                }
+            }
+            return;
+        }
+        if (target.matches?.('[data-ass-bind]')) {
+            const key = target.dataset.assBind;
+            if (key) {
+                const val = target.type === 'checkbox' ? Boolean(target.checked) : target.value;
+                this.saveAutoStorySyncField?.(key, val);
             }
             return;
         }
@@ -2734,10 +2787,20 @@ export class PromptStudioApp {
                 this.renderSidebar();
                 return;
             }
+            case 'wardrobe-toggle-chars': {
+                setUiState({ wardrobeCharsCollapsed: !this.uiState().wardrobeCharsCollapsed });
+                this.renderWardrobe();
+                return;
+            }
+            case 'wardrobe-toggle-assets': {
+                setUiState({ wardrobeAssetsCollapsed: !this.uiState().wardrobeAssetsCollapsed });
+                this.renderWardrobe();
+                return;
+            }
             case 'wardrobe-tab': {
                 const raw = el.dataset.tab;
-                const tab = ['characters', 'outfits', 'poses', 'scenes', 'fullCombos'].includes(raw) ? raw : 'characters';
-                setUiState({ wardrobeTab: tab });
+                const tab = ['outfits', 'poses', 'scenes', 'fullCombos'].includes(raw) ? raw : 'outfits';
+                setUiState({ wardrobeAssetTab: tab, wardrobeTab: tab, wardrobeAssetsCollapsed: false });
                 this.renderWardrobe();
                 return;
             }
@@ -2748,6 +2811,66 @@ export class PromptStudioApp {
                 this.renderWardrobe();
                 return;
             }
+            case 'character-select-toggle': {
+                const id = el.dataset.id || '';
+                if (!id) return;
+                if (!this.selectedCharacterIds) this.selectedCharacterIds = new Set();
+                if (this.selectedCharacterIds.has(id)) this.selectedCharacterIds.delete(id);
+                else this.selectedCharacterIds.add(id);
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-select-clear':
+                this.selectedCharacterIds?.clear?.();
+                this.renderWardrobe();
+                return;
+            case 'character-card-write':
+                return this.characterWriteToSlotFlow([el.dataset.id || ''], el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'character-batch-write':
+                return this.characterWriteToSlotFlow(Array.from(this.selectedCharacterIds || []), el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'character-batch-delete':
+                return this.characterBatchDeleteFlow();
+            case 'preset-select-toggle': {
+                const kind = el.dataset.kind || '';
+                const id = el.dataset.id || '';
+                if (!kind || !id) return;
+                const set = this.presetSelectedSet(kind);
+                if (set.has(id)) set.delete(id);
+                else set.add(id);
+                this.renderWardrobe();
+                return;
+            }
+            case 'preset-select-clear': {
+                const kind = el.dataset.kind || '';
+                if (kind) this.presetSelectedSet(kind).clear();
+                this.renderWardrobe();
+                return;
+            }
+            case 'preset-prompt-preview': {
+                const kind = el.dataset.kind || '';
+                const id = el.dataset.id || '';
+                if (!kind || !id) return;
+                if (!this.expandedPresetPreviewKeys) this.expandedPresetPreviewKeys = new Set();
+                const key = `${kind}:${id}`;
+                if (this.expandedPresetPreviewKeys.has(key)) this.expandedPresetPreviewKeys.delete(key);
+                else this.expandedPresetPreviewKeys.add(key);
+                this.renderWardrobe();
+                return;
+            }
+            case 'preset-prompt-copy': {
+                const text = this.presetPromptTextByKind(el.dataset.kind || '', el.dataset.id || '');
+                if (!text) {
+                    toast('没有可复制的提示词。', 'info');
+                    return;
+                }
+                await copyText(text);
+                toast('已复制预设提示词。', 'success');
+                return;
+            }
+            case 'preset-batch-write':
+                return this.presetBatchWriteFlow(el.dataset.kind || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'preset-batch-delete':
+                return this.presetBatchDeleteFlow(el.dataset.kind || '');
             case 'outfit-combo-new':
                 this.openOutfitComboDialog('');
                 return;
@@ -2755,7 +2878,7 @@ export class PromptStudioApp {
                 this.openOutfitComboDialog(el.dataset.id || '');
                 return;
             case 'outfit-combo-write':
-                return this.outfitComboWriteFlow(el.dataset.id || '');
+                return this.outfitComboWriteFlow(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
             case 'outfit-combo-delete':
                 return this.deleteOutfitComboFlow(el.dataset.id || '');
             case 'pose-preset-new':
@@ -2765,7 +2888,7 @@ export class PromptStudioApp {
                 this.openPosePresetDialog(el.dataset.id || '');
                 return;
             case 'pose-preset-write':
-                return this.posePresetWriteFlow(el.dataset.id || '');
+                return this.posePresetWriteFlow(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
             case 'pose-preset-delete':
                 return this.deletePosePresetFlow(el.dataset.id || '');
             case 'pose-cat-filter':
@@ -2780,7 +2903,7 @@ export class PromptStudioApp {
                 this.openScenePresetDialog(el.dataset.id || '');
                 return;
             case 'scene-preset-write':
-                return this.scenePresetWriteFlow(el.dataset.id || '');
+                return this.scenePresetWriteFlow(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
             case 'scene-preset-delete':
                 return this.deleteScenePresetFlow(el.dataset.id || '');
             case 'scene-cat-filter':
@@ -2816,6 +2939,34 @@ export class PromptStudioApp {
             case 'character-style-filter': {
                 setUiState({ characterStyleFilter: el.dataset.value || 'all' });
                 this.renderWardrobe();
+                return;
+            }
+            case 'character-source-filter': {
+                const raw = String(el.dataset.value || 'all');
+                const valid = ['all', 'current', 'tag', 'story_wb'].includes(raw) ? raw : 'all';
+                setUiState({ characterSourceFilter: valid });
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-bind-current': {
+                const id = el.dataset.id || '';
+                const info = this.activeStCard || getActiveStCardInfo();
+                if (!info.cardKey) {
+                    toast('请先在酒馆里打开一张角色卡。', 'info');
+                    return;
+                }
+                const target = (this.characters || []).find((c) => c.id === id);
+                if (!target) return;
+                const updated = normalizeCharacter({
+                    ...target,
+                    boundCardKey: info.cardKey,
+                    boundCardName: info.cardName || '',
+                    updatedAt: new Date().toISOString(),
+                });
+                await saveCharacters([updated]);
+                await this.reloadWardrobeData();
+                this.renderWardrobe();
+                toast(`已将「${updated.name}」归入当前卡「${info.cardName || info.cardKey}」。`, 'success');
                 return;
             }
             case 'character-card-scope': {
@@ -3065,6 +3216,7 @@ export class PromptStudioApp {
                 const cur = getChatIllustrationSettings();
                 const next = saveChatIllustrationSettings({ enabled: !cur.enabled });
                 this.updateChatIllustHeaderToggle?.();
+                if (next.enabled) this.remountAllChatIllustrations?.();
                 if (this.uiState().activeTab === 'settings') this.renderSettings({ preserveScroll: true });
                 toast(next.enabled ? '已开启聊天自然插图。' : '已关闭聊天自然插图（不占用任何消息流资源）。', 'info');
                 return;
@@ -3082,7 +3234,7 @@ export class PromptStudioApp {
             }
             case 'ci-insert-var': {
                 const token = el.dataset.var || '';
-                const ta = this.root?.querySelector('#cps-ci-user-prompt');
+                const ta = this.root?.querySelector('#cps-ci-user');
                 if (ta && token) {
                     const start = ta.selectionStart ?? ta.value.length;
                     const end = ta.selectionEnd ?? ta.value.length;
@@ -3093,12 +3245,17 @@ export class PromptStudioApp {
                 }
                 return;
             }
-            case 'quick-seed-toggle': {
-                const nextLock = !Boolean(this.uiState().lockLastSeed);
-                this.saveUi({ lockLastSeed: nextLock });
-                this.renderQuickParamsBar();
-                toast(nextLock ? (this.uiState().lastSeed ? `已锁定上次种子 ${this.uiState().lastSeed}。` : '已开启锁上次种子（下次出图后锁定）。') : '已切回随机种子。', 'info');
-                return;
+            case 'auto-story-sync-toggle':
+                return this.toggleAutoStorySync?.();
+            case 'auto-story-sync-scan':
+                return this.runAutoStorySyncScan?.({ manual: true });
+            case 'quick-seed-toggle':
+                return this.openSeedPopover?.(el);
+            case 'result-bookmark-seed': {
+                const rec = this.previewResult?.record;
+                if (!rec) return;
+                const sizeText = rec.gen?.width && rec.gen?.height ? `${rec.gen.width}×${rec.gen.height}` : '';
+                return this.bookmarkSeedFlow?.({ seed: rec.seed, profileName: rec.profileName || '', size: sizeText });
             }
             case 'result-set-char-cover':
                 return this.setImageAsCoverFlow?.({
@@ -3182,7 +3339,7 @@ export class PromptStudioApp {
                 if (this.uiState().sidebarPresetTab === 'full') return this.directorSaveFullComboFlow();
                 return this.createEditorPresetFlow();
             case 'full-combo-load':
-                return this.loadFullCombo(el.dataset.id);
+                return this.loadFullCombo(el.dataset.id, { mode: el.dataset.mode === 'append' ? 'append' : 'replace' });
             case 'full-combo-rename':
                 return this.renameFullComboFlow(el.dataset.id);
             case 'full-combo-delete':
@@ -5559,8 +5716,15 @@ export class PromptStudioApp {
         const steps = Math.round(Number(gen.steps) || 0);
         const cfg = Number(gen.cfg);
         let rawSeed = options.overrideSeed !== undefined ? Number(options.overrideSeed) : Number(gen.seed);
-        if (options.overrideSeed === undefined && !isOutfitOnly && this.uiState().lockLastSeed && Number.isInteger(Number(this.uiState().lastSeed)) && Number(this.uiState().lastSeed) >= 0) {
-            rawSeed = Number(this.uiState().lastSeed);
+        if (options.overrideSeed === undefined && !isOutfitOnly) {
+            const uiSeed = this.uiState();
+            const seedMode = normalizeSeedMode(uiSeed.seedMode, Boolean(uiSeed.lockLastSeed));
+            const fixedSeedStr = normalizeFixedSeed(uiSeed.fixedSeed);
+            if (seedMode === 'fixed' && fixedSeedStr) {
+                rawSeed = Number(fixedSeedStr);
+            } else if (seedMode === 'lock_last' && Number.isInteger(Number(uiSeed.lastSeed)) && Number(uiSeed.lastSeed) >= 0) {
+                rawSeed = Number(uiSeed.lastSeed);
+            }
         }
         if (isOutfitOnly && options.regenerate) rawSeed = -1;
         if (!Number.isInteger(rawSeed) || rawSeed < -1) throw new Error('种子必须是 -1 或非负整数。');
@@ -5581,11 +5745,13 @@ export class PromptStudioApp {
             ? this.resolveEditorPromptWithAt(rawEditorSource)
             : { text: rawEditorSource, matchedCharacterIds: [] };
         const effectiveEditorText = atExpanded.text || rawEditorSource;
+        const explicitCharacterIds = (Array.isArray(options.characterIds) ? options.characterIds : (this.pendingClassifyCharacterIds || [])).map(String).filter((id) => Boolean(this.activeCharacter(id)));
         const classifySet = new Set([
-            ...(Array.isArray(options.characterIds) ? options.characterIds : (this.pendingClassifyCharacterIds || [])),
+            ...explicitCharacterIds,
             ...(atExpanded.matchedCharacterIds || []),
         ].map(String).filter((id) => Boolean(this.activeCharacter(id))));
         const classifyCharacterIds = Array.from(classifySet);
+        const loraCharacterIds = getEngineRules().atAutoApplyCharLora !== false ? classifyCharacterIds : explicitCharacterIds;
         const loraWarnings = [];
         let triggerResult = { matches: [], errors: [], enableLoraNames: [], replacedEditorText: '' };
         let loras = [];
@@ -5608,7 +5774,7 @@ export class PromptStudioApp {
             const editorTagsForGeneration = parsePrompt(triggerResult.replacedEditorText || effectiveEditorText);
             const enabledLoris = (profileSnapshot.loras || []).map((lora) => ({ ...lora }));
             // Character-bound LoRAs: auto-enabled when the character has the switch on.
-            for (const characterId of classifyCharacterIds) {
+            for (const characterId of loraCharacterIds) {
                 const character = this.activeCharacter(characterId);
                 if (!character || !character.autoApplyBoundLoras) continue;
                 for (const bound of character.boundLoras || []) {
@@ -5810,11 +5976,21 @@ export class PromptStudioApp {
             let savedRecord = record;
             let historyError = '';
             let imagesDropped = false;
+            let replacedHistoryId = '';
             try {
                 const saved = await addHistory(record);
                 savedRecord = saved.record;
                 imagesDropped = saved.imagesDropped;
                 if (imagesDropped) imageWarnings.push('浏览器配额不足，历史中的图片被省略；本次预览图仍可用。');
+                const replaceId = String(options.replaceHistoryId || '').trim();
+                if (replaceId && replaceId !== savedRecord?.id) {
+                    try {
+                        await deleteHistory(replaceId);
+                        replacedHistoryId = replaceId;
+                    } catch (replaceError) {
+                        console.warn('[CPS] replace history delete failed', replaceError);
+                    }
+                }
             } catch (error) {
                 historyError = error.message;
                 console.error('[CPS] history save failed', error);
@@ -5822,10 +5998,13 @@ export class PromptStudioApp {
             return {
                 record: savedRecord,
                 historyId: savedRecord?.id || '',
+                replacedHistoryId,
                 width,
                 height,
                 characterIds: savedRecord?.characterIds || [],
                 outfitIds: savedRecord?.outfitIds || [],
+                matchedPresetRefs: Array.isArray(atExpanded.matchedPresetRefs) ? atExpanded.matchedPresetRefs : [],
+                matchedOutfitIds: Array.isArray(atExpanded.matchedOutfitIds) ? atExpanded.matchedOutfitIds : [],
                 images,
                 positive: assembled.positive,
                 negative: assembled.negative,
@@ -5853,6 +6032,7 @@ export class PromptStudioApp {
             this.renderQuickParamsBar();
         }
         if (!result.historyError) this.historyCount += 1;
+        if (!result.historyError && result.replacedHistoryId) this.historyCount = Math.max(0, this.historyCount - 1);
         this.liveProgress = { stage: '出图完成', percent: 100, active: false, error: false, aborted: false };
         if (!isOutfitOnly && !silentPreview) {
             this.previewResult = result;
@@ -5891,6 +6071,9 @@ export class PromptStudioApp {
                 this.renderQuickWorkbench();
             }
         }
+        if (result?.images?.[0]?.blob && getAutoCoverConfig().enabled) {
+            await this.autoFillCoversFromAtRefs(result, options).catch((err) => console.warn('[CPS] autoFillCoversFromAtRefs failed', err));
+        }
         if (typeof options?.onSuccess === 'function') {
             try {
                 await options.onSuccess(result);
@@ -5898,6 +6081,91 @@ export class PromptStudioApp {
                 console.error('[CPS] generation onSuccess callback failed', callbackError);
             }
         }
+    }
+
+    async autoFillCoversFromAtRefs(result, options = {}) {
+        const cfg = getAutoCoverConfig();
+        if (!cfg.enabled) return [];
+        const blob = result?.images?.[0]?.blob;
+        if (!(blob instanceof Blob)) return [];
+        const refs = Array.isArray(result?.matchedPresetRefs) ? result.matchedPresetRefs : [];
+        if (!refs.length) return [];
+        const isOutfitOnly = options?.mode === 'outfit-only' || result?.record?.mode === 'outfit-only';
+        const historyId = String(result?.historyId || result?.record?.id || '');
+        const charCount = Array.isArray(result?.characterIds) ? result.characterIds.length : 0;
+
+        let thumbBlob = result?.images?.[0]?.thumbBlob || null;
+        if (!(thumbBlob instanceof Blob)) {
+            thumbBlob = await createImageThumbnail(blob).catch(() => null);
+        }
+
+        const hasAnyCover = (rec) => Boolean(rec && (rec.coverBlob || rec.coverThumbBlob || rec.previewBlob || rec.previewThumbBlob));
+        const filledAliases = [];
+        const seen = new Set();
+
+        const [chars, outfits, oCombos, poses, scenes, fCombos] = await Promise.all([
+            refs.some((r) => r.kind === 'character') ? getCharacters() : Promise.resolve([]),
+            refs.some((r) => r.kind === 'outfit') ? getOutfits() : Promise.resolve([]),
+            refs.some((r) => r.kind === 'outfit_combo') ? getOutfitCombos() : Promise.resolve([]),
+            refs.some((r) => r.kind === 'pose') ? getPosePresets() : Promise.resolve([]),
+            refs.some((r) => r.kind === 'scene') ? getScenePresets() : Promise.resolve([]),
+            refs.some((r) => r.kind === 'full_combo') ? getFullCombos() : Promise.resolve([]),
+        ]);
+
+        for (const ref of refs) {
+            if (!ref || !ref.kind || !ref.id) continue;
+            const key = `${ref.kind}:${ref.id}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            if (cfg.types?.[ref.kind] === false) continue;
+
+            if (ref.kind === 'character') {
+                if (cfg.soloOnlyForCharacter && charCount > 1) continue;
+                const rec = chars.find((c) => c.id === ref.id);
+                if (!rec || hasAnyCover(rec)) continue;
+                await saveCharacter({ ...rec, coverBlob: blob, coverThumbBlob: thumbBlob, coverHistoryId: historyId, updatedAt: Date.now() });
+                filledAliases.push(`@${ref.alias || rec.name}`);
+            } else if (ref.kind === 'outfit') {
+                if (cfg.outfitOnlyPure && !isOutfitOnly) continue;
+                const rec = outfits.find((o) => o.id === ref.id);
+                if (!rec || hasAnyCover(rec)) continue;
+                await saveOutfit({ ...rec, previewBlob: blob, previewThumbBlob: thumbBlob, previewHistoryId: historyId, updatedAt: Date.now() });
+                filledAliases.push(`@${ref.alias || rec.name}`);
+            } else if (ref.kind === 'outfit_combo') {
+                const rec = oCombos.find((oc) => oc.id === ref.id);
+                if (!rec || hasAnyCover(rec)) continue;
+                await saveOutfitCombo({ ...rec, coverBlob: blob, coverThumbBlob: thumbBlob, updatedAt: Date.now() });
+                filledAliases.push(`@${ref.alias || rec.name}`);
+            } else if (ref.kind === 'pose') {
+                const rec = poses.find((p) => p.id === ref.id);
+                if (!rec || hasAnyCover(rec)) continue;
+                await savePosePreset({ ...rec, coverBlob: blob, coverThumbBlob: thumbBlob, updatedAt: Date.now() });
+                filledAliases.push(`@${ref.alias || rec.name}`);
+            } else if (ref.kind === 'scene') {
+                const rec = scenes.find((s) => s.id === ref.id);
+                if (!rec || hasAnyCover(rec)) continue;
+                await saveScenePreset({ ...rec, coverBlob: blob, coverThumbBlob: thumbBlob, updatedAt: Date.now() });
+                filledAliases.push(`@${ref.alias || rec.name}`);
+            } else if (ref.kind === 'full_combo') {
+                const rec = fCombos.find((fc) => fc.id === ref.id);
+                if (!rec || hasAnyCover(rec)) continue;
+                await saveFullCombo({ ...rec, coverBlob: blob, coverThumbBlob: thumbBlob, updatedAt: Date.now() });
+                filledAliases.push(`@${ref.alias || rec.name}`);
+            }
+        }
+
+        if (filledAliases.length) {
+            await this.reloadWardrobeData?.().catch(() => {});
+            await this.reloadComboPresets?.().catch(() => {});
+            this.invalidateAtIndex?.();
+            if (this.uiState().activeTab === 'wardrobe') {
+                this.renderWardrobe?.();
+            }
+            if (cfg.notifyToast) {
+                toast(`已自动为 ${filledAliases.join('、')} 补全封面。`, 'success');
+            }
+        }
+        return filledAliases;
     }
 
     onGenerationError(error, options = {}) {
@@ -6085,6 +6353,7 @@ Object.assign(
     imageActionMethods,
     chatIllustrationMethods,
     aiAssistantMethods,
+    autoStorySyncMethods,
 );
 
 export function createStudio() {

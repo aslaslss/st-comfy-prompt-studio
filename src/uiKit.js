@@ -456,9 +456,26 @@ export function progressBar(percent = 0) {
  * @param {{maxWidth?: number, quality?: number, mime?: string}} options
  * @returns {Promise<Blob|null>}
  */
-export async function createImageThumbnail(blob, { maxWidth = 320, quality = 0.78, mime = 'image/webp' } = {}) {
+let defaultThumbOptions = { maxWidth: 320, quality: 0.78 };
+
+export function setDefaultThumbnailOptions({ maxWidth, quality } = {}) {
+    const w = Number(maxWidth);
+    const q = Number(quality);
+    if (Number.isFinite(w)) defaultThumbOptions.maxWidth = Math.max(200, Math.min(640, Math.round(w)));
+    if (Number.isFinite(q)) defaultThumbOptions.quality = Math.max(0.5, Math.min(0.95, Math.round(q * 100) / 100));
+    return { ...defaultThumbOptions };
+}
+
+export function getDefaultThumbnailOptions() {
+    return { ...defaultThumbOptions };
+}
+
+export async function createImageThumbnail(blob, { maxWidth, quality, mime = 'image/webp' } = {}) {
     if (!blob || typeof document === 'undefined') return null;
-    const limit = Math.max(64, Number(maxWidth) || 320);
+    const effWidth = maxWidth !== undefined ? maxWidth : defaultThumbOptions.maxWidth;
+    const effQuality = quality !== undefined ? quality : defaultThumbOptions.quality;
+    const limit = Math.max(64, Number(effWidth) || 320);
+    quality = Math.max(0.5, Math.min(0.95, Number(effQuality) || 0.78));
     let source = null;
     let releaseSource = () => {};
     try {

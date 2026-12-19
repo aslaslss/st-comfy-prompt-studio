@@ -231,7 +231,7 @@ export function onActivate() {
     menuRetries = 0;
     globalThis.ComfyPromptStudio = {
         get version() {
-            return '1.11.1';
+            return '1.13.0';
         },
         open: (tab = '') => openWorkbench(tab),
         close: () => getStudio()?.close(),

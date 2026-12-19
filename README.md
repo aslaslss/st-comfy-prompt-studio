@@ -9,7 +9,51 @@ SillyTavern 纯前端 UI 扩展，不执行 `npm install`，不需要 Webpack / 
 >
 > 默认档案、固定提示词面板、尺寸预设会保留，方便导入后马上出图。仓库自带的 `packs/` 只存放可选词库包，**不会**在启动时写入标签库。
 
-当前扩展版本：**1.11.1**（`manifest.json`）。
+当前扩展版本：**1.13.0**（`manifest.json`）。
+
+### v1.13.0 更新亮点
+
+- **第 1 批（核心引擎与逻辑层升级）**：
+  - **`@` 别名强制「1 中 + 0~1 英」规则 + 补全去重 + 三槽智能匹配**：新增 `enforceBilingualAliases()` 规范化工具，每条预设最多保留 1 个中文 `@` 词与 0~1 个英文 `@` 词；补全弹窗自动去重并按角色/服装/剧情三槽上下文智能匹配。
+  - **防重引擎精修**：新增 `strictOutfitPartIsolation`、`verifyAiDupHit`、`dedupConfig` 与预览重复项置顶及自动移除；未入库提取预览结果持久化至 `meta.pendingExtractPreview` 并提供 3 路拦截恢复；Tag 提取角色统一入库并带 `🏷️ Tag` 徽标与来源筛选。
+- **第 2 批（图片手势修复 + 种子收藏夹 + `@` 自动补封面 + 引擎规则透明化中心）**：
+  - **彻底修复「最近出图始终命中第一张老照片」Bug**：`bindUnifiedImageGestures` 每次重绑均先刷新 `container._cpsImgGestureHandlers`，消除容器复用时的旧回调闭包。
+  - **种子三态与收藏夹**：底栏与快捷工作台支持 `随机 / 锁上次 / 固定种子` 三态切换、种子收藏夹（最多 100 条）与 `★ 收藏种子`。
+  - **`@` 出图自动补封面**：全 6 类预设在 `@` 命中生图后自动补齐空封面（严格零覆盖保护 + `autoCoverConfig` 开关）。
+  - **设置页「引擎规则与进阶透明化中心」**：统一收口 `@` 替换、防重阈值、自动补封面、剧情同步等进阶规则开关与滑块。
+- **第 3 批（角色与衣柜双区重构 + 桌面右侧停靠快捷工作台 + 全 6 类 3:4 视觉卡片统一）**：
+  - **种子浮层细节修复**：`isPopoverTrigger` 补全 `[data-action="quick-seed-toggle"]` 实现干净切换；`directorPopoverTitle('seed-manager')` 返回「种子管理与收藏夹」。
+  - **「角色与衣柜」双区可折叠 + 角色多选写入**：左侧画廊拆分为上方「👤 角色预设」与下方「👗 素材库（服装 / 表情动作 / 场景 / 完整搭配 4 页签）」两个独立可折叠面板；角色支持勾选多选写入 `directorSlots.actors`（自动启用多角色分身防串衣）与批量删除。
+  - **桌面右侧停靠快捷出图工作台**：桌面端（`>= 1024px`）右侧常驻 `330px` 快捷出图工作台（收起后缩为 `42px` 竖向导轨 `⚡ 快捷出图`），内置紧凑种子管理钮；平板（`769–1023px`）与手机端（`<= 768px`）保持纯文档流吸底停靠，零 `position: fixed` 闪失与零横向溢出。
+  - **全 6 类 3:4 视觉卡片彻底统一**：角色、服装、服装搭配、表情动作、场景、完整搭配统一为紧凑 3:4 视觉卡片网格（左上多选框 + 错位徽标、右上编辑/删除、底部名称 + `@主别名`、可折叠内联提示词预览 + 一键复制、单行 `写入 / 替换 / 预览` 三按钮及多选批量写入/删除条）。
+
+### v1.12.1 更新亮点
+
+- **自动读取剧情同步（`src/autoStorySync.js`）复验修复**：
+  - **角色卡绑定**：新增角色按当前酒馆角色卡（`getActiveStCardInfo()` / `currentStCardKey()`）写入 `boundCardKey` 与 `boundCardName`；提示词中的「当前角色卡已绑定角色」改为严格匹配 `boundCardKey === cardKey`，不再把其它角色卡的绑定角色误算进来。
+  - **服装关联与老角色推荐追加**：新服装写入 `sourceCharacterId`（缺省时按角色名回填）并自动生成 `aliases`；老角色在剧情里换新服装时，仅把新服装 ID 追加进该角色的 `recommendedOutfitIds` 并只回写这一条记录，外貌 / 资料 / 封面等字段原样保留、绝不覆盖。
+  - **增量写入**：只保存本次新增 / 变更的记录（`addedCharacters` + 更新过推荐服装的老角色、`addedOutfits`），不再全库重写角色库与衣柜，避免并发覆盖。
+  - **写法风格与 Token 上限**：新增「跟随当前工作台风格」（`style: 'auto'`，运行时取 `directorStyle()`，旧配置兼容）；`maxTokens` 改为 `Math.max(1800, 翻译设置 maxTokens || 2048)`，避免部分接口拒收 `max_tokens: 0`。
+- **Tag 账本随全量备份迁移（`src/db.js`）**：`buildDatabaseBackup()` 导出 `data.tagUsageLedger`（`counts / pairs / scanned`），`restoreDatabaseBackup()` 检测到该字段时经 `normalizeTagUsageLedger()` 写回，跨设备恢复备份不再丢失已扫 / 已用进度（旧备份无此字段时保留现有账本）。
+- **单分类重置更彻底（`src/ui/extractWizard.js`）**：「重置已扫 Tag → 仅重置当前分类」除清除 `scanned` 外，同时清除该分类词条在 `counts` 中的使用次数与相关 `pairs` 组合记录，使「跳过已扫过」与「跳过已用过」两种模式都立刻生效。
+- **测试与文档**：`cps-core.test.mjs` 追加 v1.12.1 断言；`cps-browser-test.mjs` 增加账本备份往返、剧情同步角色卡绑定 / 别名 / 服装关联 / 老角色推荐追加 / 增量写入（IDB `put` 监听）、单分类重置清除使用记录等断言。
+
+### v1.12.0 更新亮点
+
+- **AI 助手协议全量对齐 + 持久化「助手设置面板」**：
+  - 修复 8 处协议错配：回复丢字读取 `reply || replyText`（解析失败附 `parseError`）、上下文注入对齐 `buildAssistantContextBlock({ query, workbench, tagResult, presetIndexText, stCardText, recentChatText })`、站内查词改读 `res.hits`、顶栏路由徽标改调 `resolveFeatureAiRoute('aiAssistant', { routing, apiProfiles })`、新增 `normalizeAssistantKind()` 兼容 `outfitCombo/fullCombo/action` 并支持 `at_keyword` 增删改撤销、`create_preset` 合并 `act + act.data` 并校验空提示词、新角色自动绑定当前卡、`update_preset` 合并 `data + patch`、`batch_convert_style` 同时支持 `items` 与旧 `kind+names`、`add_tags` 优先 `categoryId` 并支持中文分类名反查、`summarizeAction()` 按合并字段展示。
+  - 抽屉顶栏新增 `⚙️ 设置` 按钮，原地展开紧凑设置面板：温度（0~1.2）、最大输出（0 跟随 API / 512~8192）、历史轮数（2~20）、查词上限（20~120）、风格覆盖（auto/moss/tag/anima/nai）、是否允许 1 轮本地检索、安全动作自动执行、新角色自动绑卡、自动生成 @别名、4 项知识源开关与最近剧情条数、自定义系统指令（追加到系统提示词末尾）；所有设置实时持久化、随全量备份导出恢复，并提供「前往分功能 AI 路由」「恢复默认设置」快捷按钮。
+- **提取向导「后台继续」**：提取会话与弹窗生命周期解耦，运行中点「后台继续」关闭弹窗不中断请求；衣柜「提取」按钮实时徽标显示 `提取中 2/3` / `待入库 (18)`；后台完成弹出可点击 Toast「智能提取已完成：共 X 项，点击查看并入库」，再次打开直接恢复预览或运行中会话；仅在确认入库或清空结果后重置会话。
+- **Tag 提取自选分批 + 来源搭配展示 + 抽样/重生成修复**：
+  - 新增「分批策略」胶囊 `自动 / 1批(单批) / 2~5批` + 数字输入（1~10）+ 每批词池下拉（自动 / 全部已选 / 60 / 80 / 100 / 150），随 `extractPrefs` 持久化；N 批严格均分目标数，1 批强制单批直出。
+  - 每条产物要求输出 `sourceTags`（3~8 个英文源 Tag）与 `comboNote`（10~28 字搭配思路），预览卡片渲染「搭配思路 + [分类名] english_tag (中文)」来源芯片，模型漏输出时按产物英文自动匹配兜底。
+  - 均衡抽样按已勾选类型倾斜分类（服装→服饰/汉服，动作→表情动作，场景→环境/场景/画面/镜头）；「仅重生成重复项」纳入标红角色与独立服装并原地替换。
+- **自动读取剧情同步（`src/autoStorySync.js`）**：监听酒馆 `MESSAGE_RECEIVED`，按「每 N 条 AI 回复」扫描最近剧情，自动识别剧情中的全新角色与服装并写入角色与衣柜；已有角色绝不覆盖、服装走 `findOutfitDuplicate(0.66)` 跳过；在「出图设置 → 自动读取剧情同步」与「角色与衣柜」顶栏均可开关与「立即扫描最近剧情」，配置随全量备份导出恢复。
+- **`@` 替换默认开启 + 细节修复**：`atReplaceEnabled` 默认 `true`（仅显式关闭才停用）；关闭且编辑区含 `@` 时，「最终组装词预览」顶部显示可点击的一键开启提醒并即时刷新组装词；修复聊天插图变量胶囊插入目标为 `#cps-ci-user`、切换单楼生图数量后设置面板即时刷新、开启聊天插图总开关立即挂载现有楼层插图；修复两处 Toast 类型 `'warn' → 'warning'`；`generate()` 支持 `options.replaceHistoryId`，快捷重绘原地替换成功入库后自动删除旧历史并保持历史计数准确。
+- **避重账本修复 + 已扫 Tag 双轨系统**：
+  - 统一经 `normalizeTagUsageLedger()` 读写 `counts / pairs`，修复避重账本失效；`sampleTagsSoftWeighted` 同时兼容位置参数与对象参数；`counts` 上限提升至 25000。
+  - 账本新增 `scanned`（小写英文 Tag → 最近扫描时间戳，上限 30000，随全量备份导出恢复）；提取预览成功返回即记录本批抽样 Tag 为「已扫」，确认入库记录实际选用的 `sourceTags`。
+  - 新增 `tagDedupMode` 四档：`soft`（软降权，默认）/ `skip_used`（跳过已用）/ `skip_scanned`（跳过已扫）/ `off`（不避重），「全选本类」「本类随机抽 N 个」「各分类抽 N 个」在跳过模式下自动剔除已用/已扫 Tag，抽完时提示「可点击「重置已扫」开启新一轮」；新增「隐藏已扫 Tag」「剔除已扫」「重置已扫（当前分类 / 全部）」与分类胶囊 `总计 X · 未扫 Y · 已扫 Z` 提示。
 
 ### v1.11.1 更新亮点
 

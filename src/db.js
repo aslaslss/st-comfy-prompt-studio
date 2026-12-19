@@ -15,6 +15,8 @@
  */
 
 import { normalizeCharacter, normalizeOutfit } from './wardrobe.js';
+import { normalizeTagUsageLedger } from './dedupEngine.js';
+import { enforceBilingualAliases } from './atKeywordEngine.js';
 
 export const DB_NAME = 'st-comfy-prompt-studio';
 // v2: adds the `packId` index on `tags` and `categories` so wordbook packs can
@@ -503,23 +505,8 @@ const SCENE_PRESET_TYPES = ['scene', 'action', 'lighting', 'combo'];
 export const POSE_PRESET_CATEGORIES = Object.freeze(['expression', 'daily', 'intimate', 'nsfw', 'duo', 'other']);
 export const SCENE_PRESET_CATEGORIES = Object.freeze(['indoor', 'outdoor', 'lighting', 'camera', 'fantasy', 'other']);
 
-export function normalizePresetAliases(raw) {
-    const list = Array.isArray(raw)
-        ? raw
-        : typeof raw === 'string'
-            ? raw.split(/[,，、;；\n]+/)
-            : [];
-    const seen = new Set();
-    const out = [];
-    for (const item of list) {
-        const clean = String(item || '').replace(/^@+/, '').replace(/\s+/g, ' ').trim();
-        if (!clean) continue;
-        const key = clean.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(clean);
-    }
-    return out;
+export function normalizePresetAliases(raw, primaryName = '') {
+    return enforceBilingualAliases(raw, primaryName);
 }
 
 export function normalizePosePreset(preset = {}) {
@@ -527,13 +514,14 @@ export function normalizePosePreset(preset = {}) {
     const category = POSE_PRESET_CATEGORIES.includes(preset?.category) ? preset.category : 'daily';
     const style = ['moss', 'tag', 'anima', 'nai'].includes(preset?.style) ? preset.style : 'moss';
     const prompt = String(preset?.prompt || preset?.scene || '').trim();
+    const name = String(preset?.name || '未命名表情动作').trim() || '未命名表情动作';
     return {
         id: String(preset?.id || `pose_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
-        name: String(preset?.name || '未命名表情动作').trim() || '未命名表情动作',
+        name,
         category,
         style,
         prompt,
-        aliases: normalizePresetAliases(preset?.aliases),
+        aliases: normalizePresetAliases(preset?.aliases, name),
         dedupSig: preset?.dedupSig && typeof preset.dedupSig === 'object' ? { ...preset.dedupSig } : null,
         items: Array.isArray(preset?.items)
             ? preset.items.map((item) => (typeof item === 'string' ? { kind: 'tag', text: item } : item)).filter((item) => item && (item.text || item.id))
@@ -609,13 +597,14 @@ export function normalizeScenePreset(preset = {}) {
     const fallbackCategory = type === 'lighting' ? 'lighting' : (type === 'combo' ? 'other' : 'indoor');
     const category = SCENE_PRESET_CATEGORIES.includes(preset?.category) ? preset.category : fallbackCategory;
     const style = ['moss', 'tag', 'anima', 'nai'].includes(preset?.style) ? preset.style : 'moss';
+    const name = String(preset?.name || '未命名场景').trim() || '未命名场景';
     return {
         id: String(preset?.id || `scene_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
-        name: String(preset?.name || '未命名场景').trim() || '未命名场景',
+        name,
         type,
         category,
         style,
-        aliases: normalizePresetAliases(preset?.aliases),
+        aliases: normalizePresetAliases(preset?.aliases, name),
         dedupSig: preset?.dedupSig && typeof preset.dedupSig === 'object' ? { ...preset.dedupSig } : null,
         scene: String(preset?.scene || preset?.prompt || '').trim(),
         prompt: String(preset?.prompt || preset?.scene || '').trim(),
@@ -654,11 +643,12 @@ export async function deleteScenePreset(presetId) {
 
 export function normalizeOutfitCombo(combo = {}) {
     const now = Date.now();
+    const name = String(combo?.name || '未命名服装搭配').trim() || '未命名服装搭配';
     return {
         id: String(combo?.id || `ocombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
-        name: String(combo?.name || '未命名服装搭配').trim() || '未命名服装搭配',
+        name,
         style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
-        aliases: normalizePresetAliases(combo?.aliases),
+        aliases: normalizePresetAliases(combo?.aliases, name),
         dedupSig: combo?.dedupSig && typeof combo.dedupSig === 'object' ? { ...combo.dedupSig } : null,
         items: Array.isArray(combo?.items) ? combo.items.filter((item) => item && (item.text || item.id || item.name)) : [],
         prompt: String(combo?.prompt || '').trim(),
@@ -697,11 +687,12 @@ export async function deleteOutfitCombo(comboId) {
 export function normalizeFullCombo(combo = {}) {
     const now = Date.now();
     const slots = combo && typeof combo === 'object' ? combo : {};
+    const name = String(combo?.name || '未命名完整搭配').trim() || '未命名完整搭配';
     return {
         id: String(combo?.id || `fcombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
-        name: String(combo?.name || '未命名完整搭配').trim() || '未命名完整搭配',
+        name,
         style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
-        aliases: normalizePresetAliases(combo?.aliases),
+        aliases: normalizePresetAliases(combo?.aliases, name),
         dedupSig: combo?.dedupSig && typeof combo.dedupSig === 'object' ? { ...combo.dedupSig } : null,
         coverBlob: combo?.coverBlob || null,
         coverThumbBlob: combo?.coverThumbBlob || null,
@@ -791,6 +782,40 @@ export async function saveOutfits(outfits) {
 
 export async function deleteOutfit(outfitId) {
     return deleteRecord(STORE_NAMES.outfits, outfitId);
+}
+
+/**
+ * Idempotently sanitizes aliases across all 6 preset stores using the
+ * "at most 1 Chinese + 0~1 English" rule.
+ */
+export async function sanitizeAllPresetAliases() {
+    const stores = [
+        ['characters', STORE_NAMES.characters],
+        ['outfits', STORE_NAMES.outfits],
+        ['outfitCombos', STORE_NAMES.outfitCombos],
+        ['posePresets', STORE_NAMES.posePresets],
+        ['scenePresets', STORE_NAMES.scenePresets],
+        ['fullCombos', STORE_NAMES.fullCombos],
+    ];
+    const byStore = {};
+    let totalUpdated = 0;
+    for (const [key, storeName] of stores) {
+        const records = await getAll(storeName).catch(() => []);
+        let updated = 0;
+        for (const rec of records) {
+            if (!rec || typeof rec !== 'object') continue;
+            const prev = Array.isArray(rec.aliases) ? rec.aliases : [];
+            const next = enforceBilingualAliases(prev, rec.name || '');
+            const changed = prev.length !== next.length || prev.some((v, i) => v !== next[i]);
+            if (changed) {
+                await putRecord(storeName, { ...rec, aliases: next });
+                updated += 1;
+            }
+        }
+        byStore[key] = updated;
+        totalUpdated += updated;
+    }
+    return { totalUpdated, byStore };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1120,11 +1145,13 @@ export async function buildDatabaseBackup({ includeHistory = true, includeHistor
         }
         history.push(item);
     }
+    const tagUsageLedgerRaw = await getMeta('tagUsageLedger');
+    const tagUsageLedger = normalizeTagUsageLedger(tagUsageLedgerRaw);
     return {
         schemaVersion: 2,
         type: 'st-comfy-prompt-studio-backup',
         exportedAt: new Date().toISOString(),
-        data: { categories, tags, promptPresets, characters, outfits, posePresets, scenePresets, outfitCombos, fullCombos, history },
+        data: { categories, tags, promptPresets, characters, outfits, posePresets, scenePresets, outfitCombos, fullCombos, history, tagUsageLedger },
     };
 }
 
@@ -1261,6 +1288,11 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     if (includeHistory && history.length) await bulkPut(STORE_NAMES.history, history);
     await setMeta('seeded', true);
     await setMeta('importedAt', new Date().toISOString());
+    // v1.12.1: restore the Tag usage / scanned ledger when the backup carries one
+    // (older backups without the field keep the current ledger untouched).
+    if (data.tagUsageLedger && typeof data.tagUsageLedger === 'object') {
+        await setMeta('tagUsageLedger', normalizeTagUsageLedger(data.tagUsageLedger));
+    }
     return {
         categories: categories.length,
         tags: tags.length,

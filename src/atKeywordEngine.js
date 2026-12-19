@@ -38,11 +38,56 @@ export const CUSTOM_KEYWORD_CATEGORIES = Object.freeze([
     '其他',
 ]);
 
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
+
 export function normalizeAtAlias(raw) {
     return String(raw || '')
         .replace(/^@+/, '')
         .replace(/\s+/g, ' ')
         .trim();
+}
+
+/**
+ * Enforces the strict "at most 1 Chinese + 0~1 English" @ alias rule.
+ * Never allows two Chinese aliases on the same preset.
+ */
+export function enforceBilingualAliases(rawAliases, primaryName = '') {
+    const rawList = Array.isArray(rawAliases)
+        ? rawAliases
+        : typeof rawAliases === 'string'
+            ? rawAliases.split(/[,，、;；\n|]+/)
+            : [];
+    const primary = normalizeAtAlias(primaryName);
+    const seen = new Set();
+    const zhCandidates = [];
+    const enCandidates = [];
+    const addCandidate = (val) => {
+        const clean = normalizeAtAlias(val);
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        if (CJK_CHAR_RE.test(clean)) zhCandidates.push(clean);
+        else enCandidates.push(clean);
+    };
+    for (const item of rawList) addCandidate(item);
+    if (primary) addCandidate(primary);
+
+    const zh = zhCandidates[0] || '';
+    const en = enCandidates[0] || '';
+    const out = [];
+    if (zh) out.push(zh);
+    if (en && en.toLowerCase() !== zh.toLowerCase()) out.push(en);
+    return out;
+}
+
+function splitPrimarySecondaryAliases(aliases, fallbackName = '') {
+    const list = Array.isArray(aliases) ? aliases : [];
+    const zh = list.find((a) => CJK_CHAR_RE.test(a)) || '';
+    const en = list.find((a) => !CJK_CHAR_RE.test(a)) || '';
+    const primaryAlias = zh || en || normalizeAtAlias(fallbackName);
+    const secondaryAlias = zh ? en : '';
+    return { primaryAlias, secondaryAlias };
 }
 
 function isWordBoundaryChar(ch) {
@@ -56,14 +101,11 @@ function isBeforeAtBoundary(ch) {
 }
 
 function collectAliasList(record) {
-    const out = [];
-    const name = normalizeAtAlias(record?.name);
-    if (name) out.push(name);
-    if (Array.isArray(record?.aliases)) {
-        for (const a of record.aliases) {
-            const clean = normalizeAtAlias(a);
-            if (clean) out.push(clean);
-        }
+    const bilingual = enforceBilingualAliases(record?.aliases, record?.name || '');
+    const out = [...bilingual];
+    const nameKey = normalizeAtAlias(record?.name || '');
+    if (nameKey && !out.some((a) => a.toLowerCase() === nameKey.toLowerCase())) {
+        out.push(nameKey);
     }
     return out;
 }
@@ -110,15 +152,22 @@ export function collectAtEntries({
         const key = alias.toLowerCase();
         const prev = byKey.get(key);
         if (prev && prev.priority <= entry.priority) return;
+        const primaryAlias = normalizeAtAlias(entry.primaryAlias || alias) || alias;
+        const secondaryAlias = normalizeAtAlias(entry.secondaryAlias || '');
+        const recordKey = entry.recordKey || `${entry.kind}:${entry.id || primaryAlias.toLowerCase()}`;
         byKey.set(key, {
             ...entry,
             replacement: entry.value,
             alias,
             aliasLower: key,
+            primaryAlias,
+            secondaryAlias: secondaryAlias.toLowerCase() === primaryAlias.toLowerCase() ? '' : secondaryAlias,
+            recordKey,
+            coverBlob: entry.coverBlob || null,
             firstChar: key[0] || '',
             categoryLabel: entry.categoryLabel || entry.category || '',
             pinned: Boolean(entry.pinned),
-            searchHaystack: `${key} ${String(entry.label || '').toLowerCase()} ${String(entry.category || '').toLowerCase()}`,
+            searchHaystack: `${key} ${primaryAlias.toLowerCase()} ${secondaryAlias.toLowerCase()} ${String(entry.label || '').toLowerCase()} ${String(entry.category || '').toLowerCase()}`,
         });
     };
 
@@ -141,6 +190,8 @@ export function collectAtEntries({
         });
     }
 
+    const pickCover = (rec) => rec?.coverThumbBlob || rec?.coverBlob || rec?.previewThumbBlob || rec?.previewBlob || null;
+
     // 2. Characters (current card = priority 2, others = priority 3)
     for (const c of characters || []) {
         if (!c) continue;
@@ -148,9 +199,15 @@ export function collectAtEntries({
         if (!value) continue;
         const isCurrent = Boolean(currentCardKey && c.boundCardKey === currentCardKey);
         const priority = isCurrent ? 2 : 3;
-        for (const alias of collectAliasList(c)) {
+        const aliasList = collectAliasList(c);
+        const { primaryAlias, secondaryAlias } = splitPrimarySecondaryAliases(aliasList, c.name);
+        const coverBlob = pickCover(c);
+        for (const alias of aliasList) {
             register({
                 alias,
+                primaryAlias,
+                secondaryAlias,
+                coverBlob,
                 value,
                 kind: 'character',
                 filterGroup: 'character',
@@ -170,9 +227,15 @@ export function collectAtEntries({
         if (!o) continue;
         const value = String(o.prompt || '').trim();
         if (!value) continue;
-        for (const alias of collectAliasList(o)) {
+        const aliasList = collectAliasList(o);
+        const { primaryAlias, secondaryAlias } = splitPrimarySecondaryAliases(aliasList, o.name);
+        const coverBlob = pickCover(o);
+        for (const alias of aliasList) {
             register({
                 alias,
+                primaryAlias,
+                secondaryAlias,
+                coverBlob,
                 value,
                 kind: 'outfit',
                 filterGroup: 'outfit',
@@ -189,9 +252,15 @@ export function collectAtEntries({
         if (!oc) continue;
         const value = String(oc.prompt || '').trim();
         if (!value) continue;
-        for (const alias of collectAliasList(oc)) {
+        const aliasList = collectAliasList(oc);
+        const { primaryAlias, secondaryAlias } = splitPrimarySecondaryAliases(aliasList, oc.name);
+        const coverBlob = pickCover(oc);
+        for (const alias of aliasList) {
             register({
                 alias,
+                primaryAlias,
+                secondaryAlias,
+                coverBlob,
                 value,
                 kind: 'outfit_combo',
                 filterGroup: 'outfit',
@@ -208,9 +277,15 @@ export function collectAtEntries({
         if (!p) continue;
         const value = String(p.prompt || '').trim();
         if (!value) continue;
-        for (const alias of collectAliasList(p)) {
+        const aliasList = collectAliasList(p);
+        const { primaryAlias, secondaryAlias } = splitPrimarySecondaryAliases(aliasList, p.name);
+        const coverBlob = pickCover(p);
+        for (const alias of aliasList) {
             register({
                 alias,
+                primaryAlias,
+                secondaryAlias,
+                coverBlob,
                 value,
                 kind: 'pose',
                 filterGroup: 'pose',
@@ -227,9 +302,15 @@ export function collectAtEntries({
         if (!s) continue;
         const value = String(s.prompt || s.scene || '').trim();
         if (!value) continue;
-        for (const alias of collectAliasList(s)) {
+        const aliasList = collectAliasList(s);
+        const { primaryAlias, secondaryAlias } = splitPrimarySecondaryAliases(aliasList, s.name);
+        const coverBlob = pickCover(s);
+        for (const alias of aliasList) {
             register({
                 alias,
+                primaryAlias,
+                secondaryAlias,
+                coverBlob,
                 value,
                 kind: 'scene',
                 filterGroup: 'scene',
@@ -246,9 +327,15 @@ export function collectAtEntries({
         if (!fc) continue;
         const value = composeFullComboExpansionValue(fc);
         if (!value) continue;
-        for (const alias of collectAliasList(fc)) {
+        const aliasList = collectAliasList(fc);
+        const { primaryAlias, secondaryAlias } = splitPrimarySecondaryAliases(aliasList, fc.name);
+        const coverBlob = pickCover(fc);
+        for (const alias of aliasList) {
             register({
                 alias,
+                primaryAlias,
+                secondaryAlias,
+                coverBlob,
                 value,
                 kind: 'full_combo',
                 filterGroup: 'combo',
@@ -513,32 +600,60 @@ export function applyAtCompletion(text, context, alias) {
  * Filters & ranks `@` entries for the autocomplete popup.
  * Hard-capped at `limit` (default 30) to keep DOM rendering instant even with 5,000+ entries.
  */
-export function searchAtEntries(indexOrEntries = [], query = '', { limit = 30, category = 'all' } = {}) {
+export function searchAtEntries(indexOrEntries = [], query = '', { limit = 30, category = 'all', slotContext = '', recommendedOutfitIds = [] } = {}) {
     const index = ensureIndex(indexOrEntries);
     const cap = Math.max(1, Math.min(30, Number(limit) || 30));
     const q = String(query || '').trim().toLowerCase();
     const cat = String(category || 'all').trim().toLowerCase();
+    const slot = String(slotContext || '').trim().toLowerCase();
+    const recSet = new Set((recommendedOutfitIds || []).map(String).filter(Boolean));
 
     const matchesCategory = (entry) => {
-        if (!cat || cat === 'all') return true;
+        if (!cat || cat === 'all' || cat === 'slot_scene') return true;
         if (cat === 'outfit') return entry.kind === 'outfit' || entry.kind === 'outfit_combo';
         if (cat === 'combo') return entry.kind === 'full_combo' || entry.kind === 'outfit_combo';
         return entry.filterGroup === cat || entry.kind === cat;
     };
 
-    if (!q) {
-        const out = [];
-        const sorted = [...index.byAlias.values()].filter(matchesCategory);
-        sorted.sort((a, b) => (a.priority || 9) - (b.priority || 9) || a.alias.localeCompare(b.alias, 'zh-CN'));
-        for (let i = 0; i < sorted.length && out.length < cap; i += 1) {
-            out.push(sorted[i]);
+    const slotRank = (entry) => {
+        if (slot === 'scene' && (!cat || cat === 'all' || cat === 'slot_scene')) {
+            if (entry.kind === 'pose') return 0;
+            if (entry.kind === 'scene') return 1;
+            if (entry.kind === 'full_combo') return 2;
+            return 3;
         }
-        return out;
-    }
+        if (slot === 'outfit' && recSet.size && entry.kind === 'outfit' && recSet.has(String(entry.id || ''))) {
+            return -1;
+        }
+        if (slot === 'character' && entry.kind === 'character') {
+            return entry.pinned ? 0 : 1;
+        }
+        return 2;
+    };
 
-    const scored = [];
+    const dedupMap = new Map();
+    const pushCandidate = (entry, score) => {
+        const rKey = entry.recordKey || `${entry.kind}:${entry.id || entry.aliasLower}`;
+        const isRecommended = Boolean(recSet.size && entry.kind === 'outfit' && recSet.has(String(entry.id || '')));
+        const sRank = slotRank(entry);
+        const isPrimary = !entry.primaryAlias || entry.aliasLower === entry.primaryAlias.toLowerCase();
+        const prev = dedupMap.get(rKey);
+        if (prev) {
+            if (score > prev.score || (score === prev.score && isPrimary && !prev.isPrimary)) {
+                dedupMap.set(rKey, { entry, score, sRank, isRecommended, isPrimary });
+            }
+        } else {
+            dedupMap.set(rKey, { entry, score, sRank, isRecommended, isPrimary });
+        }
+    };
+
     for (const entry of index.byAlias.values()) {
         if (!matchesCategory(entry)) continue;
+        if (!q) {
+            const baseScore = Math.max(0, 20 - (entry.priority || 8));
+            pushCandidate(entry, baseScore);
+            continue;
+        }
         const a = entry.aliasLower;
         const hay = entry.searchHaystack || a;
         let score = 0;
@@ -548,8 +663,28 @@ export function searchAtEntries(indexOrEntries = [], query = '', { limit = 30, c
         else if (hay.includes(q)) score = 40;
         else continue;
         score += Math.max(0, 12 - (entry.priority || 8));
-        scored.push({ entry, score });
+        pushCandidate(entry, score);
     }
-    scored.sort((a, b) => b.score - a.score || a.entry.alias.length - b.entry.alias.length);
-    return scored.slice(0, cap).map((item) => item.entry);
+
+    const ranked = [...dedupMap.values()];
+    if (!q) {
+        ranked.sort((a, b) =>
+            a.sRank - b.sRank
+            || (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0)
+            || (a.entry.pinned ? 0 : 1) - (b.entry.pinned ? 0 : 1)
+            || (a.entry.priority || 9) - (b.entry.priority || 9)
+            || (a.entry.primaryAlias || a.entry.alias).localeCompare(b.entry.primaryAlias || b.entry.alias, 'zh-CN'));
+    } else {
+        ranked.sort((a, b) =>
+            a.sRank - b.sRank
+            || (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0)
+            || b.score - a.score
+            || (a.entry.primaryAlias || a.entry.alias).length - (b.entry.primaryAlias || b.entry.alias).length);
+    }
+    return ranked.slice(0, cap).map((item) => ({
+        ...item.entry,
+        primaryAlias: item.entry.primaryAlias || item.entry.alias,
+        secondaryAlias: item.entry.secondaryAlias || '',
+        isRecommended: item.isRecommended,
+    }));
 }

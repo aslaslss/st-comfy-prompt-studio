@@ -13,6 +13,7 @@ import {
     outfitPromptText,
     stripOutfitWearingText,
 } from './wardrobe.js';
+import { enforceBilingualAliases } from './atKeywordEngine.js';
 import {
     DEFAULT_DEDUP_SWITCHES,
     normalizeDedupSwitches,
@@ -21,6 +22,7 @@ import {
     formatDedupSigCompact,
     stripCategorySurfaceTokens,
     evaluatePresetDuplicate,
+    normalizeTagUsageLedger,
     sampleTagsSoftWeighted,
     buildPairAvoidanceHints,
 } from './dedupEngine.js';
@@ -150,7 +152,7 @@ export function extractModeRule(mode) {
  * Builds the bundled character + wardrobe extraction system prompt.
  * @param {{style?: string, splitSetParts?: boolean, mode?: string, existingOutfits?: Array<{id?:string,name?:string,category?:string,sourceCharacterName?:string,prompt?:string}>}} options
  */
-export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false, mode = 'both', types = null, existingOutfits = [] } = {}) {
+export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false, mode = 'both', types = null, existingOutfits = [], sourceKind = '' } = {}) {
     const spec = getExtractStyle(style);
     const extractMode = normalizeExtractMode(mode);
     const explicitTypes = Array.isArray(types) && types.length > 0;
@@ -227,9 +229,9 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
                 '- 只输出本次勾选类型对应的字段；未勾选的字段必须为空数组 []。',
                 '- characters：角色外貌与资料（人衣分离），自带服装放 outfits。',
                 '- outfits：独立服装单品（纯服装描述，无人称代词 / wearing / 身体词）。',
-                '- outfitCombos：服装搭配预设，把同一套穿搭组合成一条完整纯服装提示词（style 为 moss/tag/anima/nai 之一，prompt 为纯服装描述，aliases 可填 1~2 个简短中文或英文 @别名）。',
-                '- actions：表情动作（姿势、表情、眼神、互动，严禁含人物外貌与服装，aliases 可填简短 @别名）。',
-                '- scenes：完整场景（背景、环境、氛围、光影、镜头构图，严禁含人物外貌与服装，aliases 可填简短 @别名）。',
+                '- outfitCombos：服装搭配预设，把同一套穿搭组合成一条完整纯服装提示词（style 为 moss/tag/anima/nai 之一，prompt 为纯服装描述，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」，禁止填 2 个中文别名）。',
+                '- actions：表情动作（姿势、表情、眼神、互动，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」）。',
+                '- scenes：完整场景（背景、环境、氛围、光影、镜头构图，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」）。',
                 '- fullCombos：通用完整搭配（严禁包含任何人物外貌、发色、瞳色、体型或角色名！仅输出 outfit 纯服装 + pose 表情动作 + scene 场景氛围 + connectorOutfit + connectorScene，便于任意角色一键套用）。',
             ]
             : []),
@@ -250,6 +252,14 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
             ? `如果没有任何可提取内容，返回 ${JSON.stringify(Object.fromEntries(['characters', 'outfits', 'outfitCombos', 'scenes', 'actions', 'fullCombos'].map((key) => [key, []])))}。`
             : '如果没有任何可提取内容，返回 {"characters":[],"outfits":[]}。',
     ];
+    if (sourceKind === 'tags') {
+        lines.push(
+            '',
+            '## Tag 来源提取附加规范（显示 Tag 来源与搭配）',
+            '- 每条产物（characters / outfits / outfitCombos / scenes / actions / fullCombos）都必须附带 `sourceTags`：从用户提供的 Tag / 英文提示词中直接选用的 3~8 个英文源 Tag 数组（小写下划线，原样取自输入），以及 `comboNote`：10~28 字中文搭配思路（说明为何把这些 Tag 组合在一起）。',
+            '- sourceTags 必须真实来自输入文本中出现的词，严禁编造输入中不存在的 Tag。',
+        );
+    }
     return lines.join('\n');
 }
 
@@ -323,6 +333,62 @@ function cleanText(value) {
     return String(value ?? '').trim();
 }
 
+/** Normalizes `sourceTags` (3~8 English source tags) into lowercase snake_case tokens. */
+function normalizeSourceTags(raw) {
+    const list = Array.isArray(raw)
+        ? raw
+        : (typeof raw === 'string' ? raw.split(/[,，、;\n]+/) : []);
+    const out = [];
+    const seen = new Set();
+    for (const item of list) {
+        const tok = cleanText(typeof item === 'object' && item ? (item.en || item.tag || item.name || '') : item)
+            .replace(/^@+/, '')
+            .toLowerCase()
+            .replace(/\s+/g, '_');
+        if (!tok || tok.length < 2 || tok.length > 48 || seen.has(tok)) continue;
+        seen.add(tok);
+        out.push(tok);
+        if (out.length >= 12) break;
+    }
+    return out;
+}
+
+/** Normalizes `comboNote` (10~28 chars Chinese combo rationale) into a short plain string. */
+function normalizeComboNote(raw) {
+    return cleanText(typeof raw === 'object' && raw ? (raw.text || raw.note || '') : raw).replace(/\s+/g, ' ').slice(0, 80);
+}
+
+/**
+ * Lightweight fallback: when the model forgets to output `sourceTags`, match the
+ * generated item's English prompt against the batch's sampled tags.
+ */
+export function matchSourceTagsFromPrompt(item, sampledTags = [], { max = 8 } = {}) {
+    const text = [
+        item?.prompt,
+        item?.appearance,
+        item?.outfit,
+        item?.pose,
+        item?.scene,
+        item?.outfitSlot?.text,
+        item?.poseSlot?.text,
+        item?.sceneSlot?.text,
+    ].filter(Boolean).join(', ').toLowerCase();
+    if (!text) return [];
+    const spaced = text.replace(/_+/g, ' ');
+    const hits = [];
+    for (const raw of sampledTags || []) {
+        const en = cleanText(typeof raw === 'object' && raw ? (raw.en || raw.tag) : raw);
+        if (!en) continue;
+        const key = en.toLowerCase();
+        const keySpaced = key.replace(/_+/g, ' ');
+        if (text.includes(key) || spaced.includes(keySpaced)) {
+            hits.push(key.replace(/\s+/g, '_'));
+            if (hits.length >= max) break;
+        }
+    }
+    return Array.from(new Set(hits));
+}
+
 function normalizeExtractedPart(raw, defaultSourceName = '') {
     const base = normalizeExtractedOutfit(raw, defaultSourceName, { partOnly: true });
     return base;
@@ -350,6 +416,8 @@ function normalizeExtractedOutfit(raw, defaultSourceName = '', { partOnly = fals
     const matchedOutfitId = cleanText(raw.matchedOutfitId || raw.matched_outfit_id || raw.outfitId || raw.matchedOutfit || '');
     const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || matchedOutfitId || '');
     const dedupSig = normalizeDedupSig('outfit', raw.dedupSig || raw.dedup_sig);
+    const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
+    const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
     return {
         name: name || prompt.slice(0, 24),
         category,
@@ -358,6 +426,8 @@ function normalizeExtractedOutfit(raw, defaultSourceName = '', { partOnly = fals
         matchedOutfitId,
         ...(closestExistingId ? { closestExistingId } : {}),
         ...(dedupSig ? { dedupSig } : {}),
+        ...(sourceTags.length ? { sourceTags } : {}),
+        ...(comboNote ? { comboNote } : {}),
         parts,
     };
 }
@@ -383,6 +453,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         const outfits = (Array.isArray(raw.outfits) ? raw.outfits : []).map((outfit) => normalizeExtractedOutfit(outfit, name)).filter(Boolean);
         const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || '');
         const dedupSig = normalizeDedupSig('character', raw.dedupSig || raw.dedup_sig);
+        const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
+        const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
         if (!name && !appearance && !outfits.length) return null;
         return {
             name: name || '未命名角色',
@@ -392,6 +464,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
             outfits,
             ...(closestExistingId ? { closestExistingId } : {}),
             ...(dedupSig ? { dedupSig } : {}),
+            ...(sourceTags.length ? { sourceTags } : {}),
+            ...(comboNote ? { comboNote } : {}),
         };
     }).filter(Boolean);
     const outfits = (Array.isArray(source.outfits) ? source.outfits : []).map((outfit) => normalizeExtractedOutfit(outfit, '')).filter(Boolean);
@@ -432,15 +506,13 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         });
     }
     const parseAliases = (rawAliases, fallbackName = '') => {
-        const list = Array.isArray(rawAliases)
-            ? rawAliases
-            : (typeof rawAliases === 'string' ? rawAliases.split(/[,，、;]+/) : []);
-        const clean = list.map((s) => cleanText(s).replace(/^@+/, '')).filter(Boolean);
-        if (!clean.length && fallbackName) {
+        const enforced = enforceBilingualAliases(rawAliases, fallbackName);
+        if (enforced.length) return enforced;
+        if (fallbackName) {
             const auto = generateShortAlias(fallbackName);
-            if (auto && auto !== fallbackName) clean.push(auto);
+            if (auto) return enforceBilingualAliases([auto], fallbackName);
         }
-        return Array.from(new Set(clean)).slice(0, 4);
+        return [];
     };
     const outfitCombos = wantOutfitCombo
         ? (Array.isArray(source.outfitCombos) ? source.outfitCombos : (Array.isArray(source.outfit_combos) ? source.outfit_combos : []))
@@ -452,6 +524,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                 const finalName = name || prompt.slice(0, 24);
                 const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || raw.matchedOutfitId || raw.matched_outfit_id || '');
                 const dedupSig = normalizeDedupSig('outfitCombo', raw.dedupSig || raw.dedup_sig);
+                const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
+                const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
                 return {
                     name: finalName,
                     style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
@@ -461,6 +535,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                     matchedOutfitId: cleanText(raw.matchedOutfitId || raw.matched_outfit_id || ''),
                     ...(closestExistingId ? { closestExistingId } : {}),
                     ...(dedupSig ? { dedupSig } : {}),
+                    ...(sourceTags.length ? { sourceTags } : {}),
+                    ...(comboNote ? { comboNote } : {}),
                 };
             })
             .filter(Boolean)
@@ -477,6 +553,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         const finalName = name || prompt.slice(0, 24);
         const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || '');
         const dedupSig = normalizeDedupSig(type, raw.dedupSig || raw.dedup_sig);
+        const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
+        const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
         return {
             name: finalName,
             prompt: prompt || finalName,
@@ -485,6 +563,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
             aliases: parseAliases(raw.aliases, finalName),
             ...(closestExistingId ? { closestExistingId } : {}),
             ...(dedupSig ? { dedupSig } : {}),
+            ...(sourceTags.length ? { sourceTags } : {}),
+            ...(comboNote ? { comboNote } : {}),
         };
     }).filter(Boolean);
     const rawScenes = source.scenes || source.scenePresets || source.scene_presets || [];
@@ -504,6 +584,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                 const finalName = name || [outfit, pose, scene].filter(Boolean).join(' / ').slice(0, 24);
                 const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || '');
                 const dedupSig = normalizeDedupSig('fullCombo', raw.dedupSig || raw.dedup_sig);
+                const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
+                const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
                 return {
                     name: finalName,
                     style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
@@ -515,6 +597,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                     connectorScene: (String(raw.connectorScene ?? raw.connector_scene ?? '').trim() ? String(raw.connectorScene ?? raw.connector_scene) : ', '),
                     ...(closestExistingId ? { closestExistingId } : {}),
                     ...(dedupSig ? { dedupSig } : {}),
+                    ...(sourceTags.length ? { sourceTags } : {}),
+                    ...(comboNote ? { comboNote } : {}),
                 };
             })
             .filter(Boolean)
@@ -825,6 +909,11 @@ function setJaccard(a, b) {
     return intersection / (a.size + b.size - intersection);
 }
 
+const GENERIC_OUTFIT_SUFFIXES = new Set([
+    '短裙', '长裙', '半身裙', '连衣裙', '套裙', '常服', '套装', '外套', '上衣', '上装',
+    '下装', '裤子', '短裤', '长裤', '衬衫', '衬衣', '卫衣', '毛衣', '礼服', '制服', '校服', '裙子', '大衣', '风衣', '西装',
+]);
+
 /** Similarity of two outfit names in [0, 1] (1 = identical). */
 export function outfitNameSimilarity(nameA, nameB, sourceA = '', sourceB = '') {
     const na = normalizeOutfitName(nameA);
@@ -834,10 +923,13 @@ export function outfitNameSimilarity(nameA, nameB, sourceA = '', sourceB = '') {
     const ca = outfitNameCore(nameA, sourceA);
     const cb = outfitNameCore(nameB, sourceB);
     if (!ca || !cb) return 0;
-    if (ca === cb) return 0.92;
+    if (ca === cb) return GENERIC_OUTFIT_SUFFIXES.has(ca) ? 0.52 : 0.92;
     const shorter = ca.length <= cb.length ? ca : cb;
     const longer = ca.length <= cb.length ? cb : ca;
-    if (shorter.length >= 2 && longer.includes(shorter)) return 0.86;
+    if (shorter.length >= 2 && longer.includes(shorter)) {
+        if (GENERIC_OUTFIT_SUFFIXES.has(shorter)) return 0.42;
+        return 0.86;
+    }
     const j = setJaccard(bigramSet(ca), bigramSet(cb));
     if (j >= 0.5) return Math.min(0.84, 0.5 + 0.38 * j);
     return j * 0.5;
@@ -901,23 +993,35 @@ export function outfitPromptSimilarity(promptA, promptB) {
  * add a small bonus, different category applies a penalty.
  * @returns {{ score:number, reason:string, nameScore:number, promptScore:number }}
  */
-export function outfitSimilarity(candidate, existing, { matchedOutfitId = '' } = {}) {
+export function outfitSimilarity(candidate, existing, { matchedOutfitId = '', strictOutfitPartIsolation = true, useNameSimilarity = true } = {}) {
     const empty = { score: 0, reason: 'none', nameScore: 0, promptScore: 0 };
     if (!candidate || !existing) return empty;
+    const catA = cleanText(candidate.category).toLowerCase();
+    const catB = cleanText(existing.category).toLowerCase();
+    const hasDiffPart = Boolean(catA && catB && catA !== 'other' && catB !== 'other' && catA !== catB);
+    if (strictOutfitPartIsolation && hasDiffPart) {
+        return empty;
+    }
     const explicitId = cleanText(matchedOutfitId || candidate.matchedOutfitId || '');
     if (explicitId && existing.id && explicitId === existing.id) {
         return { score: 1, reason: 'matchedId', nameScore: 1, promptScore: 1 };
     }
-    const nameScore = outfitNameSimilarity(
-        candidate.name,
-        existing.name,
-        candidate.sourceCharacterName || '',
-        existing.sourceCharacterName || '',
-    );
+    const rawNameScore = useNameSimilarity
+        ? outfitNameSimilarity(
+            candidate.name,
+            existing.name,
+            candidate.sourceCharacterName || '',
+            existing.sourceCharacterName || '',
+        )
+        : 0;
     const promptScore = outfitPromptSimilarity(candidate.prompt || candidate.name, existing.prompt || existing.name);
-    let score = Math.max(nameScore, promptScore * 0.96);
-    let reason = nameScore >= promptScore ? 'name' : 'prompt';
-    if (nameScore >= 0.7 && promptScore >= 0.45) {
+    const bothHavePrompts = String(candidate.prompt || '').trim().length >= 8 && String(existing.prompt || '').trim().length >= 8;
+    const effectiveNameScore = (bothHavePrompts && promptScore < 0.2 && rawNameScore < 1)
+        ? Math.min(rawNameScore, 0.5)
+        : rawNameScore;
+    let score = Math.max(effectiveNameScore, promptScore * 0.96);
+    let reason = effectiveNameScore >= promptScore ? 'name' : 'prompt';
+    if (effectiveNameScore >= 0.7 && promptScore >= 0.45) {
         score = Math.min(1, score + 0.05);
         reason = 'name+prompt';
     }
@@ -925,30 +1029,37 @@ export function outfitSimilarity(candidate, existing, { matchedOutfitId = '' } =
         score = Math.min(1, Math.max(score, promptScore));
         reason = reason === 'name' ? 'name+prompt' : 'prompt';
     }
-    const sameCategory = String(candidate.category || '') === String(existing.category || '');
+    const sameCategory = catA === catB;
     score += sameCategory ? 0.04 : -0.12;
     const srcA = cleanText(candidate.sourceCharacterName).toLowerCase();
     const srcB = cleanText(existing.sourceCharacterName).toLowerCase();
     if (srcA && srcB && srcA === srcB) score += 0.03;
     score = Math.max(0, Math.min(1, score));
-    return { score, reason, nameScore, promptScore };
+    return { score, reason, nameScore: effectiveNameScore, promptScore };
 }
 
 /**
  * Finds the best matching existing outfit for `candidate`.
  * @returns {{ outfit: object, score: number, reason: string, matchedOutfitId: string } | null}
  */
-export function findOutfitDuplicate(candidate, existingOutfits = [], { threshold = OUTFIT_DUP_THRESHOLD } = {}) {
+export function findOutfitDuplicate(candidate, existingOutfits = [], { threshold = OUTFIT_DUP_THRESHOLD, strictOutfitPartIsolation = true, useNameSimilarity = true } = {}) {
     if (!candidate) return null;
+    const catA = cleanText(candidate.category).toLowerCase();
     const explicitId = cleanText(candidate.matchedOutfitId || '');
     if (explicitId) {
         const direct = (existingOutfits || []).find((outfit) => outfit && outfit.id === explicitId);
-        if (direct) return { outfit: direct, score: 1, reason: 'matchedId', matchedOutfitId: direct.id };
+        if (direct) {
+            const catB = cleanText(direct.category).toLowerCase();
+            const diffPart = Boolean(catA && catB && catA !== 'other' && catB !== 'other' && catA !== catB);
+            if (!(strictOutfitPartIsolation && diffPart)) {
+                return { outfit: direct, score: 1, reason: 'matchedId', matchedOutfitId: direct.id };
+            }
+        }
     }
     let best = null;
     for (const existing of existingOutfits || []) {
         if (!existing) continue;
-        const result = outfitSimilarity(candidate, existing, { matchedOutfitId: explicitId });
+        const result = outfitSimilarity(candidate, existing, { matchedOutfitId: explicitId, strictOutfitPartIsolation, useNameSimilarity });
         if (!best || result.score > best.score) {
             best = { outfit: existing, score: result.score, reason: result.reason, matchedOutfitId: explicitId };
         }
@@ -961,9 +1072,9 @@ export function findOutfitDuplicate(candidate, existingOutfits = [], { threshold
  * Batch helper used by the preview and unit tests.
  * @returns {Array<{index:number, outfit:object|null, score:number, reason:string}>}
  */
-export function matchOutfitsAgainstWardrobe(outfits = [], existingOutfits = [], { threshold = OUTFIT_DUP_THRESHOLD } = {}) {
+export function matchOutfitsAgainstWardrobe(outfits = [], existingOutfits = [], { threshold = OUTFIT_DUP_THRESHOLD, strictOutfitPartIsolation = true, useNameSimilarity = true } = {}) {
     return (outfits || []).map((candidate, index) => {
-        const hit = findOutfitDuplicate(candidate, existingOutfits, { threshold });
+        const hit = findOutfitDuplicate(candidate, existingOutfits, { threshold, strictOutfitPartIsolation, useNameSimilarity });
         return {
             index,
             outfit: hit ? hit.outfit : null,
@@ -1011,7 +1122,11 @@ export function generateShortAlias(name) {
  * Groups tags into ordered category buckets matching the workbench categories.
  * Categories with > TAG_EXTRACT_BULK_THRESHOLD items are marked `isBulk: true`.
  */
-export function groupTagsByCategory(tags = [], categories = []) {
+export function groupTagsByCategory(tags = [], categories = [], bulkThreshold = TAG_EXTRACT_BULK_THRESHOLD) {
+    const rawTh = Number(bulkThreshold);
+    const effectiveBulkThreshold = Number.isFinite(rawTh) && rawTh > 0
+        ? Math.max(500, Math.min(10000, Math.round(rawTh)))
+        : TAG_EXTRACT_BULK_THRESHOLD;
     const catMap = new Map((categories || []).map((c) => [c.id, c]));
     const buckets = new Map();
     for (const c of categories || []) {
@@ -1031,7 +1146,7 @@ export function groupTagsByCategory(tags = [], categories = []) {
     const ordered = [...buckets.values()].filter((b) => b.tags.length > 0);
     if (uncategorized.tags.length > 0) ordered.push(uncategorized);
     for (const b of ordered) {
-        b.isBulk = b.tags.length > TAG_EXTRACT_BULK_THRESHOLD;
+        b.isBulk = b.tags.length > effectiveBulkThreshold;
     }
     return ordered;
 }
@@ -1047,31 +1162,75 @@ export function planTagBatchExtraction({
     types = [],
     targetPerType = 5,
     batchSize = 4,
+    manualBatches = 0,
+    manualTagLimit = 0,
 } = {}) {
     const cleanTypes = Array.isArray(types) && types.length ? types : ['outfitCombo'];
     const count = Number.isFinite(Number(tagCount)) ? Math.max(0, Math.round(Number(tagCount))) : (Array.isArray(selectedTags) ? selectedTags.length : 0);
     const perType = Math.max(1, Math.min(20, Math.round(Number(targetPerType) || 5)));
     const perBatchCap = Math.max(3, Math.min(4, Math.round(Number(batchSize) || 4)));
-    const useBatched = count > 100 || perType > 4;
-    if (!useBatched) {
+    const forcedBatches = Math.max(0, Math.min(10, Math.round(Number(manualBatches) || 0)));
+    const rawManualLimit = Number(manualTagLimit);
+    let manualLimit = 0;
+    if (Number.isFinite(rawManualLimit) && rawManualLimit !== 0) {
+        manualLimit = rawManualLimit < 0 ? -1 : Math.max(40, Math.min(200, Math.round(rawManualLimit)));
+    }
+    const resolveLimit = (fallback) => {
+        if (manualLimit === -1) return Math.max(1, count || fallback);
+        if (manualLimit > 0) return manualLimit;
+        return fallback;
+    };
+    const base = {
+        targetPerType: perType,
+        manualBatches: forcedBatches,
+        manualTagLimit: manualLimit,
+        forced: forcedBatches > 0,
+        types: cleanTypes,
+    };
+    // Manual single-batch: never split across batches (keeps cross-category combos together).
+    if (forcedBatches === 1) {
         return {
+            ...base,
             useBatched: false,
             batches: 1,
             perBatch: perType,
-            batchTagLimit: Math.min(100, Math.max(60, count || 80)),
-            targetPerType: perType,
+            batchTagLimit: resolveLimit(Math.min(100, Math.max(60, count || 80))),
+        };
+    }
+    // Manual N batches (2~10): strictly split into N batches, evenly distributing targetPerType.
+    if (forcedBatches >= 2) {
+        const batches = forcedBatches;
+        const perBatch = Math.max(1, Math.ceil(perType / batches));
+        const fallback = count > 0 ? Math.min(200, Math.max(60, Math.ceil(count / Math.max(1, batches * 0.75)))) : 80;
+        return {
+            ...base,
+            useBatched: true,
+            batches,
+            perBatch,
+            batchTagLimit: resolveLimit(fallback),
+        };
+    }
+    // Auto mode
+    const useBatched = count > 100 || perType > 4;
+    if (!useBatched) {
+        return {
+            ...base,
+            useBatched: false,
+            batches: 1,
+            perBatch: perType,
+            batchTagLimit: resolveLimit(Math.min(100, Math.max(60, count || 80))),
         };
     }
     const batchesByCount = Math.ceil(perType / perBatchCap);
     const batches = Math.max(2, batchesByCount);
     const perBatch = Math.max(1, Math.min(4, Math.ceil(perType / batches)));
-    const batchTagLimit = Math.min(100, Math.max(60, count > 0 ? Math.min(100, Math.max(60, Math.ceil(count / Math.max(1, batches * 0.75)))) : 80));
+    const fallback = Math.min(100, Math.max(60, count > 0 ? Math.min(100, Math.max(60, Math.ceil(count / Math.max(1, batches * 0.75)))) : 80));
     return {
+        ...base,
         useBatched: true,
         batches,
         perBatch,
-        batchTagLimit,
-        targetPerType: perType,
+        batchTagLimit: resolveLimit(fallback),
     };
 }
 
@@ -1085,12 +1244,78 @@ function shuffleArray(list, rng = Math.random) {
 }
 
 /**
+ * Category weight multipliers derived from the selected extraction types.
+ * Outfit-related types boost 服饰/汉服 categories, action boosts 表情动作,
+ * scene/fullCombo boosts 环境/场景/画面/镜头 — so huge miscellaneous buckets
+ * cannot crowd out the relevant categories.
+ */
+function buildCategoryTypeWeights(types = []) {
+    const list = Array.isArray(types) ? types : [];
+    const wantOutfit = list.some((t) => ['outfit', 'outfitCombo', 'fullCombo'].includes(t));
+    const wantAction = list.some((t) => ['action', 'pose', 'fullCombo'].includes(t));
+    const wantScene = list.some((t) => ['scene', 'fullCombo'].includes(t));
+    return { wantOutfit, wantAction, wantScene };
+}
+
+function categoryTypeWeight(catName, typeWeights) {
+    const name = cleanText(catName);
+    if (!name) return 1;
+    let weight = 1;
+    const { wantOutfit, wantAction, wantScene } = typeWeights || {};
+    if (wantOutfit && /服饰|汉服|服装|衣物|鞋|袜|配饰|头饰|饰品|内衣|帽子|手套|包/i.test(name)) weight = Math.max(weight, 2.2);
+    if (wantAction && /表情|动作|姿势|神态|肢体|视线/i.test(name)) weight = Math.max(weight, 2.2);
+    if (wantScene && /环境|场景|画面|镜头|背景|光影|构图/i.test(name)) weight = Math.max(weight, 2.2);
+    return weight;
+}
+
+function drainQueuesWeighted(queues, target) {
+    const picked = [];
+    if (!queues.length || target <= 0) return picked;
+    const totalWeight = queues.reduce((sum, q) => sum + (Number(q.weight) || 1), 0) || queues.length;
+    for (const q of queues) {
+        const w = Number(q.weight) || 1;
+        q.picked = 0;
+        q.quota = Math.max(1, Math.floor((target * w) / totalWeight));
+    }
+    // Pass 1: fill each category's weighted quota round-robin.
+    let progress = true;
+    while (picked.length < target && progress) {
+        progress = false;
+        for (const q of queues) {
+            if (picked.length >= target) break;
+            if (q.picked < q.quota && q.cursor < q.queue.length) {
+                picked.push(q.queue[q.cursor]);
+                q.cursor += 1;
+                q.picked += 1;
+                progress = true;
+            }
+        }
+    }
+    // Pass 2: fill remaining slots round-robin across all queues.
+    progress = true;
+    while (picked.length < target && progress) {
+        progress = false;
+        for (const q of queues) {
+            if (picked.length >= target) break;
+            if (q.cursor < q.queue.length) {
+                picked.push(q.queue[q.cursor]);
+                q.cursor += 1;
+                q.picked += 1;
+                progress = true;
+            }
+        }
+    }
+    return picked;
+}
+
+/**
  * Cross-category balanced sampling.
  * v1.10+: When `tagUsageLedger` or `softWeighted: true` is provided, uses soft
  * frequency weighting `1 / (1 + count * 0.6)` so common base tags (skirt,
  * window, blush, sunlight) are never hard-banned across batches.
  * When called with legacy `consumedTagSet` only (no ledger), preserves
  * unconsumed-first round-robin compatibility.
+ * v1.12.0: weights categories by selected extraction `types`.
  */
 export function sampleBalancedTagsForBatch(selectedTags = [], {
     limit = 80,
@@ -1099,9 +1324,11 @@ export function sampleBalancedTagsForBatch(selectedTags = [], {
     softWeighted = false,
     avoidOverused = true,
     categories = [],
+    types = [],
     rng = Math.random,
 } = {}) {
     const catMap = new Map((categories || []).map((c) => [c.id, cleanText(c.name) || '未分类']));
+    const typeWeights = buildCategoryTypeWeights(types);
     const byCat = new Map();
     for (const raw of selectedTags || []) {
         const tagObj = typeof raw === 'string'
@@ -1118,14 +1345,15 @@ export function sampleBalancedTagsForBatch(selectedTags = [], {
     if (!totalAvailable || !byCat.size) return [];
 
     if (softWeighted || tagUsageLedger) {
-        const mergedCounts = { ...(tagUsageLedger?.tagCounts || {}) };
+        const normLedger = normalizeTagUsageLedger(tagUsageLedger);
+        const mergedCounts = { ...normLedger.counts };
         if (consumedTagSet && consumedTagSet.size) {
             for (const tok of consumedTagSet) {
                 const k = cleanText(tok).toLowerCase().replace(/\s+/g, '_');
                 if (k) mergedCounts[k] = (mergedCounts[k] || 0) + 1;
             }
         }
-        const ledgerForBatch = { tagCounts: mergedCounts, tagPairHistory: tagUsageLedger?.tagPairHistory || {} };
+        const ledgerForBatch = { counts: mergedCounts, pairs: normLedger.pairs, scanned: normLedger.scanned };
         const queues = [];
         for (const [catName, items] of byCat.entries()) {
             const ordered = sampleTagsSoftWeighted(items, items.length, {
@@ -1133,22 +1361,16 @@ export function sampleBalancedTagsForBatch(selectedTags = [], {
                 avoidOverused,
                 rng,
             });
-            if (ordered.length) queues.push({ catName, queue: ordered, cursor: 0 });
-        }
-        const picked = [];
-        let progress = true;
-        while (picked.length < target && progress) {
-            progress = false;
-            for (const q of queues) {
-                if (picked.length >= target) break;
-                if (q.cursor < q.queue.length) {
-                    picked.push(q.queue[q.cursor]);
-                    q.cursor += 1;
-                    progress = true;
-                }
+            if (ordered.length) {
+                queues.push({
+                    catName,
+                    queue: ordered,
+                    cursor: 0,
+                    weight: categoryTypeWeight(catName, typeWeights),
+                });
             }
         }
-        return picked;
+        return drainQueuesWeighted(queues, target);
     }
 
     const isConsumed = (en) => {
@@ -1166,27 +1388,15 @@ export function sampleBalancedTagsForBatch(selectedTags = [], {
             if (isConsumed(item.en)) consumed.push(item);
             else unconsumed.push(item);
         }
-        if (unconsumed.length) unconsumedQueues.push({ catName, queue: shuffleArray(unconsumed, rng), cursor: 0 });
-        if (consumed.length) consumedQueues.push({ catName, queue: shuffleArray(consumed, rng), cursor: 0 });
+        const weight = categoryTypeWeight(catName, typeWeights);
+        if (unconsumed.length) unconsumedQueues.push({ catName, queue: shuffleArray(unconsumed, rng), cursor: 0, weight });
+        if (consumed.length) consumedQueues.push({ catName, queue: shuffleArray(consumed, rng), cursor: 0, weight });
     }
 
-    const picked = [];
-    const drainRoundRobin = (queues) => {
-        let progress = true;
-        while (picked.length < target && progress) {
-            progress = false;
-            for (const q of queues) {
-                if (picked.length >= target) break;
-                if (q.cursor < q.queue.length) {
-                    picked.push(q.queue[q.cursor]);
-                    q.cursor += 1;
-                    progress = true;
-                }
-            }
-        }
-    };
-    drainRoundRobin(unconsumedQueues);
-    if (picked.length < target) drainRoundRobin(consumedQueues);
+    const picked = drainQueuesWeighted(unconsumedQueues, target);
+    if (picked.length < target) {
+        picked.push(...drainQueuesWeighted(consumedQueues, target - picked.length));
+    }
     return picked;
 }
 
@@ -1351,7 +1561,9 @@ export function buildTagBatchSystemPrompt({
         '',
         batchHeader,
         '- 传入的各分类 Tag 仅是「灵感备选池」，每套方案只需精选 3~8 个彼此风格协调的词进行有机融合，严禁把所有词硬堆在一起变成杂乱“洋葱怪”！',
-        `- 本批请为每个勾选类型精确生成约 ${countTarget} 套彼此题材、风格、构图明显区分的高质量方案；每条都必须附带简短好记的中文名与 1~2 个简短 @别名（aliases）。`,
+        '- **每条产物都必须附带 `sourceTags`（数组：3~8 个直接取自本批备选池的英文源 Tag，小写下划线原样引用）与 `comboNote`（10~28 字中文搭配思路，说明为何把这些 Tag 组合在一起）**，预览卡片会在 @别名 下方展示「来源与搭配」。',
+        '- `sourceTags` 只能引用本批备选池里真实出现过的 Tag，严禁编造不存在的 Tag。',
+        `- 本批请为每个勾选类型精确生成约 ${countTarget} 套彼此题材、风格、构图明显区分的高质量方案；每条都必须附带简短好记的中文名，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」（禁止 2 个中文别名）。`,
         '- 若勾选了 fullCombos（完整搭配），严禁包含任何人物外貌/发色/瞳色/角色名，仅填写 outfit（纯服装）+ pose（表情动作）+ scene（场景环境光影）。',
         '',
         ...antiReskinLines,

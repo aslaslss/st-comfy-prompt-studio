@@ -14,6 +14,7 @@
  * No DOM / storage access in this module.
  */
 import { normalizeTagKey } from './promptParser.js';
+import { enforceBilingualAliases } from './atKeywordEngine.js';
 
 export const OUTFIT_PARTS = Object.freeze([
     { id: 'set', label: '套装', short: '套装', hint: '整套搭配，卡片会显示来源角色徽章' },
@@ -47,6 +48,7 @@ export const CHARACTER_SOURCE_TYPES = Object.freeze([
     { id: 'shujuku', label: '龙血玄黄数据库' },
     { id: 'manual', label: '手动' },
     { id: 'story', label: '剧情生成' },
+    { id: 'tag', label: 'Tag 生成' },
 ]);
 
 export function makeWardrobeId(prefix = 'wardrobe') {
@@ -318,24 +320,7 @@ export function countUnboundCharacters(characters) {
 }
 
 export function normalizeAliases(input, primaryName = '') {
-    const rawList = Array.isArray(input)
-        ? input
-        : typeof input === 'string'
-            ? input.split(/[,，\n;|]+/)
-            : [];
-    const seen = new Set();
-    const out = [];
-    const push = (val) => {
-        const clean = String(val || '').replace(/^@+/, '').replace(/\s+/g, ' ').trim();
-        if (!clean) return;
-        const key = clean.toLowerCase();
-        if (seen.has(key)) return;
-        seen.add(key);
-        out.push(clean);
-    };
-    if (primaryName) push(primaryName);
-    for (const item of rawList) push(item);
-    return out;
+    return enforceBilingualAliases(input, primaryName);
 }
 
 export function normalizeCharacter(raw = {}) {
@@ -558,9 +543,11 @@ export function recommendedOutfitsFor(character, outfits) {
  * `cardKey`: `'all'` or empty skips card filtering; `'__unbound__'` matches
  * characters with an empty `boundCardKey`; otherwise exact `boundCardKey`.
  */
-export function filterCharacters(characters, { gender = 'all', style = 'all', query = '', cardKey = '' } = {}) {
+export function filterCharacters(characters, { gender = 'all', style = 'all', query = '', cardKey = '', currentCardKey = '', sourceFilter = 'all' } = {}) {
     const needle = String(query || '').trim().toLowerCase();
     const scope = String(cardKey || '').trim();
+    const curKey = normalizeStCardKey(currentCardKey || (scope && scope !== 'all' && scope !== '__unbound__' ? scope : ''));
+    const srcFilter = String(sourceFilter || 'all').trim().toLowerCase();
     return (characters || []).filter((character) => {
         if (gender && gender !== 'all' && character.gender !== gender) return false;
         if (style && style !== 'all' && character.style !== style) return false;
@@ -569,6 +556,18 @@ export function filterCharacters(characters, { gender = 'all', style = 'all', qu
             if (scope === '__unbound__') {
                 if (key) return false;
             } else if (key !== normalizeStCardKey(scope)) {
+                return false;
+            }
+        }
+        if (srcFilter && srcFilter !== 'all') {
+            const st = String(character.sourceType || 'manual').toLowerCase();
+            if (srcFilter === 'current') {
+                if (!curKey || characterBoundCardKey(character) !== curKey) return false;
+            } else if (srcFilter === 'tag') {
+                if (st !== 'tag') return false;
+            } else if (srcFilter === 'story_wb') {
+                if (st !== 'worldbook' && st !== 'shujuku' && st !== 'story') return false;
+            } else if (st !== srcFilter) {
                 return false;
             }
         }

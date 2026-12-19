@@ -30,6 +30,37 @@ export const ASSISTANT_PRESET_KINDS = Object.freeze([
     'at_keyword',
 ]);
 
+const ASSISTANT_KIND_ALIASES = Object.freeze({
+    action: 'pose',
+    pose_preset: 'pose',
+    posepreset: 'pose',
+    outfitcombo: 'outfit_combo',
+    outfit_combos: 'outfit_combo',
+    fullcombo: 'full_combo',
+    full_combos: 'full_combo',
+    atkeyword: 'at_keyword',
+    at_keyword_preset: 'at_keyword',
+    keyword: 'at_keyword',
+    custom_keyword: 'at_keyword',
+});
+
+/**
+ * Normalizes the many kind spellings an LLM may emit into the canonical
+ * preset kind ids used by the plugin (`outfit_combo` / `full_combo` / `pose` / `at_keyword` ...).
+ */
+export function normalizeAssistantKind(kind) {
+    const raw = clean(kind);
+    if (!raw) return '';
+    if (ASSISTANT_PRESET_KINDS.includes(raw)) return raw;
+    const lower = raw.toLowerCase();
+    if (ASSISTANT_KIND_ALIASES[lower]) return ASSISTANT_KIND_ALIASES[lower];
+    // camelCase → snake_case fallback (e.g. outfitCombo → outfit_combo)
+    const snake = raw.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+    if (ASSISTANT_PRESET_KINDS.includes(snake)) return snake;
+    if (ASSISTANT_KIND_ALIASES[snake]) return ASSISTANT_KIND_ALIASES[snake];
+    return raw;
+}
+
 export const ASSISTANT_QUICK_PROMPTS = Object.freeze([
     { label: '造 5 个 MOSS 动作预设', prompt: '结合本地标签库，帮我创作 5 个彼此风格不同的 MOSS 表情动作预设（附简短 @别名），准备入库。' },
     { label: '配一套穿搭和场景', prompt: '根据当前工作台内容，给我配一套不改变角色的服装与场景提示词，并直接写入服装槽和剧情槽。' },
@@ -209,8 +240,9 @@ export function buildPresetIndexContext({
 /**
  * Builds the system prompt for the AI Assistant with strict `<cps_actions>` protocol.
  */
-export function buildAssistantSystemPrompt({ style = 'moss', allowSearchRound = true } = {}) {
-    return [
+export function buildAssistantSystemPrompt({ style = 'moss', allowSearchRound = true, customSystemInstruction = '' } = {}) {
+    const extraInstruction = clean(customSystemInstruction);
+    const lines = [
         AI_ASSISTANT_MARKER,
         '你是 SillyTavern「ComfyUI 全能提示词工作台」的内置全能管家（插件 AI 助手）。',
         '你可以用自然、简洁的中文回答用户问题、构思提示词、整理衣柜/预设库，并在需要改动插件数据时，在回复末尾附加一个 `<cps_actions>...</cps_actions>` 块，里面是严格 JSON 数组。',
@@ -219,7 +251,7 @@ export function buildAssistantSystemPrompt({ style = 'moss', allowSearchRound = 
         `- 当前工作台默认目标风格：${String(style || 'moss').toUpperCase()}。`,
         '- MOSS 风格要求：流畅、具体的英文自然语言名词短语，首字母小写，末尾无句号，禁止下划线和 (tag:1.2) 权重括号；服装字段严禁出现 wearing / She wears / 人物外貌词；表情动作与场景字段严禁混入人物外貌与服装。',
         '- full_combo（完整搭配）严禁包含任何人物外貌/发色/瞳色/角色名，仅允许包含 outfit、pose、scene、connectorOutfit、connectorScene。',
-        '- 所有新建预设都请附带 1~2 个简短好记的中文或英文 aliases（@别名，不含 @ 前缀），方便用户直接用 @名称 调用。',
+        '- 所有新建预设的 aliases（@别名，不含 @ 前缀）严格遵守「最多 1 个中文 + 0~1 个英文」（允许只有中文、严禁出现 2 个中文别名），方便用户直接用 @名称 调用。',
         '',
         '## 支持的 7 类结构化动作（放入 <cps_actions>[...]</cps_actions>）',
         '1. create_preset：新建预设并入库。',
@@ -241,7 +273,11 @@ export function buildAssistantSystemPrompt({ style = 'moss', allowSearchRound = 
         '## 输出规则',
         '- 先用简洁中文说明你的思路或结果；如果不需要修改插件数据，可以不输出 `<cps_actions>` 块。',
         '- `<cps_actions>` 内必须是合法 JSON 数组，不要夹带注释或 Markdown 代码块。',
-    ].join('\n');
+    ];
+    if (extraInstruction) {
+        lines.push('', '## 用户自定义附加指令（最高优先级补充规则，但不得违反上述 JSON 协议）', extraInstruction);
+    }
+    return lines.join('\n');
 }
 
 /**
@@ -296,11 +332,11 @@ export function buildAssistantContextBlock({
  */
 export function parseAssistantResponse(raw) {
     const source = String(raw ?? '').trim();
-    if (!source) return { reply: '', actions: [], parseError: '' };
+    if (!source) return { reply: '', replyText: '', actions: [], parseError: '' };
 
     const match = source.match(/<cps_actions>([\s\S]*?)<\/cps_actions>/i);
     if (!match) {
-        return { reply: source, actions: [], parseError: '' };
+        return { reply: source, replyText: source, actions: [], parseError: '' };
     }
 
     const reply = source.replace(match[0], '').trim();
@@ -316,7 +352,8 @@ export function parseAssistantResponse(raw) {
         try {
             parsed = JSON.parse(jsonText.replace(/,\s*([}\]])/g, '$1'));
         } catch (err) {
-            return { reply: reply || source, actions: [], parseError: `动作 JSON 解析失败：${err?.message || err}` };
+            const replyText = reply || source;
+            return { reply: replyText, replyText, actions: [], parseError: `动作 JSON 解析失败：${err?.message || err}` };
         }
     }
 
@@ -328,15 +365,13 @@ export function parseAssistantResponse(raw) {
         const type = clean(item.type);
         if (!ASSISTANT_ACTION_TYPES.includes(type)) continue;
         const normalized = { ...item, type, _uid: `act_${Date.now()}_${i}` };
-        if (normalized.kind && !ASSISTANT_PRESET_KINDS.includes(normalized.kind)) {
-            if (normalized.kind === 'action') normalized.kind = 'pose';
-            else if (normalized.kind === 'outfitCombo') normalized.kind = 'outfit_combo';
-            else if (normalized.kind === 'fullCombo') normalized.kind = 'full_combo';
+        if (normalized.kind) {
+            normalized.kind = normalizeAssistantKind(normalized.kind);
         }
         if (normalized.aliases && !Array.isArray(normalized.aliases)) {
             normalized.aliases = String(normalized.aliases).split(/[,，、;]+/).map((s) => clean(s).replace(/^@+/, '')).filter(Boolean);
         }
         actions.push(normalized);
     }
-    return { reply, actions, parseError: '' };
+    return { reply, replyText: reply, actions, parseError: '' };
 }

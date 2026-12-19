@@ -542,10 +542,20 @@ function compareDedupSigs(kind, sigA, sigB, textA, textB, switches) {
         const sameArch = Boolean(sigA.archetype && sigB.archetype && sigA.archetype === sigB.archetype);
         const diffArch = Boolean(sigA.archetype && sigB.archetype && sigA.archetype !== sigB.archetype);
         let pieceOverlap = 0;
-        if (sigA.pieces?.length && sigB.pieces?.length) {
+        let commonPieces = 0;
+        const bothHavePieces = Boolean(sigA.pieces?.length && sigB.pieces?.length);
+        if (bothHavePieces) {
             const setB = new Set(sigB.pieces);
-            const common = sigA.pieces.filter((p) => setB.has(p)).length;
-            pieceOverlap = common / Math.min(sigA.pieces.length, sigB.pieces.length);
+            commonPieces = sigA.pieces.filter((p) => setB.has(p)).length;
+            pieceOverlap = commonPieces / Math.min(sigA.pieces.length, sigB.pieces.length);
+        }
+        if (sameArch && bothHavePieces && commonPieces === 0) {
+            const tokA = stripCategorySurfaceTokens(kind, textA, switches);
+            const tokB = stripCategorySurfaceTokens(kind, textB, switches);
+            const { containment } = computeStrippedContainment(tokA, tokB);
+            if (containment < 0.35) {
+                return { matched: false, differs: false, reason: '', score: 0 };
+            }
         }
         if (sameArch || (pieceOverlap >= 0.75 && !diffArch && Math.min(sigA.pieces?.length || 0, sigB.pieces?.length || 0) >= 2)) {
             if (!switches.outfitColorMaterial) {
@@ -614,9 +624,32 @@ function compareDedupSigs(kind, sigA, sigB, textA, textB, switches) {
     return { matched: false, differs: false, reason: '', score: 0 };
 }
 
-export function evaluatePresetDuplicate(type, candidate, existingList = [], { switches = DEFAULT_DEDUP_SWITCHES, existingById = null } = {}) {
+function hasDifferentOutfitCategory(a, b) {
+    const ca = String(a?.category || '').trim().toLowerCase();
+    const cb = String(b?.category || '').trim().toLowerCase();
+    return Boolean(ca && cb && ca !== 'other' && cb !== 'other' && ca !== cb);
+}
+
+function hasDisjointOutfitPieces(sigA, sigB) {
+    const pa = Array.isArray(sigA?.pieces) ? sigA.pieces : [];
+    const pb = Array.isArray(sigB?.pieces) ? sigB.pieces : [];
+    if (!pa.length || !pb.length) return false;
+    const setB = new Set(pb);
+    return !pa.some((p) => setB.has(p));
+}
+
+export function evaluatePresetDuplicate(type, candidate, existingList = [], { switches = DEFAULT_DEDUP_SWITCHES, existingById = null, dedupConfig = null } = {}) {
     const kind = normalizeDedupType(type);
     const sw = normalizeDedupSwitches(switches);
+    const cfg = dedupConfig && typeof dedupConfig === 'object' ? dedupConfig : {};
+    const strictPartIsolation = cfg.strictOutfitPartIsolation !== false;
+    const verifyAiDupHit = cfg.verifyAiDupHit !== false;
+    const tokenThreshold = Number.isFinite(Number(cfg.threshold))
+        ? Math.max(0.5, Math.min(0.9, Number(cfg.threshold)))
+        : 0.72;
+    const customBase = new Set(Array.isArray(cfg.customBaseTokens) ? cfg.customBaseTokens.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean) : []);
+    const isCommonBase = (w) => COMMON_BASE_TOKENS.has(w) || customBase.has(w);
+
     const list = Array.isArray(existingList) ? existingList : (existingList ? [existingList] : []);
     const candText = itemTextForType(kind, candidate);
     const candSig = extractHeuristicDedupSig(kind, candidate);
@@ -628,25 +661,39 @@ export function evaluatePresetDuplicate(type, candidate, existingList = [], { sw
         const hitItem = existingById?.get?.(reportedId)
             || list.find((x) => x && String(x.id || '') === reportedId);
         if (hitItem) {
-            const hitSig = extractHeuristicDedupSig(kind, hitItem);
-            const sigCheck = compareDedupSigs(kind, candSig, hitSig, candText, itemTextForType(kind, hitItem), sw);
-            const relaxedOut = sigCheck.score === 0.4 && !sigCheck.matched;
-            if (!relaxedOut) {
-                const score = Math.max(0.88, sigCheck.score || 0.88);
-                const dupName = hitItem.name || reportedId;
-                return {
-                    isDup: true,
-                    isDuplicate: true,
-                    level: 'red',
-                    reason: formatRedReason(sigCheck.reason || `AI 判定与现有「${dupName}」核心结构雷同`),
-                    dupName,
-                    matchedName: dupName,
-                    dupScore: score,
-                    score,
-                    matchedId: reportedId,
-                    matchedSig: hitSig || candSig,
-                    sig: candSig,
-                };
+            const partBlocked = strictPartIsolation && kind === 'outfit' && hasDifferentOutfitCategory(candidate, hitItem);
+            if (!partBlocked) {
+                const hitText = itemTextForType(kind, hitItem);
+                const hitSig = extractHeuristicDedupSig(kind, hitItem);
+                const sigCheck = compareDedupSigs(kind, candSig, hitSig, candText, hitText, sw);
+                const relaxedOut = sigCheck.score === 0.4 && !sigCheck.matched;
+                let aiVetoed = false;
+                if (verifyAiDupHit) {
+                    const hitTokens = stripCategorySurfaceTokens(kind, hitText, sw);
+                    const { containment } = computeStrippedContainment(candTokens, hitTokens);
+                    if ((kind === 'outfit' || kind === 'outfitCombo') && hasDisjointOutfitPieces(candSig, hitSig) && containment < 0.35) {
+                        aiVetoed = true;
+                    } else if (!sigCheck.matched && sigCheck.differs && containment < 0.35) {
+                        aiVetoed = true;
+                    }
+                }
+                if (!relaxedOut && !aiVetoed) {
+                    const score = Math.max(0.88, sigCheck.score || 0.88);
+                    const dupName = hitItem.name || reportedId;
+                    return {
+                        isDup: true,
+                        isDuplicate: true,
+                        level: 'red',
+                        reason: formatRedReason(sigCheck.reason || `AI 判定与现有「${dupName}」核心结构雷同`),
+                        dupName,
+                        matchedName: dupName,
+                        dupScore: score,
+                        score,
+                        matchedId: reportedId,
+                        matchedSig: hitSig || candSig,
+                        sig: candSig,
+                    };
+                }
             }
         }
     }
@@ -654,6 +701,9 @@ export function evaluatePresetDuplicate(type, candidate, existingList = [], { sw
     let bestDup = null;
     for (const ex of list) {
         if (!ex) continue;
+        if (strictPartIsolation && kind === 'outfit' && hasDifferentOutfitCategory(candidate, ex)) {
+            continue;
+        }
         const exText = itemTextForType(kind, ex);
         const exSig = extractHeuristicDedupSig(kind, ex);
         const exName = ex.name || ex.id || '已有预设';
@@ -684,11 +734,11 @@ export function evaluatePresetDuplicate(type, candidate, existingList = [], { sw
         if (sigCmp.differs && containment < 0.5) {
             continue;
         }
-        if (shared.length <= 2 && shared.every((w) => COMMON_BASE_TOKENS.has(w)) && containment < 0.72) {
+        if (shared.length <= 2 && shared.every((w) => isCommonBase(w)) && containment < tokenThreshold) {
             continue;
         }
 
-        const tokenHit = containment >= 0.72 && (shared.length >= 2 || (minSize === 1 && shared.length === 1));
+        const tokenHit = containment >= tokenThreshold && (shared.length >= 2 || (minSize === 1 && shared.length === 1));
         if (tokenHit) {
             const surfaceMap = {
                 scene: sw.sceneWeatherTime ? null : SCENE_SURFACE_WORDS,
@@ -760,50 +810,146 @@ export function formatDedupSigCompact(sig) {
     return parts.join('; ');
 }
 
-/* ---------------- Tag Usage Ledger (Soft Weight + Pair Co-occurrence) ---------------- */
+/* ---------------- Tag Usage Ledger (Soft Weight + Pair Co-occurrence + Scanned Track) ---------------- */
+
+/** Normalizes a tag object / string into the canonical lowercase ledger key. */
+export function tagLedgerKey(raw) {
+    const src = raw && typeof raw === 'object' ? (raw.en || raw.tag || raw.key || '') : raw;
+    return String(src || '').trim().toLowerCase().replace(/\s+/g, '_');
+}
+
+export const TAG_LEDGER_SCANNED_LIMIT = 30000;
 
 export function normalizeTagUsageLedger(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const counts = {};
-    if (src.counts && typeof src.counts === 'object') {
-        for (const [k, v] of Object.entries(src.counts)) {
+    const rawCounts = src.counts && typeof src.counts === 'object'
+        ? src.counts
+        : (src.tagCounts && typeof src.tagCounts === 'object' ? src.tagCounts : null);
+    if (rawCounts) {
+        for (const [k, v] of Object.entries(rawCounts)) {
             const key = String(k || '').trim().toLowerCase();
             const n = Number(v);
             if (key && Number.isFinite(n) && n > 0) counts[key] = Math.round(n);
         }
     }
     const pairs = {};
-    if (src.pairs && typeof src.pairs === 'object') {
-        for (const [k, v] of Object.entries(src.pairs)) {
+    const rawPairs = src.pairs && typeof src.pairs === 'object'
+        ? src.pairs
+        : (src.tagPairHistory && typeof src.tagPairHistory === 'object' ? src.tagPairHistory : null);
+    if (rawPairs) {
+        for (const [k, v] of Object.entries(rawPairs)) {
             const key = String(k || '').trim().toLowerCase();
             const n = Number(v);
             if (key && key.includes('|') && Number.isFinite(n) && n > 0) pairs[key] = Math.round(n);
         }
     }
+    const scanned = {};
+    if (src.scanned && typeof src.scanned === 'object') {
+        for (const [k, v] of Object.entries(src.scanned)) {
+            const key = tagLedgerKey(k);
+            const t = Number(v);
+            if (key && Number.isFinite(t) && t > 0) scanned[key] = Math.round(t);
+        }
+    }
+    let finalScanned = scanned;
+    const scannedEntries = Object.entries(scanned);
+    if (scannedEntries.length > TAG_LEDGER_SCANNED_LIMIT) {
+        scannedEntries.sort((a, b) => b[1] - a[1]);
+        finalScanned = Object.fromEntries(scannedEntries.slice(0, TAG_LEDGER_SCANNED_LIMIT));
+    }
     return {
         counts,
         pairs,
+        scanned: finalScanned,
         updatedAt: Number(src.updatedAt) || 0,
     };
 }
 
-export function computeTagSoftWeight(count = 0) {
-    const c = Math.max(0, Number(count) || 0);
-    return 1 / (1 + c * 0.6);
+/** True when the tag has been scanned/extracted before (present in ledger.scanned). */
+export function isTagScanned(ledger, tag) {
+    const norm = normalizeTagUsageLedger(ledger);
+    const key = tagLedgerKey(tag);
+    return Boolean(key && norm.scanned[key] > 0);
 }
 
-export function sampleTagsSoftWeighted(tags = [], count = 12, ledger = null, { avoidOverused = true, rng = Math.random } = {}) {
+/** Marks the given tags (objects or strings) as scanned at `now` (default Date.now()). */
+export function recordScannedTags(ledger, tags = [], now = Date.now()) {
+    const next = normalizeTagUsageLedger(ledger);
+    const stamp = Number.isFinite(Number(now)) && Number(now) > 0 ? Math.round(Number(now)) : Date.now();
+    for (const raw of tags || []) {
+        const key = tagLedgerKey(raw);
+        if (!key) continue;
+        next.scanned[key] = stamp;
+    }
+    const entries = Object.entries(next.scanned);
+    if (entries.length > TAG_LEDGER_SCANNED_LIMIT) {
+        entries.sort((a, b) => b[1] - a[1]);
+        next.scanned = Object.fromEntries(entries.slice(0, TAG_LEDGER_SCANNED_LIMIT));
+    }
+    next.updatedAt = stamp;
+    return next;
+}
+
+/** Clears scanned marks: pass null/undefined to reset all, or a list of tag keys/objects for a subset. */
+export function clearScannedTags(ledger, tagKeysOrNull = null) {
+    const next = normalizeTagUsageLedger(ledger);
+    if (tagKeysOrNull === null || tagKeysOrNull === undefined) {
+        next.scanned = {};
+        next.updatedAt = Date.now();
+        return next;
+    }
+    const keys = Array.isArray(tagKeysOrNull) || tagKeysOrNull instanceof Set ? [...tagKeysOrNull] : [tagKeysOrNull];
+    for (const raw of keys) {
+        const key = tagLedgerKey(raw);
+        if (key) delete next.scanned[key];
+    }
+    next.updatedAt = Date.now();
+    return next;
+}
+
+export function computeTagSoftWeight(count = 0, decay = 0.6) {
+    const c = Math.max(0, Number(count) || 0);
+    const rawK = Number(decay);
+    const k = Number.isFinite(rawK) ? Math.max(0.1, Math.min(2.0, rawK)) : 0.6;
+    return 1 / (1 + c * k);
+}
+
+/**
+ * Weighted tag sampler. Accepts both call styles:
+ *   sampleTagsSoftWeighted(tags, count, ledger, { avoidOverused, rng, softWeightDecay })
+ *   sampleTagsSoftWeighted(tags, count, { ledger, avoidOverused, rng, softWeightDecay })
+ */
+export function sampleTagsSoftWeighted(tags = [], count = 12, ledgerOrOptions = null, maybeOptions = {}) {
+    let ledger = ledgerOrOptions;
+    let options = maybeOptions && typeof maybeOptions === 'object' ? maybeOptions : {};
+    if (ledgerOrOptions && typeof ledgerOrOptions === 'object' && !Array.isArray(ledgerOrOptions)) {
+        const looksLikeLedger = Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'counts')
+            || Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'pairs')
+            || Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'scanned')
+            || Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'tagCounts')
+            || Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'tagPairHistory');
+        const hasOptionKeys = Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'ledger')
+            || Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'avoidOverused')
+            || Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'rng')
+            || Object.prototype.hasOwnProperty.call(ledgerOrOptions, 'softWeightDecay');
+        if (!looksLikeLedger && hasOptionKeys) {
+            options = ledgerOrOptions;
+            ledger = ledgerOrOptions.ledger || null;
+        }
+    }
+    const { avoidOverused = true, rng = Math.random, softWeightDecay = 0.6 } = options || {};
     const pool = [...(tags || [])];
     const target = Math.max(0, Math.min(Number(count) || 0, pool.length));
     if (!target) return [];
     const normLedger = normalizeTagUsageLedger(ledger);
     const chosen = [];
     const remaining = pool.map((t) => {
-        const key = String(t?.en || t || '').trim().toLowerCase();
+        const key = tagLedgerKey(t);
         const used = normLedger.counts[key] || 0;
         return {
             tag: t,
-            weight: avoidOverused ? computeTagSoftWeight(used) : 1,
+            weight: avoidOverused ? computeTagSoftWeight(used, softWeightDecay) : 1,
         };
     });
     for (let i = 0; i < target && remaining.length; i++) {
@@ -826,6 +972,7 @@ export function sampleTagsSoftWeighted(tags = [], count = 12, ledger = null, { a
 
 export function recordTagUsageLedger(ledger, items = []) {
     const next = normalizeTagUsageLedger(ledger);
+    const now = Date.now();
     for (const item of items || []) {
         if (!item) continue;
         const rawTokens = Array.isArray(item.sourceTags) && item.sourceTags.length
@@ -834,9 +981,10 @@ export function recordTagUsageLedger(ledger, items = []) {
                 .split(/[,，\n]+/)
                 .map((s) => s.trim())
                 .filter((s) => s.length >= 2 && s.length <= 40);
-        const norm = [...new Set(rawTokens.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))].slice(0, 12);
+        const norm = [...new Set(rawTokens.map((t) => tagLedgerKey(t)).filter(Boolean))].slice(0, 12);
         for (const tok of norm) {
             next.counts[tok] = (next.counts[tok] || 0) + 1;
+            next.scanned[tok] = now;
         }
         const core = norm.slice(0, 6);
         for (let i = 0; i < core.length; i++) {
@@ -847,16 +995,21 @@ export function recordTagUsageLedger(ledger, items = []) {
         }
     }
     const countEntries = Object.entries(next.counts);
-    if (countEntries.length > 1000) {
+    if (countEntries.length > 25000) {
         countEntries.sort((a, b) => b[1] - a[1]);
-        next.counts = Object.fromEntries(countEntries.slice(0, 800));
+        next.counts = Object.fromEntries(countEntries.slice(0, 25000));
+    }
+    const scannedEntries = Object.entries(next.scanned);
+    if (scannedEntries.length > TAG_LEDGER_SCANNED_LIMIT) {
+        scannedEntries.sort((a, b) => b[1] - a[1]);
+        next.scanned = Object.fromEntries(scannedEntries.slice(0, TAG_LEDGER_SCANNED_LIMIT));
     }
     const pairEntries = Object.entries(next.pairs);
     if (pairEntries.length > 800) {
         pairEntries.sort((a, b) => b[1] - a[1]);
         next.pairs = Object.fromEntries(pairEntries.slice(0, 600));
     }
-    next.updatedAt = Date.now();
+    next.updatedAt = now;
     return next;
 }
 

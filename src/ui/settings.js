@@ -16,7 +16,27 @@ import {
     saveTranslationSettings,
     getAiRoutingSettings,
     saveAiRoutingSettings,
+    getExtractPrefs,
+    saveExtractPrefs,
+    DEDUP_PRESET_THRESHOLDS,
+    getAutoCoverConfig,
+    saveAutoCoverConfig,
+    getEngineRules,
+    saveEngineRules,
+    resetAllEngineRules,
+    getSeedBookmarks,
+    clearSeedBookmarks,
+    setUiState,
 } from '../profileManager.js';
+import {
+    sanitizeAllPresetAliases,
+    getMeta,
+    setMeta,
+} from '../db.js';
+import {
+    normalizeTagUsageLedger,
+    clearScannedTags,
+} from '../dedupEngine.js';
 import {
     PLACEHOLDERS,
     validateWorkflowJson,
@@ -32,8 +52,10 @@ import {
 import { comboControlHtml } from '../combobox.js';
 import {
     toast,
+    confirmDialog,
     formatDateTime,
     formatRelativeTime,
+    setDefaultThumbnailOptions,
 } from '../uiKit.js';
 import {
     htmlValue,
@@ -80,6 +102,7 @@ export const settingsMethods = {
             </div>
             ${this.globalServicesSectionHtml(tr)}
             ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
+            ${this.autoStorySyncSettingsSectionHtml ? this.autoStorySyncSettingsSectionHtml() : ''}
             ${this.profileSectionHtml(profile, profileList, workflow, fixed)}
             <div class="cps-profile-group-note"><i class="fa-solid fa-layer-group"></i><span>以下模块均随当前配置档案独立保存与切换</span></div>
 
@@ -275,6 +298,7 @@ export const settingsMethods = {
                     <b>存储边界</b>
                     <p>导出的全量 JSON 可跨浏览器恢复；设置中的翻译 API Key 也会包含在备份里，请妥善保管。卸载扩展不会自动删除 IndexedDB，除非在扩展管理器里执行「Clean extension data」。</p>
                 </div>`)}
+            ${this.engineRulesSectionHtml()}
         `;
         if (previousWorkflow !== null && previousWorkflow !== undefined) {
             const textarea = root.querySelector('#cps-workflow-json');
@@ -293,6 +317,7 @@ export const settingsMethods = {
         this.updateStorageCountsUI();
         this.renderLibraryControls();
         this.bindAiRoutingPanelEvents(root);
+        this.bindEngineRulesEvents(root);
     },
 
     connectionSectionHtml() {
@@ -1025,5 +1050,311 @@ export const settingsMethods = {
             warning.innerHTML = items.length ? items.map((item) => `<span>${htmlValue(item)}</span>`).join('') : '';
             warning.hidden = items.length === 0;
         }
+    },
+
+    engineRulesSectionHtml() {
+        const rules = getEngineRules();
+        const cover = getAutoCoverConfig();
+        const prefs = getExtractPrefs();
+        const dedup = prefs.dedupConfig || {};
+        const sw = prefs.dedupSwitches || {};
+        const ui = this.uiState();
+        const bmCount = getSeedBookmarks().length;
+        const coverTypes = [
+            { key: 'character', label: '角色' },
+            { key: 'outfit', label: '服装单品' },
+            { key: 'outfit_combo', label: '服装搭配' },
+            { key: 'pose', label: '表情动作' },
+            { key: 'scene', label: '场景' },
+            { key: 'full_combo', label: '完整搭配' },
+        ];
+        return this.settingsSection('engine-rules', '引擎规则与进阶透明化中心', '查看并微调 @ 关键词、自动封面、防重算法、刷库账本、导演积木与图库性能的底层规则；所有开关即时持久化。', `
+            <div class="cps-engine-center" data-engine-rules-root>
+                <div class="cps-engine-card">
+                    <div class="cps-engine-card-head">
+                        <b><i class="fa-solid fa-at"></i> 1. @ 关键词与自动封面</b>
+                        <p class="cps-meta">每条预设强制遵循「1 个中文 + 0~1 个英文」双语别名；使用 @ 出图成功时，可自动为尚无封面的预设补齐封面（绝不覆盖已有封面）。</p>
+                    </div>
+                    <div class="cps-engine-grid">
+                        <label class="cps-check"><input type="checkbox" data-er-ui="atReplaceEnabled" ${checkbox(ui.atReplaceEnabled !== false)}><span>默认开启 @ 关键词后台自动展开</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-rule="atSlotSmartMatch" ${checkbox(rules.atSlotSmartMatch)}><span>三槽 @ 自动分类智能匹配</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-rule="atAutoApplyCharLora" ${checkbox(rules.atAutoApplyCharLora)}><span>@ 命中角色时自动挂载其绑定 LoRA</span></label>
+                        <div class="cps-field">
+                            <label>嵌套展开深度（1~3）</label>
+                            <input type="number" class="cps-input cps-input-xs" min="1" max="3" step="1" data-er-rule-num="atMaxDepth" value="${htmlValue(rules.atMaxDepth)}">
+                        </div>
+                        <div class="cps-field">
+                            <label>@ 补全插入语言偏好</label>
+                            <select class="cps-input cps-select cps-input-sm" data-er-rule-sel="atInsertLang">
+                                <option value="zh" ${selectedValue(rules.atInsertLang, 'zh')}>优先中文主词</option>
+                                <option value="en" ${selectedValue(rules.atInsertLang, 'en')}>优先英文别名</option>
+                            </select>
+                        </div>
+                        <div class="cps-field">
+                            <label>历史别名规范化</label>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-er-act="sanitize-aliases"><i class="fa-solid fa-wand-sparkles"></i>一键清洗历史冗余中文别名</button>
+                        </div>
+                    </div>
+                    <div class="cps-engine-subblock">
+                        <div class="cps-engine-subrow">
+                            <label class="cps-check"><input type="checkbox" data-er-cover="enabled" ${checkbox(cover.enabled)}><span><b>@ 出图自动补全空封面</b></span></label>
+                            <label class="cps-check"><input type="checkbox" data-er-cover="soloOnlyForCharacter" ${checkbox(cover.soloOnlyForCharacter)}><span>人物封面仅单人图回填</span></label>
+                            <label class="cps-check"><input type="checkbox" data-er-cover="outfitOnlyPure" ${checkbox(cover.outfitOnlyPure)}><span>服装单品仅无人像纯服装图回填</span></label>
+                            <label class="cps-check"><input type="checkbox" data-er-cover="notifyToast" ${checkbox(cover.notifyToast)}><span>补全后弹提示</span></label>
+                        </div>
+                        <div class="cps-engine-pill-row">
+                            ${coverTypes.map((ct) => `<label class="cps-check"><input type="checkbox" data-er-cover-type="${ct.key}" ${checkbox(cover.types?.[ct.key] !== false)}><span>${ct.label}</span></label>`).join('')}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="cps-engine-card">
+                    <div class="cps-engine-card-head">
+                        <b><i class="fa-solid fa-shield-halved"></i> 2. 防重与反换皮引擎</b>
+                        <p class="cps-meta">基于「部位隔离 + 指纹校验 + 去噪实词重合度」拦截重复提取；跨部位服装默认隔离，防止下装/外套与整套套装互相误报。</p>
+                    </div>
+                    <div class="cps-engine-subrow">
+                        <span class="cps-meta">防重严格度：</span>
+                        <div class="cps-dedup-preset-seg">
+                            ${[{ id: 'loose', label: '宽松 78%' }, { id: 'balanced', label: '均衡 68%' }, { id: 'strict', label: '严格 58%' }].map((p) => `<button type="button" class="cps-dedup-preset-btn ${dedup.preset === p.id ? 'is-active' : ''}" data-er-dedup-preset="${p.id}">${p.label}</button>`).join('')}
+                        </div>
+                        <label class="cps-engine-slider"><span>相似度阈值 <b data-er-th-label>${Math.round((Number(dedup.threshold) || 0.68) * 100)}%</b></span><input type="range" min="0.5" max="0.9" step="0.01" data-er-dedup-th value="${htmlValue(dedup.threshold ?? 0.68)}"></label>
+                    </div>
+                    <div class="cps-engine-grid">
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="promptOverlap" ${checkbox(sw.promptOverlap !== false)}><span>词面实词重合反换皮</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="charSignature" ${checkbox(sw.charSignature !== false)}><span>角色外貌特征指纹反换皮</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="outfitComboSubset" ${checkbox(sw.outfitComboSubset !== false)}><span>服装搭配子集包含校验</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="sceneAtmosphere" ${checkbox(sw.sceneAtmosphere !== false)}><span>场景氛围同义反换皮</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-cfg="strictOutfitPartIsolation" ${checkbox(dedup.strictOutfitPartIsolation !== false)}><span>服装跨部位严格隔离</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-cfg="verifyAiDupHit" ${checkbox(dedup.verifyAiDupHit !== false)}><span>AI 重复标记本地复核阀</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-cfg="useNameSimilarity" ${checkbox(dedup.useNameSimilarity !== false)}><span>启用名称相似度辅助判定</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-cfg="autoRemoveDuplicates" ${checkbox(dedup.autoRemoveDuplicates !== false)}><span>预览默认自动去除重复项</span></label>
+                    </div>
+                    <div class="cps-field">
+                        <label>自定义放行百搭词（逗号分隔，防重计算时自动忽略）</label>
+                        <input type="text" class="cps-input cps-input-sm" data-er-dedup-base value="${htmlValue((dedup.customBaseTokens || []).join(', '))}" placeholder="例如：white shirt, long hair, smile">
+                    </div>
+                </div>
+
+                <div class="cps-engine-card">
+                    <div class="cps-engine-card-head">
+                        <b><i class="fa-solid fa-scale-balanced"></i> 3. 提取持久化与刷库账本</b>
+                        <p class="cps-meta">随机抽词使用软降权公式 <code>1 / (1 + count × k)</code>，高频词权重平滑衰减；同时记录「已扫」与「已用」双轨账本，避免反复抽到同一批标签。</p>
+                    </div>
+                    <div class="cps-engine-grid">
+                        <div class="cps-field">
+                            <label>软降权系数 k（0.1~2.0）</label>
+                            <input type="number" class="cps-input cps-input-xs" min="0.1" max="2.0" step="0.1" data-er-rule-num="softWeightDecay" value="${htmlValue(rules.softWeightDecay)}">
+                        </div>
+                        <div class="cps-field">
+                            <label>超大杂项分类折叠阈值（500~10000）</label>
+                            <input type="number" class="cps-input cps-input-xs" min="500" max="10000" step="100" data-er-rule-num="bulkCategoryThreshold" value="${htmlValue(rules.bulkCategoryThreshold)}">
+                        </div>
+                        <div class="cps-field">
+                            <label>默认 Tag 避重模式</label>
+                            <select class="cps-input cps-select cps-input-sm" data-er-dedup-mode>
+                                <option value="soft" ${selectedValue(prefs.dedupMode, 'soft')}>软降权优先新词</option>
+                                <option value="skip_used" ${selectedValue(prefs.dedupMode, 'skip_used')}>严格跳过已入库</option>
+                                <option value="skip_scanned" ${selectedValue(prefs.dedupMode, 'skip_scanned')}>严格跳过已扫过</option>
+                                <option value="off" ${selectedValue(prefs.dedupMode, 'off')}>关闭避重</option>
+                            </select>
+                        </div>
+                        <div class="cps-field">
+                            <label>当前刷库账本统计</label>
+                            <div class="cps-engine-subrow">
+                                <span class="cps-meta" data-er-ledger-stat>正在读取账本…</span>
+                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-er-act="reset-ledger"><i class="fa-solid fa-rotate-left"></i>重置全部已扫账本</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="cps-engine-card">
+                    <div class="cps-engine-card-head">
+                        <b><i class="fa-solid fa-sliders"></i> 4. 导演积木、种子与图库性能</b>
+                        <p class="cps-meta">单人护盾（Solo Lock）会在单角色出图时自动补强单人锚点防止多画人物；缩略图参数控制历史与衣柜封面压缩体积。</p>
+                    </div>
+                    <div class="cps-engine-grid">
+                        <label class="cps-check"><input type="checkbox" data-er-ui="directorSoloLock" ${checkbox(Boolean(ui.directorSoloLock))}><span>开启单人护盾（Solo Lock）</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-ui="smartSlotByCategory" ${checkbox(ui.smartSlotByCategory !== false)}><span>标签库按分类智能进槽</span></label>
+                        <div class="cps-field">
+                            <label>导演台撤销步数上限（10~50）</label>
+                            <input type="number" class="cps-input cps-input-xs" min="10" max="50" step="5" data-er-rule-num="undoMaxSteps" value="${htmlValue(rules.undoMaxSteps)}">
+                        </div>
+                        <div class="cps-field">
+                            <label>缩略图最大宽度 px（200~640）</label>
+                            <input type="number" class="cps-input cps-input-xs" min="200" max="640" step="20" data-er-rule-num="thumbMaxWidth" value="${htmlValue(rules.thumbMaxWidth)}">
+                        </div>
+                        <div class="cps-field">
+                            <label>缩略图压缩质量（0.50~0.95）</label>
+                            <input type="number" class="cps-input cps-input-xs" min="0.5" max="0.95" step="0.02" data-er-rule-num="thumbQuality" value="${htmlValue(rules.thumbQuality)}">
+                        </div>
+                        <div class="cps-field">
+                            <label>种子收藏夹（当前 ${bmCount} 条）</label>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-er-act="clear-seed-bookmarks" ${bmCount ? '' : 'disabled'}><i class="fa-solid fa-trash"></i>清空种子收藏夹</button>
+                        </div>
+                    </div>
+                    <div class="cps-engine-footer">
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-er-act="reset-all-engine-rules"><i class="fa-solid fa-arrow-rotate-left"></i>恢复全部引擎规则默认</button>
+                    </div>
+                </div>
+            </div>`);
+    },
+
+    bindEngineRulesEvents(root) {
+        const box = root?.querySelector('[data-engine-rules-root]');
+        if (!box) return;
+        const refreshLedgerStat = async () => {
+            const statEl = box.querySelector('[data-er-ledger-stat]');
+            if (!statEl) return;
+            try {
+                const raw = await getMeta('tagUsageLedger', null);
+                const ledger = normalizeTagUsageLedger(raw);
+                const usedN = Object.keys(ledger.counts || {}).length;
+                const scanN = Object.keys(ledger.scanned || {}).length;
+                statEl.textContent = `已扫 ${scanN} 词 · 已入库 ${usedN} 词`;
+            } catch {
+                statEl.textContent = '账本读取失败';
+            }
+        };
+        refreshLedgerStat();
+
+        box.addEventListener('change', (ev) => {
+            const el = ev.target;
+            if (!el) return;
+            if (el.dataset.erUi) {
+                setUiState({ [el.dataset.erUi]: Boolean(el.checked) });
+                if (el.dataset.erUi === 'atReplaceEnabled') this.renderAtHitBar?.();
+                if (el.dataset.erUi === 'directorSoloLock') this.renderDirectorSmartFooter?.();
+                return;
+            }
+            if (el.dataset.erRule) {
+                saveEngineRules({ [el.dataset.erRule]: Boolean(el.checked) });
+                return;
+            }
+            if (el.dataset.erRuleSel) {
+                saveEngineRules({ [el.dataset.erRuleSel]: el.value });
+                return;
+            }
+            if (el.dataset.erRuleNum) {
+                const key = el.dataset.erRuleNum;
+                const next = saveEngineRules({ [key]: Number(el.value) });
+                el.value = String(next[key]);
+                if (key === 'thumbMaxWidth' || key === 'thumbQuality') {
+                    setDefaultThumbnailOptions({ maxWidth: next.thumbMaxWidth, quality: next.thumbQuality });
+                }
+                return;
+            }
+            if (el.dataset.erCover) {
+                saveAutoCoverConfig({ [el.dataset.erCover]: Boolean(el.checked) });
+                return;
+            }
+            if (el.dataset.erCoverType) {
+                saveAutoCoverConfig({ types: { [el.dataset.erCoverType]: Boolean(el.checked) } });
+                return;
+            }
+            if (el.dataset.erDedupSw) {
+                saveExtractPrefs({ dedupSwitches: { [el.dataset.erDedupSw]: Boolean(el.checked) } });
+                return;
+            }
+            if (el.dataset.erDedupCfg) {
+                saveExtractPrefs({ dedupConfig: { [el.dataset.erDedupCfg]: Boolean(el.checked) } });
+                return;
+            }
+            if (el.hasAttribute('data-er-dedup-base')) {
+                const tokens = String(el.value || '').split(/[,，\n]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+                saveExtractPrefs({ dedupConfig: { customBaseTokens: tokens } });
+                return;
+            }
+            if (el.hasAttribute('data-er-dedup-mode')) {
+                saveExtractPrefs({ dedupMode: el.value });
+                return;
+            }
+        });
+
+        box.addEventListener('input', (ev) => {
+            const el = ev.target;
+            if (!el?.hasAttribute?.('data-er-dedup-th')) return;
+            const val = Number(el.value);
+            if (!Number.isFinite(val)) return;
+            const lbl = box.querySelector('[data-er-th-label]');
+            if (lbl) lbl.textContent = `${Math.round(val * 100)}%`;
+            saveExtractPrefs({ dedupConfig: { threshold: val } });
+        });
+
+        box.addEventListener('click', async (ev) => {
+            const presetBtn = ev.target?.closest?.('[data-er-dedup-preset]');
+            if (presetBtn) {
+                const preset = presetBtn.dataset.erDedupPreset;
+                const th = DEDUP_PRESET_THRESHOLDS[preset] ?? 0.68;
+                saveExtractPrefs({ dedupConfig: { preset, threshold: th } });
+                this.renderSettings({ preserveScroll: true });
+                return;
+            }
+            const actBtn = ev.target?.closest?.('[data-er-act]');
+            if (!actBtn) return;
+            const act = actBtn.dataset.erAct;
+            if (act === 'sanitize-aliases') {
+                actBtn.disabled = true;
+                try {
+                    const res = await sanitizeAllPresetAliases();
+                    await this.reloadWardrobeData?.();
+                    await this.reloadComboPresets?.();
+                    this.invalidateAtIndex?.();
+                    toast(`已完成历史别名规范化，共清理 ${res?.updated || 0} 条预设的冗余别名。`, 'success');
+                } catch (err) {
+                    toast(`别名清洗失败：${err?.message || err}`, 'error');
+                } finally {
+                    actBtn.disabled = false;
+                }
+                return;
+            }
+            if (act === 'reset-ledger') {
+                const ok = await confirmDialog({
+                    title: '重置全部已扫账本',
+                    message: '将清空本地记录的已扫标签轨迹（不影响已入库预设），后续随机抽词将重新覆盖全部标签。继续？',
+                    confirmText: '确认重置',
+                });
+                if (!ok) return;
+                const raw = await getMeta('tagUsageLedger', null);
+                const next = clearScannedTags(normalizeTagUsageLedger(raw), null);
+                await setMeta('tagUsageLedger', next);
+                await refreshLedgerStat();
+                toast('已重置全部已扫账本。', 'success');
+                return;
+            }
+            if (act === 'clear-seed-bookmarks') {
+                const ok = await confirmDialog({
+                    title: '清空种子收藏夹',
+                    message: '将删除所有已收藏的种子记录，无法撤销。继续？',
+                    confirmText: '确认清空',
+                    danger: true,
+                });
+                if (!ok) return;
+                clearSeedBookmarks();
+                this.renderQuickParamsBar?.();
+                this.renderSettings({ preserveScroll: true });
+                toast('已清空种子收藏夹。', 'success');
+                return;
+            }
+            if (act === 'reset-all-engine-rules') {
+                const ok = await confirmDialog({
+                    title: '恢复全部引擎规则默认',
+                    message: '将把 @ 规则、自动封面、防重参数、刷库系数、单人护盾与缩略图压缩全部恢复为出厂默认值。继续？',
+                    confirmText: '确认恢复',
+                    danger: true,
+                });
+                if (!ok) return;
+                const resetRes = resetAllEngineRules();
+                setDefaultThumbnailOptions({
+                    maxWidth: resetRes.engineRules.thumbMaxWidth,
+                    quality: resetRes.engineRules.thumbQuality,
+                });
+                this.renderAtHitBar?.();
+                this.renderDirectorSmartFooter?.();
+                this.renderSettings({ preserveScroll: true });
+                toast('已恢复全部引擎规则为默认值。', 'success');
+            }
+        });
     },
 };

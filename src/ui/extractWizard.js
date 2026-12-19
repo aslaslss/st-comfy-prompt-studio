@@ -10,6 +10,9 @@ import {
     getTranslationSettings,
     getExtractPrefs,
     saveExtractPrefs,
+    getEngineRules,
+    normalizeDedupConfig,
+    DEDUP_PRESET_THRESHOLDS,
 } from '../profileManager.js';
 import {
     getMeta,
@@ -32,6 +35,10 @@ import {
     sampleTagsSoftWeighted,
     recordTagUsageLedger,
     buildPairAvoidanceHints,
+    tagLedgerKey,
+    isTagScanned,
+    recordScannedTags,
+    clearScannedTags,
 } from '../dedupEngine.js';
 import {
     getActiveStCardInfo,
@@ -76,6 +83,7 @@ import {
     buildTagBatchUserPrompt,
     detectBatchDuplicates,
     generateShortAlias,
+    matchSourceTagsFromPrompt,
 } from '../extractPrompts.js';
 import {
     collectWorldInfoNames,
@@ -102,67 +110,99 @@ import {
 
 export const extractWizardMethods = {
     openExtractWizard() {
+        if (this.extractState && this.extractState.modal) return;
         const namesInfo = collectWorldInfoNames(getSTContext());
         const prefs = getExtractPrefs();
         const savedWorld = prefs.worldbook.selectedWorld && namesInfo.names.some((item) => item.name === prefs.worldbook.selectedWorld)
             ? prefs.worldbook.selectedWorld
             : (namesInfo.names[0]?.name || '');
         const initialTypes = normalizeExtractTypes(prefs.types, { mode: normalizeExtractMode(prefs.mode) });
-        const state = {
-            source: 'worldbook',
-            wiNames: namesInfo.names,
-            wiSelectedWorld: savedWorld,
-            wiEntries: [],
-            wiSelectedUids: new Set(),
-            wiQuery: '',
-            wiLoading: false,
-            wiMessage: namesInfo.names.length ? '' : '当前没有检测到已绑定或全局启用的酒馆世界书。可以切换到「龙血玄黄·数据库」「从 Tag 提取」或导入数据库 JSON 文件。',
-            tables: [],
-            shujukuInfo: '',
-            shujukuLoading: false,
-            shujukuError: '',
-            shujukuQuery: '',
-            expandedTableIds: new Set(),
-            selectedTableIds: new Set(),
-            selectedRows: null,
-            fileName: '',
-            tagSourceMode: 'library',
-            tagLibraryQuery: '',
-            tagCategoryId: 'all',
-            tagShowBulkCats: false,
-            tagRandomCount: 50,
-            tagTargetPerType: 5,
-            tagPickedIds: new Set(),
-            tagPresetId: '',
-            tagPastedText: '',
-            batchProgress: null,
-            batchAbortRequested: false,
-            tagAvoidOverused: prefs.tagAvoidOverused !== false,
-            dedupSwitches: normalizeDedupSwitches(prefs.dedupSwitches),
-            tagUsageLedger: normalizeTagUsageLedger(null),
-            genderFilter: prefs.genderFilter,
-            style: prefs.style,
-            splitSetParts: prefs.splitSetParts,
-            excludeLongText: prefs.excludeLongText,
-            mode: normalizeExtractMode(prefs.mode),
-            types: initialTypes,
-            attachRecent: prefs.attachRecent === true,
-            attachCount: Number.isFinite(Number(prefs.attachCount)) ? Number(prefs.attachCount) : 3,
-            columnOverrides: { ...(prefs.shujuku?.columnOverrides || {}) },
-            advancedOpen: false,
-            systemPromptOverride: '',
-            preview: null,
-            running: false,
-            error: '',
-            prefs,
-        };
+        const existing = this.extractSession;
+        const resumable = Boolean(existing && (existing.running || existing.preview));
+        const pendingSnap = !resumable && this.pendingExtractPreviewSnapshot && this.previewTotalCount(this.pendingExtractPreviewSnapshot.preview) > 0
+            ? this.pendingExtractPreviewSnapshot
+            : null;
+        const dedupConfig = normalizeDedupConfig(prefs.dedupConfig);
+        let state;
+        if (resumable) {
+            // v1.12.0: restore the background/running or pending-apply session instead of starting from scratch.
+            state = existing;
+            state.prefs = prefs;
+            state.dedupConfig = normalizeDedupConfig(state.dedupConfig || prefs.dedupConfig);
+            state.wiNames = namesInfo.names;
+            if (!state.wiSelectedWorld && savedWorld) state.wiSelectedWorld = savedWorld;
+        } else {
+            state = {
+                source: 'worldbook',
+                wiNames: namesInfo.names,
+                wiSelectedWorld: savedWorld,
+                wiEntries: [],
+                wiSelectedUids: new Set(),
+                wiQuery: '',
+                wiLoading: false,
+                wiMessage: namesInfo.names.length ? '' : '当前没有检测到已绑定或全局启用的酒馆世界书。可以切换到「龙血玄黄·数据库」「从 Tag 提取」或导入数据库 JSON 文件。',
+                tables: [],
+                shujukuInfo: '',
+                shujukuLoading: false,
+                shujukuError: '',
+                shujukuQuery: '',
+                expandedTableIds: new Set(),
+                selectedTableIds: new Set(),
+                selectedRows: null,
+                fileName: '',
+                tagSourceMode: 'library',
+                tagLibraryQuery: '',
+                tagCategoryId: 'all',
+                tagShowBulkCats: false,
+                tagRandomCount: 50,
+                tagTargetPerType: 5,
+                manualBatches: Number.isFinite(Number(prefs.manualBatches)) ? Math.max(0, Math.min(10, Math.round(Number(prefs.manualBatches)))) : 0,
+                manualTagLimit: Number.isFinite(Number(prefs.manualTagLimit)) ? Number(prefs.manualTagLimit) : 0,
+                tagPickedIds: new Set(),
+                tagPresetId: '',
+                tagPastedText: '',
+                batchProgress: null,
+                batchAbortRequested: false,
+                tagAvoidOverused: prefs.tagAvoidOverused !== false,
+                tagDedupMode: ['soft', 'skip_used', 'skip_scanned', 'off'].includes(prefs.tagDedupMode)
+                    ? prefs.tagDedupMode
+                    : (prefs.tagAvoidOverused === false ? 'off' : 'soft'),
+                tagHideScanned: prefs.tagHideScanned === true,
+                dedupSwitches: normalizeDedupSwitches(prefs.dedupSwitches),
+                dedupConfig,
+                previewHideDup: Boolean(dedupConfig.hideDupPreview),
+                tagUsageLedger: normalizeTagUsageLedger(null),
+                genderFilter: prefs.genderFilter,
+                style: pendingSnap?.style || prefs.style,
+                splitSetParts: prefs.splitSetParts,
+                excludeLongText: prefs.excludeLongText,
+                mode: normalizeExtractMode(pendingSnap?.mode || prefs.mode),
+                types: pendingSnap?.types ? normalizeExtractTypes(pendingSnap.types, { mode: normalizeExtractMode(pendingSnap.mode || prefs.mode) }) : initialTypes,
+                attachRecent: prefs.attachRecent === true,
+                attachCount: Number.isFinite(Number(prefs.attachCount)) ? Number(prefs.attachCount) : 3,
+                columnOverrides: { ...(prefs.shujuku?.columnOverrides || {}) },
+                advancedOpen: false,
+                systemPromptOverride: '',
+                preview: pendingSnap?.preview || null,
+                running: false,
+                error: '',
+                prefs,
+            };
+            if (pendingSnap?.source && ['worldbook', 'shujuku', 'tags', 'file'].includes(pendingSnap.source)) {
+                state.source = pendingSnap.source;
+            }
+            this.extractSession = state;
+        }
         const modal = this.openAppDialog({
             title: '智能提取预设',
             subtitle: '4 大数据源（酒馆世界书 / 数据库 shujuku / 从 Tag 提取 / JSON 纯文本）× 6 大预设类型，AI 结构化拆解后预览勾选再入库。',
             wide: true,
             extraClass: 'cps-extract-dialog',
             onClose: () => {
+                // v1.12.0: closing the dialog never aborts background extraction or drops pending preview results.
+                if (state.modal === modal) state.modal = null;
                 if (this.extractState === state) this.extractState = null;
+                this.updateExtractButtonStatus?.();
             },
             body: `
                 <div class="cps-extract">
@@ -184,7 +224,11 @@ export const extractWizardMethods = {
         state.modal = modal;
         this.extractState = state;
         getMeta('tagUsageLedger').then((raw) => {
-            if (this.extractState === state) state.tagUsageLedger = normalizeTagUsageLedger(raw);
+            if (this.extractSession !== state) return;
+            state.tagUsageLedger = normalizeTagUsageLedger(raw);
+            if (state.modal && state.source === 'tags' && state.tagSourceMode === 'library') {
+                this.renderExtractTagLibrary(state);
+            }
         }).catch(() => {});
         const headWrap = modal.dialog.querySelector('.cps-dialog-title-wrap');
         if (headWrap) {
@@ -232,23 +276,158 @@ export const extractWizardMethods = {
         footer.className = 'cps-form-actions cps-extract-actions';
         footer.innerHTML = `
             <span class="cps-meta" id="cps-x-footer-hint"></span>
+            <button type="button" class="cps-btn cps-btn-ghost" data-xfooter="background" hidden><i class="fa-solid fa-window-minimize"></i>后台继续</button>
+            <button type="button" class="cps-btn cps-btn-ghost" data-xfooter="clear" hidden><i class="fa-solid fa-trash-can"></i>清空结果</button>
             <button type="button" class="cps-btn cps-btn-ghost" data-xfooter="close">关闭</button>
             <button type="button" class="cps-btn cps-btn-primary" data-xfooter="run"><i class="fa-solid fa-wand-magic-sparkles"></i>生成预览</button>
             <button type="button" class="cps-btn cps-btn-primary" data-xfooter="apply" disabled><i class="fa-solid fa-floppy-disk"></i>确认入库</button>`;
+        const detachModal = () => {
+            if (state.modal === modal) state.modal = null;
+            if (this.extractState === state) this.extractState = null;
+        };
         footer.addEventListener('click', (event) => {
             const btn = event.target.closest?.('[data-xfooter]');
             if (!btn) return;
             const kind = btn.dataset.xfooter;
-            if (kind === 'close') modal.close();
-            else if (kind === 'run') this.runExtractPreview(state).catch((error) => this.reportError(error, '提取失败'));
+            if (kind === 'close') {
+                detachModal();
+                modal.close();
+                this.updateExtractButtonStatus?.();
+            } else if (kind === 'background') {
+                detachModal();
+                modal.close();
+                toast('已转入后台继续提取，完成后会提示你查看并入库。', 'info');
+                this.updateExtractButtonStatus?.();
+            } else if (kind === 'clear') {
+                this.clearExtractSession(state);
+            } else if (kind === 'run') this.runExtractPreview(state).catch((error) => this.reportError(error, '提取失败'));
             else if (kind === 'apply') this.applyExtractionResult(state).catch((error) => this.reportError(error, '入库失败'));
         });
         modal.footer.appendChild(footer);
         modal.footer.hidden = false;
         this.renderExtractModal(state);
-        if (state.wiSelectedWorld) {
+        if (state.wiSelectedWorld && !state.wiEntries.length && !state.wiLoading && (state.source === 'worldbook' || !resumable)) {
             this.extractLoadWorld(state.wiSelectedWorld).catch(() => {});
         }
+    },
+
+    /* v1.12.0: persistent extraction session helpers (background continue + pending apply) */
+    extractSessionStatus() {
+        const session = this.extractSession;
+        if (session?.running) {
+            const bp = session.batchProgress;
+            const total = Math.max(1, Number(bp?.total) || 1);
+            const cur = Math.max(1, Math.min(total, Number(bp?.current) || 1));
+            return { kind: 'running', text: total > 1 ? `提取中 ${cur}/${total}` : '提取中…' };
+        }
+        const pendingPreview = session?.preview || this.pendingExtractPreviewSnapshot?.preview || null;
+        if (pendingPreview) {
+            const total = this.previewTotalCount(pendingPreview);
+            if (total > 0) return { kind: 'pending', text: `待入库 (${total})` };
+        }
+        return { kind: 'idle', text: '' };
+    },
+
+    persistPendingExtractPreview(state, { immediate = false } = {}) {
+        if (this._pendingExtractSaveTimer) {
+            clearTimeout(this._pendingExtractSaveTimer);
+            this._pendingExtractSaveTimer = null;
+        }
+        const total = this.previewTotalCount(state?.preview);
+        if (!state?.preview || total <= 0) {
+            this.pendingExtractPreviewSnapshot = null;
+            setMeta('pendingExtractPreview', null).catch(() => {});
+            this.updateExtractButtonStatus?.();
+            return;
+        }
+        const snapshot = {
+            preview: state.preview,
+            source: state.source || 'worldbook',
+            types: normalizeExtractTypes(state.types, { mode: state.mode }),
+            style: state.style || 'moss',
+            mode: normalizeExtractMode(state.mode),
+            savedAt: Date.now(),
+        };
+        this.pendingExtractPreviewSnapshot = snapshot;
+        this.updateExtractButtonStatus?.();
+        const flush = () => {
+            this._pendingExtractSaveTimer = null;
+            setMeta('pendingExtractPreview', snapshot).catch(() => {});
+        };
+        if (immediate) flush();
+        else this._pendingExtractSaveTimer = setTimeout(flush, 300);
+    },
+
+    clearPendingExtractPreview() {
+        if (this._pendingExtractSaveTimer) {
+            clearTimeout(this._pendingExtractSaveTimer);
+            this._pendingExtractSaveTimer = null;
+        }
+        this.pendingExtractPreviewSnapshot = null;
+        setMeta('pendingExtractPreview', null).catch(() => {});
+        this.updateExtractButtonStatus?.();
+    },
+
+    async restorePendingExtractPreview() {
+        try {
+            const snap = await getMeta('pendingExtractPreview');
+            if (snap && snap.preview && this.previewTotalCount(snap.preview) > 0) {
+                this.pendingExtractPreviewSnapshot = snap;
+                this.updateExtractButtonStatus?.();
+                return snap;
+            }
+            this.pendingExtractPreviewSnapshot = null;
+            return null;
+        } catch {
+            return null;
+        }
+    },
+
+    extractButtonBadgeHtml() {
+        const status = this.extractSessionStatus();
+        if (status.kind === 'idle') return '';
+        return `<span class="cps-extract-btn-badge is-${status.kind}" data-extract-badge>${htmlValue(status.text)}</span>`;
+    },
+
+    updateExtractButtonStatus() {
+        const status = this.extractSessionStatus();
+        const buttons = this.root?.querySelectorAll?.('.cps-wardrobe-extract-btn') || [];
+        buttons.forEach((btn) => {
+            let badge = btn.querySelector('[data-extract-badge]');
+            if (status.kind === 'idle') {
+                if (badge) {
+                    badge.remove();
+                }
+                btn.classList.remove('has-extract-status');
+                return;
+            }
+            if (!badge) {
+                badge = document.createElement('span');
+                badge.dataset.extractBadge = '';
+                btn.appendChild(badge);
+            }
+            badge.className = `cps-extract-btn-badge is-${status.kind}`;
+            badge.textContent = status.text;
+            btn.classList.add('has-extract-status');
+        });
+    },
+
+    clearExtractSession(state = null) {
+        const target = state || this.extractSession;
+        if (target?.running) {
+            toast('提取仍在后台运行，请等待完成或使用「后台继续」查看进度。', 'info');
+            return;
+        }
+        if (target && this.extractSession === target) this.extractSession = null;
+        if (target && this.extractState === target) this.extractState = null;
+        if (target) {
+            target.preview = null;
+            const modal = target.modal;
+            target.modal = null;
+            modal?.close?.();
+        }
+        this.clearPendingExtractPreview();
+        toast('已清空未入库的提取结果。', 'info');
     },
 
     captureExtractScroll(state) {
@@ -275,6 +454,9 @@ export const extractWizardMethods = {
 
     persistExtractPrefs(state) {
         if (!state) return;
+        const dedupMode = ['soft', 'skip_used', 'skip_scanned', 'off'].includes(state.tagDedupMode)
+            ? state.tagDedupMode
+            : (state.tagAvoidOverused === false ? 'off' : 'soft');
         const prefs = {
             source: state.source,
             genderFilter: state.genderFilter,
@@ -285,8 +467,13 @@ export const extractWizardMethods = {
             types: normalizeExtractTypes(state.types, { mode: state.mode }),
             attachRecent: state.attachRecent === true,
             attachCount: Number.isFinite(Number(state.attachCount)) ? Math.max(0, Math.min(20, Math.round(Number(state.attachCount)))) : 3,
-            tagAvoidOverused: state.tagAvoidOverused !== false,
+            tagAvoidOverused: dedupMode !== 'off',
+            tagDedupMode: dedupMode,
+            tagHideScanned: state.tagHideScanned === true,
+            manualBatches: Number.isFinite(Number(state.manualBatches)) ? Math.max(0, Math.min(10, Math.round(Number(state.manualBatches)))) : 0,
+            manualTagLimit: Number.isFinite(Number(state.manualTagLimit)) ? Number(state.manualTagLimit) : 0,
             dedupSwitches: normalizeDedupSwitches(state.dedupSwitches),
+            dedupConfig: normalizeDedupConfig(state.dedupConfig),
         };
         if (state.wiEntries.length || state.wiSelectedWorld) {
             prefs.worldbook = {
@@ -357,7 +544,7 @@ export const extractWizardMethods = {
 
     renderExtractModal(state) {
         const modal = state.modal;
-        if (!modal || !modal.overlay.isConnected) return;
+        if (!modal || !modal.overlay.isConnected || modal.overlay.classList.contains('is-leaving')) return;
         const sameSource = state._renderedSource === state.source;
         const scrollSnapshot = sameSource ? this.captureExtractScroll(state) : null;
         modal.body.querySelectorAll('.cps-extract-source-tabs .cps-source-tab').forEach((btn) => {
@@ -379,7 +566,7 @@ export const extractWizardMethods = {
 
     renderExtractPreview(state) {
         const modal = state.modal;
-        if (!modal || !modal.overlay.isConnected) return;
+        if (!modal || !modal.overlay.isConnected || modal.overlay.classList.contains('is-leaving')) return;
         const previewEl = modal.body.querySelector('#cps-x-preview');
         if (previewEl) previewEl.innerHTML = this.extractPreviewHtml(state);
         this.updateExtractFooter(state);
@@ -415,8 +602,11 @@ export const extractWizardMethods = {
         if (!modal) return;
         const hint = modal.footer.querySelector('#cps-x-footer-hint');
         if (hint) {
-            if (state.running) hint.textContent = '正在调用 LLM 提取…';
-            else if (state.preview) hint.textContent = `预览已生成：${this.previewCountsText(state.preview) || '无结果'}`;
+            if (state.running) {
+                const bp = state.batchProgress;
+                const progressNote = bp && (bp.total || 1) > 1 ? `（第 ${bp.current || 1}/${bp.total} 批）` : '';
+                hint.textContent = `正在调用 LLM 提取${progressNote}…可点「后台继续」关闭弹窗，提取不会中断`;
+            } else if (state.preview) hint.textContent = `预览已生成：${this.previewCountsText(state.preview) || '无结果'}`;
             else {
                 const info = this.computeExtractRows(state);
                 hint.textContent = this.extractStatsText(state, info);
@@ -429,6 +619,11 @@ export const extractWizardMethods = {
             runBtn.disabled = state.running;
             runBtn.innerHTML = state.running ? '<i class="fa-solid fa-circle-notch cps-spin"></i>提取中…' : '<i class="fa-solid fa-wand-magic-sparkles"></i>生成预览';
         }
+        const bgBtn = modal.footer.querySelector('[data-xfooter="background"]');
+        if (bgBtn) bgBtn.hidden = !state.running;
+        const clearBtn = modal.footer.querySelector('[data-xfooter="clear"]');
+        if (clearBtn) clearBtn.hidden = Boolean(state.running) || !state.preview;
+        this.updateExtractButtonStatus?.();
     },
 
     filteredWorldEntries(state) {
@@ -519,7 +714,8 @@ export const extractWizardMethods = {
     },
 
     extractTagBuckets(state) {
-        return groupTagsByCategory(this.tags || [], this.categories || []);
+        const rules = getEngineRules();
+        return groupTagsByCategory(this.tags || [], this.categories || [], rules.bulkCategoryThreshold);
     },
 
     extractTagSelectedSummaryText(state, buckets = null) {
@@ -568,7 +764,18 @@ export const extractWizardMethods = {
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-all-cats-pick-rand" title="从除超大杂项外的每个常规分类各随机抽 ${randN} 个"><i class="fa-solid fa-layer-group"></i>各分类抽 ${randN} 个</button>
                         <span class="cps-x-rand-presets">${randQuickChips}</span>
                         <input type="number" min="1" max="2000" step="10" class="cps-input cps-input-sm cps-rand-num" data-xfield="tag-rand-count" value="${randN}" aria-label="本类随机抽取数量">
-                        <label class="cps-check cps-check-compact" title="温和降权高频已用词（允许百搭词复用，降低极端高频词垄断）"><input type="checkbox" data-xcheck="tag-avoid-overused" ${state.tagAvoidOverused !== false ? 'checked' : ''}><span>开启避重抽词</span></label>
+                        <label class="cps-inline-field cps-x-dedup-mode-field" title="避重模式：软降权保留百搭词 / 跳过已用过或已扫过的 Tag / 完全不避重">
+                            <span>避重</span>
+                            <select class="cps-input cps-select cps-select-sm" data-xfield="tag-dedup-mode" aria-label="Tag 避重模式">
+                                <option value="soft" ${state.tagDedupMode === 'soft' || !state.tagDedupMode ? 'selected' : ''}>软降权避重（默认）</option>
+                                <option value="skip_used" ${state.tagDedupMode === 'skip_used' ? 'selected' : ''}>跳过已用过 Tag</option>
+                                <option value="skip_scanned" ${state.tagDedupMode === 'skip_scanned' ? 'selected' : ''}>跳过已扫过 Tag</option>
+                                <option value="off" ${state.tagDedupMode === 'off' ? 'selected' : ''}>不避重</option>
+                            </select>
+                        </label>
+                        <label class="cps-check cps-check-compact" title="列表里隐藏已经提取/扫描过的 Tag（关闭时已扫词条带「已扫」徽标）"><input type="checkbox" data-xcheck="tag-hide-scanned" ${state.tagHideScanned ? 'checked' : ''}><span>隐藏已扫 Tag</span></label>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-pick-drop-scanned" title="从当前已选 Tag 中移除所有已扫过的"><i class="fa-solid fa-broom"></i>剔除已扫</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-reset-scanned" title="重置已扫记录，让 Tag 重新进入可抽取池"><i class="fa-solid fa-rotate-left"></i>重置已扫</button>
                     </div>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-cat-pick-clear">清空本类</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-pick-clear">清空全部</button>
@@ -606,7 +813,7 @@ export const extractWizardMethods = {
             </div>`;
     },
 
-    filteredTagLibrary(state) {
+    filteredTagLibrary(state, { includeHiddenScanned = false } = {}) {
         const needle = String(state.tagLibraryQuery || '').trim().toLowerCase();
         const activeCat = state.tagCategoryId || 'all';
         let list = Array.isArray(this.tags) ? this.tags : [];
@@ -618,24 +825,35 @@ export const extractWizardMethods = {
                 list = list.filter((tag) => tag.categoryId === activeCat);
             }
         }
-        if (!needle) return list;
-        return list.filter((tag) => `${tag.en || tag.tag || ''} ${tag.zh || tag.zhText || ''}`.toLowerCase().includes(needle));
+        if (needle) {
+            list = list.filter((tag) => `${tag.en || tag.tag || ''} ${tag.zh || tag.zhText || ''}`.toLowerCase().includes(needle));
+        }
+        if (state.tagHideScanned && !includeHiddenScanned) {
+            const ledger = state.tagUsageLedger;
+            list = list.filter((tag) => !isTagScanned(ledger, tag));
+        }
+        return list;
     },
 
     extractTagLibraryHtml(state) {
         const list = this.filteredTagLibrary(state);
-        if (!list.length) return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有匹配的 Tag。</div>';
+        if (!list.length) {
+            const hiddenNote = state.tagHideScanned ? '（已开启「隐藏已扫 Tag」，可关闭或点「重置已扫」恢复）' : '';
+            return `<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有匹配的 Tag。${hiddenNote}</div>`;
+        }
         const picked = state.tagPickedIds || new Set();
         return list.slice(0, 120).map((tag) => {
             const checked = picked.has(tag.id);
+            const scanned = isTagScanned(state.tagUsageLedger, tag);
             const en = String(tag.en || tag.tag || '');
             const zh = String(tag.zh || tag.zhText || '');
-            return `<label class="cps-extract-check-row ${checked ? 'is-selected' : ''}">
+            return `<label class="cps-extract-check-row ${checked ? 'is-selected' : ''} ${scanned ? 'is-scanned' : ''}">
                 <input type="checkbox" data-xcheck="tag-pick" data-id="${htmlValue(tag.id)}" ${checked ? 'checked' : ''}>
                 <span class="cps-extract-check-main">
                     <b>${htmlValue(en)}</b>
                     ${zh ? `<span class="cps-meta">${htmlValue(zh)}</span>` : ''}
                 </span>
+                ${scanned ? '<span class="cps-badge cps-tag-scanned-badge" title="该 Tag 已提取/扫描过">已扫</span>' : ''}
             </label>`;
         }).join('') + (list.length > 120 ? `<div class="cps-inline-empty cps-meta">当前分类共 ${list.length} 条，列表预览前 120 条（可直接点「全选本类」或「本类随机抽 N 个」批量操作全量）。</div>` : '');
     },
@@ -647,15 +865,24 @@ export const extractWizardMethods = {
         const bulkBuckets = allBuckets.filter((b) => b.isBulk);
         const visibleBuckets = state.tagShowBulkCats ? allBuckets : normalBuckets;
         const totalAllTags = allBuckets.reduce((sum, b) => sum + b.tags.length, 0);
+        const countScanned = (tags) => {
+            let scanned = 0;
+            for (const t of tags || []) if (isTagScanned(state.tagUsageLedger, t)) scanned += 1;
+            return scanned;
+        };
+        const totalScanned = countScanned(allBuckets.flatMap((b) => b.tags));
+        const statsTitle = (total, scanned) => `总计 ${total} · 未扫 ${Math.max(0, total - scanned)} · 已扫 ${scanned}`;
         const activeCatId = state.tagCategoryId || 'all';
         return [
-            `<button type="button" class="cps-filter-chip cps-x-cat-pill ${activeCatId === 'all' ? 'is-active' : ''}" data-xaction="tag-cat-select" data-cat="all" aria-pressed="${activeCatId === 'all' ? 'true' : 'false'}">全部 (${picked.size}/${totalAllTags})</button>`,
+            `<button type="button" class="cps-filter-chip cps-x-cat-pill ${activeCatId === 'all' ? 'is-active' : ''}" data-xaction="tag-cat-select" data-cat="all" aria-pressed="${activeCatId === 'all' ? 'true' : 'false'}" title="${htmlValue(statsTitle(totalAllTags, totalScanned))}">全部 (${picked.size}/${totalAllTags})</button>`,
             ...visibleBuckets.map((b) => {
                 let sel = 0;
                 for (const t of b.tags) if (picked.has(t.id)) sel += 1;
                 const isActive = activeCatId === b.id;
                 const hasPicked = !isActive && sel > 0;
-                return `<button type="button" class="cps-filter-chip cps-x-cat-pill ${isActive ? 'is-active' : ''} ${hasPicked ? 'has-picked' : ''} ${b.isBulk ? 'is-bulk' : ''}" data-xaction="tag-cat-select" data-cat="${htmlValue(b.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${b.isBulk ? '超大杂项分类（超过 3000 条）' : ''}">${htmlValue(b.name)} (${sel}/${b.tags.length})</button>`;
+                const scanned = countScanned(b.tags);
+                const title = `${b.isBulk ? '超大杂项分类 · ' : ''}${statsTitle(b.tags.length, scanned)}`;
+                return `<button type="button" class="cps-filter-chip cps-x-cat-pill ${isActive ? 'is-active' : ''} ${hasPicked ? 'has-picked' : ''} ${b.isBulk ? 'is-bulk' : ''}" data-xaction="tag-cat-select" data-cat="${htmlValue(b.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${htmlValue(title)}">${htmlValue(b.name)} (${sel}/${b.tags.length})</button>`;
             }),
             ...(bulkBuckets.length ? [`<button type="button" class="cps-filter-chip cps-x-cat-pill cps-x-cat-bulk-toggle" data-xaction="tag-toggle-bulk">${state.tagShowBulkCats ? '折叠超大杂项' : `+ 超大杂项 (${bulkBuckets.length} 类)`}</button>`] : []),
         ].join('');
@@ -755,10 +982,10 @@ export const extractWizardMethods = {
     },
 
     extractOutfitCatalog(preferredNames = [], mode = null, types = null) {
-        const resolvedTypes = Array.isArray(types) && types.length ? types : (this.extractState?.types || null);
+        const resolvedTypes = Array.isArray(types) && types.length ? types : ((this.extractState || this.extractSession)?.types || null);
         if (resolvedTypes && resolvedTypes.length) {
             if (!resolvedTypes.includes('outfit') && !resolvedTypes.includes('outfitCombo')) return [];
-        } else if (normalizeExtractMode(mode || this.extractState?.mode) === 'characters') {
+        } else if (normalizeExtractMode(mode || (this.extractState || this.extractSession)?.mode) === 'characters') {
             return [];
         }
         try {
@@ -800,6 +1027,41 @@ export const extractWizardMethods = {
         if (set.size === 2 && set.has('character') && set.has('outfit')) return '同时提取人物与服装';
         if (!set.size) return '请至少勾选一种提取类型';
         return `将提取：${EXTRACT_TYPE_IDS.filter((id) => set.has(id)).map((id) => EXTRACT_TYPES.find((item) => item.id === id)?.label || id).join('、')}`;
+    },
+
+    extractBatchPlan(state) {
+        const mode = normalizeExtractMode(state.mode);
+        const types = normalizeExtractTypes(state.types, { mode });
+        const targetPerType = Math.max(1, Math.min(20, Math.round(Number(state.tagTargetPerType) || 5)));
+        const pickedCount = state.source === 'tags' && state.tagSourceMode === 'library' ? (state.tagPickedIds?.size || 0) : 0;
+        const tagCount = state.source === 'tags'
+            ? (pickedCount || this.extractTagSourceText(state).split(/[,，\n]/).filter((s) => s.trim()).length)
+            : 0;
+        const plan = state.source === 'tags'
+            ? planTagBatchExtraction({
+                tagCount,
+                targetPerType,
+                types,
+                manualBatches: state.manualBatches,
+                manualTagLimit: state.manualTagLimit,
+            })
+            : null;
+        return { plan, pickedCount, tagCount, targetPerType, types };
+    },
+
+    extractBatchHintText(state, plan = null) {
+        const info = this.extractBatchPlan(state);
+        const p = plan || info.plan;
+        if (!p) return '';
+        const manual = Number(p.manualBatches) || 0;
+        const modeLabel = manual === 1 ? '手动单批：' : (manual >= 2 ? `手动 ${p.batches} 批：` : '自动：');
+        const base = p.useBatched
+            ? `${modeLabel}分 ${p.batches} 批（每批约 ${p.perBatch} 套 / 每批词池 ${p.batchTagLimit} 个 Tag，反换皮防重）`
+            : `${modeLabel}单批直接生成（每批词池 ${p.batchTagLimit} 个 Tag，支持核心指纹反换皮防重）`;
+        const allNote = info.pickedCount > 0 && info.pickedCount <= p.batchTagLimit
+            ? ` · 每批基于全部 ${info.pickedCount} 个已选 Tag 搭配`
+            : '';
+        return `${base}${allNote}`;
     },
 
     extractConfigHtml(state) {
@@ -844,17 +1106,33 @@ export const extractWizardMethods = {
             const active = targetPerType === count;
             return `<button type="button" class="cps-attach-chip ${active ? 'is-active' : ''}" data-xaction="extract-target-per-type" data-value="${count}" aria-pressed="${active ? 'true' : 'false'}">${count}套</button>`;
         }).join('');
-        const pickedCount = state.source === 'tags' && state.tagSourceMode === 'library' ? (state.tagPickedIds?.size || 0) : 0;
-        const batchPlan = state.source === 'tags'
-            ? planTagBatchExtraction({ tagCount: pickedCount || (this.extractTagSourceText(state).split(/[,，\n]/).filter((s) => s.trim()).length), targetPerType, types })
-            : null;
+        const batchInfo = state.source === 'tags' ? this.extractBatchPlan(state) : { plan: null, pickedCount: 0 };
+        const batchPlan = batchInfo.plan;
+        const manualBatches = Math.max(0, Math.min(10, Math.round(Number(state.manualBatches) || 0)));
+        const manualTagLimit = Number.isFinite(Number(state.manualTagLimit)) ? Number(state.manualTagLimit) : 0;
+        const batchChipDefs = [[0, '自动'], [1, '1批(单批)'], [2, '2批'], [3, '3批'], [4, '4批'], [5, '5批']];
+        const batchChips = batchChipDefs.map(([value, label]) => `<button type="button" class="cps-batch-chip ${manualBatches === value ? 'is-active' : ''}" data-xaction="extract-batch-preset" data-value="${value}" aria-pressed="${manualBatches === value ? 'true' : 'false'}">${label}</button>`).join('');
+        const limitOptions = [[0, '自动'], [-1, '全部已选'], [60, '60'], [80, '80'], [100, '100'], [150, '150']];
+        const extraLimitOption = manualTagLimit > 0 && !limitOptions.some(([v]) => v === manualTagLimit)
+            ? `<option value="${manualTagLimit}" selected>${manualTagLimit}</option>`
+            : '';
+        const limitSelectOptions = limitOptions.map(([value, label]) => `<option value="${value}" ${manualTagLimit === value ? 'selected' : ''}>${label}</option>`).join('') + extraLimitOption;
         const dedupSw = normalizeDedupSwitches(state.dedupSwitches);
         const targetRowHtml = state.source === 'tags'
             ? `<div class="cps-extract-config-row cps-extract-target-row">
                     <span class="cps-extract-config-label">每类计划生成</span>
                     <div class="cps-attach-chips" role="group" aria-label="每类计划生成数量">${targetChips}</div>
                     <div class="cps-inline-field cps-attach-num"><span>数量</span><input type="number" min="1" max="20" step="1" class="cps-input cps-input-sm" data-xfield="target-per-type" value="${targetPerType}" aria-label="每类计划生成数量"></div>
-                    <span class="cps-meta">${batchPlan?.useBatched ? `自动分 ${batchPlan.batches} 批（每批约 ${batchPlan.perBatch} 套 / 每批软降权抽样 ${batchPlan.batchTagLimit} 个 Tag，反换皮防重）` : '单批直接生成（支持核心指纹反换皮防重）'}</span>
+                    <span class="cps-meta cps-extract-batch-hint">${htmlValue(this.extractBatchHintText(state, batchPlan))}</span>
+                </div>
+                <div class="cps-extract-config-row cps-extract-batch-row" role="group" aria-label="Tag 分批策略">
+                    <span class="cps-extract-config-label">分批策略</span>
+                    <div class="cps-batch-chips" role="group" aria-label="手动分批数快捷选择">${batchChips}</div>
+                    <div class="cps-inline-field cps-attach-num"><span>批数</span><input type="number" min="0" max="10" step="1" class="cps-input cps-input-sm" data-xfield="manual-batches" value="${manualBatches}" placeholder="自动" aria-label="手动分批数（0 为自动，1~10 强制分批）" title="0 为自动分批；1 强制单批直出；2~10 严格拆分为对应批数"></div>
+                    <label class="cps-inline-field cps-batch-limit-field" title="每批发送给模型的 Tag 词池上限；「全部已选」不截断">
+                        <span>每批词池</span>
+                        <select class="cps-input cps-select cps-select-sm" data-xfield="manual-tag-limit" aria-label="每批词池上限">${limitSelectOptions}</select>
+                    </label>
                 </div>
                 <div class="cps-extract-config-row cps-dedup-switches" role="group" aria-label="反换皮判重开关">
                     <span class="cps-extract-config-label">反换皮判重</span>
@@ -907,6 +1185,17 @@ export const extractWizardMethods = {
                     <label class="cps-check"><input type="checkbox" data-xcheck="split-parts" ${state.splitSetParts ? 'checked' : ''}><span>同时将套装拆分为散件（上装 / 下装 / 鞋袜 / 配饰）</span></label>
                     <label class="cps-check"><input type="checkbox" data-xcheck="exclude-long" ${state.excludeLongText ? 'checked' : ''}><span>排除超长纯剧情字段（过往经历 / 日记 / 纪要 等）</span></label>
                 </div>
+                ${(() => {
+                    const dc = normalizeDedupConfig(state.dedupConfig);
+                    const presetDefs = [['loose', '宽松'], ['balanced', '标准'], ['strict', '严格']];
+                    const presetHtml = presetDefs.map(([id, label]) => `<button type="button" class="cps-dedup-preset-btn ${dc.preset === id ? 'is-active' : ''}" data-xaction="dedup-preset" data-value="${id}" aria-pressed="${dc.preset === id ? 'true' : 'false'}" title="阈值 ${Math.round((DEDUP_PRESET_THRESHOLDS[id] || 0.68) * 100)}%">${label}</button>`).join('');
+                    return `<div class="cps-extract-config-row cps-dedup-config-row" role="group" aria-label="去重严格度配置">
+                        <span class="cps-extract-config-label">去重严格度</span>
+                        <div class="cps-dedup-preset-seg">${presetHtml}</div>
+                        <label class="cps-check cps-check-compact"><input type="checkbox" data-xcheck="dedup-part-isolation" ${dc.strictOutfitPartIsolation ? 'checked' : ''}><span>不同部位服装不互判重复</span></label>
+                        <label class="cps-check cps-check-compact"><input type="checkbox" data-xcheck="dedup-verify-ai" ${dc.verifyAiDupHit ? 'checked' : ''}><span>AI 判重二次校验</span></label>
+                    </div>`;
+                })()}
                 <div class="cps-extract-prompt-entry" id="cps-extract-prompt-entry">
                     <div class="cps-extract-prompt-entry-head">
                         <span class="cps-extract-prompt-entry-title"><i class="fa-solid fa-file-code"></i><b>查看 / 编辑内置提取提示词（含人物与衣柜规则）</b><span class="cps-meta" id="cps-extract-prompt-meta">${htmlValue(promptMeta)}</span></span>
@@ -995,11 +1284,40 @@ export const extractWizardMethods = {
         const dup = outfit.dup;
         if (!dup || !outfit.diffOpen) return '';
         const percent = Math.round((Number(dup.score) || 0) * 100);
-        const reasonLabel = dup.reason === 'matchedId' ? 'AI 命中旧服装 ID' : dup.reason === 'prompt' ? '英文描述高度相似' : dup.reason === 'name' ? '中文名称高度相似' : '名称与描述均相似';
+        const rawReason = String(dup.reason || '').trim();
+        const reasonLabel = rawReason === 'matchedId' ? 'AI 命中旧服装 ID'
+            : rawReason === 'prompt' ? '英文描述高度相似'
+                : rawReason === 'name' ? '中文名称高度相似'
+                    : rawReason === 'both' ? '名称与描述均相似'
+                        : (rawReason ? htmlValue(rawReason) : '结构/描述高度相似');
         return `<div class="cps-outfit-diff">
             <div class="cps-outfit-diff-col cps-outfit-diff-old"><b>现有「${htmlValue(dup.name)}」</b><p>${htmlValue(dup.prompt || '（无描述）')}</p></div>
             <div class="cps-outfit-diff-col cps-outfit-diff-new"><b>本次提取「${htmlValue(outfit.name)}」</b><p>${htmlValue(outfit.prompt || '')}</p></div>
             <span class="cps-meta cps-outfit-diff-meta">匹配度 ${percent}% · ${reasonLabel}</span>
+        </div>`;
+    },
+
+    extractSourceTagsHtml(item) {
+        const tags = Array.isArray(item?.sourceTags) ? item.sourceTags.map((t) => String(t || '').trim()).filter(Boolean) : [];
+        const note = String(item?.comboNote || '').trim();
+        if (!tags.length && !note) return '';
+        const localMap = new Map();
+        for (const tag of this.tags || []) {
+            const key = tagLedgerKey(tag);
+            if (key && !localMap.has(key)) localMap.set(key, tag);
+        }
+        const catMap = new Map((this.categories || []).map((c) => [c.id, c.name || '未分类']));
+        const chips = tags.map((raw) => {
+            const key = tagLedgerKey(raw);
+            const local = localMap.get(key);
+            const en = local ? String(local.en || local.tag || raw) : raw;
+            const zh = local ? String(local.zh || local.zhText || '') : '';
+            const catName = local ? (catMap.get(local.categoryId) || '未分类') : '来源';
+            return `<span class="cps-source-tag-chip" title="${htmlValue(`${catName} · ${en}${zh ? ` · ${zh}` : ''}`)}"><i>[${htmlValue(catName)}]</i><b>${htmlValue(en)}</b>${zh ? `<em>(${htmlValue(zh)})</em>` : ''}</span>`;
+        }).join('');
+        return `<div class="cps-extract-source-tags">
+            ${note ? `<div class="cps-source-combo-note"><i class="fa-solid fa-lightbulb" aria-hidden="true"></i><span>${htmlValue(note)}</span></div>` : ''}
+            ${chips ? `<div class="cps-source-tag-chips">${chips}</div>` : ''}
         </div>`;
     },
 
@@ -1042,6 +1360,7 @@ export const extractWizardMethods = {
             </div>
             ${dup ? `<div class="cps-extract-merge-row cps-extract-dup-row">${this.outfitStrategySelectHtml(outfit, kind, `data-ci="${ctx.ci ?? ''}" data-oi="${ctx.oi ?? ''}"`)}</div>` : ''}
             ${this.outfitDupDiffHtml(outfit)}
+            ${this.extractSourceTagsHtml(outfit)}
             <textarea class="cps-input" rows="2" data-xfield="${fieldPrefix}:prompt" aria-label="服装描述">${htmlValue(outfit.prompt)}</textarea>
             ${partsHtml}
         </div>`;
@@ -1109,10 +1428,13 @@ export const extractWizardMethods = {
                 ${totalDupAll > 0 ? `<button type="button" class="cps-extract-preview-tab cps-extract-preview-tab-dup ${hideDup ? 'is-active' : ''}" data-xaction="preview-toggle-hide-dup">${hideDup ? '已隐藏重复' : '隐藏重复'} <span>${totalDupAll}</span></button>` : ''}
             </div>`
             : '';
+        const dedupCfg = normalizeDedupConfig(state.dedupConfig);
+        const autoRemoveDups = dedupCfg.autoRemoveDuplicates !== false;
         const batchBar = (existsCount || dupOutfits.length || totalDupGeneric)
             ? `<div class="cps-extract-preview-bar">
                 <span class="cps-meta">共 ${this.previewCountsText(preview) || '0 项'}${existsCount ? ` · 已有/重复角色 ${existsCount}` : ''}${dupOutfits.length ? ` · 疑似重复服装 ${dupOutfits.length}` : ''}${dupCombos ? ` · 疑似重复服装搭配 ${dupCombos}` : ''}${dupPresets ? ` · 疑似重复场景/动作 ${dupPresets}` : ''}${dupFulls ? ` · 疑似重复完整搭配 ${dupFulls}` : ''}</span>
                 <span class="cps-extract-preview-batch">
+                    <label class="cps-check cps-check-compact cps-preview-autoremove" title="开启后自动取消勾选全部疑似重复项并设为跳过"><input type="checkbox" data-xcheck="dedup-auto-remove" ${autoRemoveDups ? 'checked' : ''}><span>自动去除重复项</span></label>
                     ${totalDupAll > 0 ? '<button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-xaction="preview-regen-dups" title="将本批命中的重复骨架注入禁止名单，仅重新生成重复项"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>仅重生成重复项</button>' : ''}
                     ${existsCount ? '<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="preview-batch-skip">老人物全部跳过</button><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="preview-batch-update">老人物全部更新</button>' : ''}
                     ${dupOutfits.length ? '<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="preview-batch-outfit-skip">疑似重复服装全部跳过</button>' : ''}
@@ -1137,9 +1459,14 @@ export const extractWizardMethods = {
             if (!list.length) return '';
             return `<div class="cps-extract-alias-row">${list.map((a) => `<span class="cps-alias-chip">@${htmlValue(a)}</span>`).join('')}</div>`;
         };
-        const visibleChars = characters.map((character, ci) => ({ character, ci })).filter(({ character }) => !hideDup || !(character.exists || character.dupReason));
+        const sortDupFirst = (arr, isDupFn) => arr
+            .map((item, idx) => ({ item, idx, isDup: Boolean(isDupFn(item)) }))
+            .filter(({ isDup }) => !hideDup || !isDup)
+            .sort((a, b) => Number(b.isDup) - Number(a.isDup) || a.idx - b.idx);
+        const charDupCount = characters.filter((c) => c.exists || c.dupReason).length;
+        const visibleChars = sortDupFirst(characters, (c) => c.exists || c.dupReason);
         const charHtml = (showCategory('character') && characters.length)
-            ? `<div class="cps-extract-group" data-type="character">${visibleChars.length ? visibleChars.map(({ character, ci }) => {
+            ? `<div class="cps-extract-group" data-type="character"><div class="cps-extract-group-head"><b>角色（${visibleChars.length}${hideDup ? `/${characters.length}` : ''}）</b>${charDupCount ? `<span class="cps-badge cps-badge-dup-count">疑似重复 ${charDupCount} 条</span>` : ''}</div>${visibleChars.length ? visibleChars.map(({ item: character, idx: ci }) => {
                 const exists = Boolean(character.exists);
                 const strategy = character.strategy || (exists ? 'skip' : 'new');
                 const skipped = exists && strategy === 'skip';
@@ -1167,6 +1494,7 @@ export const extractWizardMethods = {
                         ${character.dupReason ? `<span class="cps-badge cps-badge-warn cps-badge-exists" title="${htmlValue(character.dupReason)}">批内重复</span>` : (exists ? '<span class="cps-badge cps-badge-warn cps-badge-exists">已存在</span>' : '')}
                     </div>
                     ${strategyRow}
+                    ${this.extractSourceTagsHtml(character)}
                     <div class="cps-extract-preview-grid">
                         <label class="cps-field"><span>一句话介绍</span><input class="cps-input" data-xfield="char:${ci}:summary" value="${htmlValue(character.summary)}"></label>
                         <label class="cps-field cps-field-wide"><span>外貌与身材（严禁混入服装）</span><textarea class="cps-input" rows="2" data-xfield="char:${ci}:appearance">${htmlValue(character.appearance)}</textarea></label>
@@ -1178,15 +1506,16 @@ export const extractWizardMethods = {
                 </article>`;
             }).join('') : '<div class="cps-inline-empty">该分类下均为已存在/重复角色，已隐藏。</div>'}</div>`
             : '';
-        const visibleStandalone = outfits.map((outfit, oi) => ({ outfit, oi })).filter(({ outfit }) => !hideDup || !outfit.dup);
+        const standaloneDupCount = outfits.filter((o) => o.dup).length;
+        const visibleStandalone = sortDupFirst(outfits, (o) => o.dup);
         const standaloneHtml = (showCategory('outfit') && outfits.length)
-            ? `<div class="cps-extract-group cps-extract-standalone" data-type="outfit"><b>独立服装（${visibleStandalone.length}/${outfits.length}）</b>${visibleStandalone.length ? visibleStandalone.map(({ outfit, oi }) => this.extractOutfitPreviewHtml(outfit, `so:${oi}`, '', { checkKind: 'standalone-outfit', oi })).join('') : '<div class="cps-inline-empty">独立服装均为疑似重复项，已隐藏。</div>'}</div>`
+            ? `<div class="cps-extract-group cps-extract-standalone" data-type="outfit"><div class="cps-extract-group-head"><b>独立服装（${visibleStandalone.length}/${outfits.length}）</b>${standaloneDupCount ? `<span class="cps-badge cps-badge-dup-count">疑似重复 ${standaloneDupCount} 条</span>` : ''}</div>${visibleStandalone.length ? visibleStandalone.map(({ item: outfit, idx: oi }) => this.extractOutfitPreviewHtml(outfit, `so:${oi}`, '', { checkKind: 'standalone-outfit', oi })).join('') : '<div class="cps-inline-empty">独立服装均为疑似重复项，已隐藏。</div>'}</div>`
             : '';
-        const visibleCombos = outfitCombos.map((combo, i) => ({ combo, i })).filter(({ combo }) => !hideDup || !(combo.dupName || combo.dupReason));
+        const visibleCombos = sortDupFirst(outfitCombos, (c) => c.dupName || c.dupReason);
         const comboHtml = (showCategory('outfitCombo') && outfitCombos.length)
             ? `<div class="cps-extract-group" data-type="outfitCombo">
-                <div class="cps-extract-group-head"><b>服装搭配（${visibleCombos.length}${hideDup ? `/${outfitCombos.length}` : ''}）</b><span class="cps-meta">入库到「服装搭配」预设库，自动注册 @快捷词</span></div>
-                ${visibleCombos.length ? visibleCombos.map(({ combo, i }) => `<div class="cps-extract-combo-card ${combo.checked === false ? 'is-unchecked' : ''} ${(combo.dupName || combo.dupReason) ? 'is-dup' : ''}">
+                <div class="cps-extract-group-head"><b>服装搭配（${visibleCombos.length}${hideDup ? `/${outfitCombos.length}` : ''}）</b>${dupCombos ? `<span class="cps-badge cps-badge-dup-count">疑似重复 ${dupCombos} 条</span>` : ''}<span class="cps-meta">入库到「服装搭配」预设库，自动注册 @快捷词</span></div>
+                ${visibleCombos.length ? visibleCombos.map(({ item: combo, idx: i }) => `<div class="cps-extract-combo-card ${combo.checked === false ? 'is-unchecked' : ''} ${(combo.dupName || combo.dupReason) ? 'is-dup' : ''}">
                     <div class="cps-extract-outfit-head">
                         <label class="cps-check"><input type="checkbox" data-xcheck="oc" data-index="${i}" ${combo.checked === false ? '' : 'checked'}><span>入库</span></label>
                         <input class="cps-input cps-input-sm" data-xfield="oc:${i}:name" value="${htmlValue(combo.name)}" aria-label="服装搭配名">
@@ -1195,33 +1524,36 @@ export const extractWizardMethods = {
                         ${renderDupTag(combo)}
                     </div>
                     ${renderAliasesRow(combo.aliases)}
+                    ${this.extractSourceTagsHtml(combo)}
                     <textarea class="cps-input" rows="2" data-xfield="oc:${i}:prompt" aria-label="服装搭配提示词">${htmlValue(combo.prompt)}</textarea>
                 </div>`).join('') : '<div class="cps-inline-empty">该分类下均为重复项，已隐藏。</div>'}
             </div>`
             : '';
         const presetGroupHtml = (list, type, checkKind, prefix, label, targetHint) => {
             if (!list.length || !showCategory(type)) return '';
-            const visible = list.map((item, i) => ({ item, i })).filter(({ item }) => !hideDup || !(item.dupName || item.dupReason));
+            const dupCnt = list.filter((item) => item.dupName || item.dupReason).length;
+            const visible = sortDupFirst(list, (item) => item.dupName || item.dupReason);
             return `<div class="cps-extract-group" data-type="${type}">
-                <div class="cps-extract-group-head"><b>${label}（${visible.length}${hideDup ? `/${list.length}` : ''}）</b><span class="cps-meta">${targetHint}</span></div>
-                ${visible.length ? visible.map(({ item, i }) => `<div class="cps-extract-preset-card ${item.checked === false ? 'is-unchecked' : ''} ${(item.dupName || item.dupReason) ? 'is-dup' : ''}">
+                <div class="cps-extract-group-head"><b>${label}（${visible.length}${hideDup ? `/${list.length}` : ''}）</b>${dupCnt ? `<span class="cps-badge cps-badge-dup-count">疑似重复 ${dupCnt} 条</span>` : ''}<span class="cps-meta">${targetHint}</span></div>
+                ${visible.length ? visible.map(({ item, idx: i }) => `<div class="cps-extract-preset-card ${item.checked === false ? 'is-unchecked' : ''} ${(item.dupName || item.dupReason) ? 'is-dup' : ''}">
                     <div class="cps-extract-outfit-head">
                         <label class="cps-check"><input type="checkbox" data-xcheck="${checkKind}" data-index="${i}" ${item.checked === false ? '' : 'checked'}><span>入库</span></label>
                         <input class="cps-input cps-input-sm" data-xfield="${prefix}:${i}:name" value="${htmlValue(item.name)}" aria-label="${label}名">
                         ${renderDupTag(item)}
                     </div>
                     ${renderAliasesRow(item.aliases)}
+                    ${this.extractSourceTagsHtml(item)}
                     <textarea class="cps-input" rows="2" data-xfield="${prefix}:${i}:prompt" aria-label="${label}提示词">${htmlValue(item.prompt)}</textarea>
                 </div>`).join('') : '<div class="cps-inline-empty">该分类下均为重复项，已隐藏。</div>'}
             </div>`;
         };
         const sceneHtml = presetGroupHtml(scenes, 'scene', 'sc', 'sc', '完整场景', '入库到「完整场景」预设库，自动注册 @快捷词');
         const actionHtml = presetGroupHtml(actions, 'action', 'ac', 'ac', '表情动作', '入库到「表情动作」预设库，自动注册 @快捷词');
-        const visibleFulls = fullCombos.map((combo, i) => ({ combo, i })).filter(({ combo }) => !hideDup || !(combo.dupName || combo.dupReason));
+        const visibleFulls = sortDupFirst(fullCombos, (c) => c.dupName || c.dupReason);
         const fullHtml = (showCategory('fullCombo') && fullCombos.length)
             ? `<div class="cps-extract-group" data-type="fullCombo">
-                <div class="cps-extract-group-head"><b>完整搭配（不含人物，${visibleFulls.length}${hideDup ? `/${fullCombos.length}` : ''}）</b><span class="cps-meta">入库到「完整搭配」预设库（服装 + 表情动作 + 场景），应用时保留当前角色</span></div>
-                ${visibleFulls.length ? visibleFulls.map(({ combo, i }) => `<div class="cps-extract-full-card ${combo.checked === false ? 'is-unchecked' : ''} ${(combo.dupName || combo.dupReason) ? 'is-dup' : ''}">
+                <div class="cps-extract-group-head"><b>完整搭配（不含人物，${visibleFulls.length}${hideDup ? `/${fullCombos.length}` : ''}）</b>${dupFulls ? `<span class="cps-badge cps-badge-dup-count">疑似重复 ${dupFulls} 条</span>` : ''}<span class="cps-meta">入库到「完整搭配」预设库（服装 + 表情动作 + 场景），应用时保留当前角色</span></div>
+                ${visibleFulls.length ? visibleFulls.map(({ item: combo, idx: i }) => `<div class="cps-extract-full-card ${combo.checked === false ? 'is-unchecked' : ''} ${(combo.dupName || combo.dupReason) ? 'is-dup' : ''}">
                     <div class="cps-extract-outfit-head">
                         <label class="cps-check"><input type="checkbox" data-xcheck="fc" data-index="${i}" ${combo.checked === false ? '' : 'checked'}><span>入库</span></label>
                         <input class="cps-input cps-input-sm" data-xfield="fc:${i}:name" value="${htmlValue(combo.name)}" aria-label="完整搭配名">
@@ -1229,6 +1561,7 @@ export const extractWizardMethods = {
                         ${renderDupTag(combo)}
                     </div>
                     ${renderAliasesRow(combo.aliases)}
+                    ${this.extractSourceTagsHtml(combo)}
                     <div class="cps-extract-full-grid">
                         <label class="cps-field"><span>服装槽</span><textarea class="cps-input" rows="2" data-xfield="fc:${i}:outfit">${htmlValue(combo.outfit)}</textarea></label>
                         <label class="cps-field"><span>表情动作</span><textarea class="cps-input" rows="2" data-xfield="fc:${i}:pose">${htmlValue(combo.pose || '')}</textarea></label>
@@ -1240,8 +1573,52 @@ export const extractWizardMethods = {
         return `<div class="cps-extract-preview" data-extract-mode="${mode}">${filterBar}${batchBar}${charHtml}${standaloneHtml}${comboHtml}${sceneHtml}${actionHtml}${fullHtml}</div>`;
     },
 
+    updateExtractBatchHintDom(state) {
+        const modal = state?.modal;
+        if (!modal) return;
+        const hintEl = modal.body.querySelector('.cps-extract-batch-hint');
+        if (hintEl) hintEl.textContent = this.extractBatchHintText(state);
+        const manual = Math.max(0, Math.min(10, Math.round(Number(state.manualBatches) || 0)));
+        modal.body.querySelectorAll('[data-xaction="extract-batch-preset"]').forEach((btn) => {
+            const active = Number(btn.dataset.value) === manual;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+    },
+
     handleExtractFieldInput(path, target) {
-        const state = this.extractState;
+        const state = this.extractState || this.extractSession;
+        if (path === 'tag-dedup-mode') {
+            if (!state) return;
+            const mode = ['soft', 'skip_used', 'skip_scanned', 'off'].includes(target.value) ? target.value : 'soft';
+            state.tagDedupMode = mode;
+            state.tagAvoidOverused = mode !== 'off';
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (path === 'manual-batches') {
+            if (!state) return;
+            const raw = String(target.value ?? '').trim();
+            const parsed = raw === '' ? 0 : Number(raw);
+            state.manualBatches = Number.isFinite(parsed) ? Math.max(0, Math.min(10, Math.round(parsed))) : 0;
+            this.persistExtractPrefs(state);
+            if (target.tagName === 'SELECT') this.renderExtractModal(state);
+            else this.updateExtractBatchHintDom(state);
+            return;
+        }
+        if (path === 'manual-tag-limit') {
+            if (!state) return;
+            const raw = Number(target.value);
+            let limit = 0;
+            if (Number.isFinite(raw) && raw !== 0) {
+                limit = raw < 0 ? -1 : Math.max(40, Math.min(200, Math.round(raw)));
+            }
+            state.manualTagLimit = limit;
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
         if (path === 'tag-paste') {
             if (!state) return;
             state.tagPastedText = target.value;
@@ -1328,6 +1705,7 @@ export const extractWizardMethods = {
             const combo = preview.fullCombos?.[Number(parts[1])];
             if (combo) combo[parts[2]] = value;
         }
+        this.persistPendingExtractPreview(state);
     },
 
     handleExtractCheck(kind, target, state) {
@@ -1399,7 +1777,14 @@ export const extractWizardMethods = {
         }
         if (kind === 'tag-avoid-overused') {
             state.tagAvoidOverused = Boolean(target.checked);
+            state.tagDedupMode = state.tagAvoidOverused ? 'soft' : 'off';
             this.persistExtractPrefs(state);
+            return;
+        }
+        if (kind === 'tag-hide-scanned') {
+            state.tagHideScanned = Boolean(target.checked);
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
             return;
         }
         if (kind === 'dedup-switch') {
@@ -1412,6 +1797,32 @@ export const extractWizardMethods = {
                 state.systemPromptOverride = '';
                 this.persistExtractPrefs(state);
             }
+            return;
+        }
+        if (kind === 'dedup-part-isolation') {
+            state.dedupConfig = normalizeDedupConfig({
+                ...(state.dedupConfig || {}),
+                strictOutfitPartIsolation: Boolean(target.checked),
+            });
+            this.persistExtractPrefs(state);
+            return;
+        }
+        if (kind === 'dedup-verify-ai') {
+            state.dedupConfig = normalizeDedupConfig({
+                ...(state.dedupConfig || {}),
+                verifyAiDupHit: Boolean(target.checked),
+            });
+            this.persistExtractPrefs(state);
+            return;
+        }
+        if (kind === 'dedup-auto-remove') {
+            const enabled = Boolean(target.checked);
+            state.dedupConfig = normalizeDedupConfig({
+                ...(state.dedupConfig || {}),
+                autoRemoveDuplicates: enabled,
+            });
+            this.persistExtractPrefs(state);
+            this.applyAutoRemoveDuplicates(state, enabled);
             return;
         }
         if (kind === 'style') {
@@ -1496,6 +1907,51 @@ export const extractWizardMethods = {
             if (combo) combo.checked = Boolean(target.checked);
             this.renderExtractPreview(state);
         }
+        this.persistPendingExtractPreview(state);
+    },
+
+    applyAutoRemoveDuplicates(state, enabled) {
+        const preview = state?.preview;
+        if (!preview) return;
+        for (const ch of preview.characters || []) {
+            if (ch.exists || ch.dupReason) {
+                ch.checked = !enabled;
+                if (enabled) ch.strategy = 'skip';
+            }
+            for (const o of ch.outfits || []) {
+                if (o.dup) {
+                    o.checked = !enabled;
+                    o.strategy = enabled ? 'skip' : 'import';
+                }
+                for (const p of o.parts || []) {
+                    if (p.dup) {
+                        p.checked = !enabled;
+                        p.strategy = enabled ? 'skip' : 'import';
+                    }
+                }
+            }
+        }
+        for (const o of preview.outfits || []) {
+            if (o.dup) {
+                o.checked = !enabled;
+                o.strategy = enabled ? 'skip' : 'import';
+            }
+            for (const p of o.parts || []) {
+                if (p.dup) {
+                    p.checked = !enabled;
+                    p.strategy = enabled ? 'skip' : 'import';
+                }
+            }
+        }
+        for (const list of [preview.outfitCombos, preview.scenes, preview.actions, preview.fullCombos]) {
+            for (const item of list || []) {
+                if (item.dupName || item.dupReason) {
+                    item.checked = !enabled;
+                }
+            }
+        }
+        this.persistPendingExtractPreview(state);
+        this.renderExtractPreview(state);
     },
 
     async handleExtractSelect(kind, target, state) {
@@ -1506,8 +1962,8 @@ export const extractWizardMethods = {
         }
     },
 
-    async extractLoadWorld(name) {
-        const state = this.extractState;
+    async extractLoadWorld(name, stateArg = null) {
+        const state = stateArg || this.extractState || this.extractSession;
         if (!state) return;
         state.wiSelectedWorld = name;
         state.wiLoading = true;
@@ -1518,7 +1974,7 @@ export const extractWizardMethods = {
         this.renderExtractModal(state);
         try {
             const result = await loadWorldInfoEntries(name, { ctx: getSTContext() });
-            if (this.extractState !== state || state.wiSelectedWorld !== name) return;
+            if (this.extractSession !== state || state.wiSelectedWorld !== name) return;
             state.wiEntries = result.entries || [];
             const saved = state.prefs?.worldbook;
             const enabledUids = state.wiEntries.filter((entry) => entry.enabled !== false).map((entry) => String(entry.uid));
@@ -1533,11 +1989,11 @@ export const extractWizardMethods = {
             state.wiMessage = state.wiEntries.length ? '' : '这本世界书没有可读取的条目。';
             this.persistExtractPrefs(state);
         } catch (error) {
-            if (this.extractState !== state) return;
+            if (this.extractSession !== state) return;
             state.wiEntries = [];
             state.wiMessage = `读取世界书失败：${error?.message || error}`;
         } finally {
-            if (this.extractState === state) {
+            if (this.extractSession === state) {
                 state.wiLoading = false;
                 this.renderExtractModal(state);
             }
@@ -1551,7 +2007,7 @@ export const extractWizardMethods = {
         this.renderExtractModal(state);
         try {
             const result = await loadShujukuTables({ ctx: getSTContext(), win: window });
-            if (this.extractState !== state) return;
+            if (this.extractSession !== state) return;
             state.tables = result.tables || [];
             state.shujukuInfo = result.message || '';
             if (state.tables.length) {
@@ -1569,12 +2025,12 @@ export const extractWizardMethods = {
                 state.expandedTableIds = new Set();
             }
         } catch (error) {
-            if (this.extractState === state) {
+            if (this.extractSession === state) {
                 state.tables = [];
                 state.shujukuError = error?.message || String(error);
             }
         } finally {
-            if (this.extractState === state) {
+            if (this.extractSession === state) {
                 state.shujukuLoading = false;
                 this.renderExtractModal(state);
             }
@@ -1587,7 +2043,7 @@ export const extractWizardMethods = {
         try {
             const text = await file.text();
             const result = importShujukuJsonText(text);
-            if (this.extractState !== state) return;
+            if (this.extractSession !== state) return;
             state.tables = result.tables || [];
             state.fileName = file.name || '数据库 JSON';
             state.shujukuInfo = `已从文件 ${file.name || ''} 读取 ${state.tables.length} 张表。`;
@@ -1621,6 +2077,101 @@ export const extractWizardMethods = {
         this.persistExtractPrefs(state);
         this.renderExtractModal(state);
         return true;
+    },
+
+    extractTagDedupMode(state) {
+        const mode = state?.tagDedupMode;
+        if (['soft', 'skip_used', 'skip_scanned', 'off'].includes(mode)) return mode;
+        return state?.tagAvoidOverused === false ? 'off' : 'soft';
+    },
+
+    filterTagPoolByDedupMode(state, list) {
+        const mode = this.extractTagDedupMode(state);
+        const arr = Array.isArray(list) ? list : [];
+        if (mode !== 'skip_used' && mode !== 'skip_scanned') return { list: arr, excluded: 0, mode };
+        const ledger = normalizeTagUsageLedger(state.tagUsageLedger);
+        const kept = arr.filter((tag) => {
+            const key = tagLedgerKey(tag);
+            if (!key) return true;
+            return mode === 'skip_used' ? !(ledger.counts[key] > 0) : !(ledger.scanned[key] > 0);
+        });
+        return { list: kept, excluded: arr.length - kept.length, mode };
+    },
+
+    extractTagShortageMessage() {
+        return '该分类剩余未扫 Tag 已全部抽完，可点击「重置已扫」开启新一轮';
+    },
+
+    extractTagModeNote(mode) {
+        if (mode === 'soft') return '（已启用软降权避重）';
+        if (mode === 'skip_used') return '（已跳过已用过 Tag）';
+        if (mode === 'skip_scanned') return '（已跳过已扫过 Tag）';
+        return '';
+    },
+
+    openExtractResetScannedDialog(state) {
+        if (!state) return;
+        const activeCatId = state.tagCategoryId || 'all';
+        const buckets = this.extractTagBuckets(state);
+        const activeBucket = buckets.find((b) => b.id === activeCatId);
+        const scopeLabel = activeBucket ? `「${activeBucket.name}」` : '全部分类';
+        const modal = this.openAppDialog({
+            title: '重置已扫 Tag',
+            subtitle: '「已扫 / 已用」记录用于判断哪些 Tag 已被提取或使用过；重置后它们会重新进入可抽取池。',
+            body: `<div class="cps-dialog-text">请选择重置范围：</div>`,
+        });
+        const footer = document.createElement('div');
+        footer.className = 'cps-form-actions';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'cps-btn cps-btn-ghost';
+        cancelBtn.textContent = '取消';
+        cancelBtn.addEventListener('click', () => modal.close());
+        const catBtn = document.createElement('button');
+        catBtn.type = 'button';
+        catBtn.className = 'cps-btn cps-btn-ghost';
+        catBtn.dataset.xreset = 'cat';
+        catBtn.innerHTML = `<i class="fa-solid fa-rotate-left"></i>仅重置当前分类（${htmlValue(scopeLabel)}）`;
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = 'cps-btn cps-btn-primary';
+        allBtn.dataset.xreset = 'all';
+        allBtn.innerHTML = `<i class="fa-solid fa-rotate-left"></i>重置全部已扫与使用记录`;
+        footer.append(cancelBtn, catBtn, allBtn);
+        footer.addEventListener('click', async (event) => {
+            const btn = event.target.closest?.('[data-xreset]');
+            if (!btn) return;
+            const scope = btn.dataset.xreset;
+            modal.close();
+            const baseLedger = normalizeTagUsageLedger(await getMeta('tagUsageLedger').catch(() => state.tagUsageLedger));
+            let next;
+            if (scope === 'all') {
+                next = normalizeTagUsageLedger(clearScannedTags(baseLedger, null));
+                next.counts = {};
+                next.pairs = {};
+                next.updatedAt = Date.now();
+            } else {
+                // v1.12.1: single-category reset clears BOTH the scanned track and the usage
+                // counts / pair history for that category's tags, so "skip_scanned" and
+                // "skip_used" both take effect immediately after resetting.
+                const keys = activeBucket
+                    ? activeBucket.tags.map((t) => t.en || t.tag || '')
+                    : buckets.flatMap((b) => (b.tags || []).map((t) => t.en || t.tag || ''));
+                next = clearScannedTags(baseLedger, keys);
+                const keySet = new Set(keys.map((raw) => tagLedgerKey(raw)).filter(Boolean));
+                for (const key of keySet) delete next.counts[key];
+                for (const pairKey of Object.keys(next.pairs || {})) {
+                    if (String(pairKey).split('|').some((tok) => keySet.has(tok))) delete next.pairs[pairKey];
+                }
+                next.updatedAt = Date.now();
+            }
+            state.tagUsageLedger = next;
+            await setMeta('tagUsageLedger', next).catch(() => {});
+            this.renderExtractModal(state);
+            toast(scope === 'all' ? '已重置全部已扫与使用记录。' : `已重置${scopeLabel}的已扫与使用记录。`, 'success');
+        });
+        modal.footer.appendChild(footer);
+        modal.footer.hidden = false;
     },
 
     async handleExtractClick(action, btn, state) {
@@ -1665,13 +2216,19 @@ export const extractWizardMethods = {
             return;
         }
         if (action === 'tag-cat-pick-all' || action === 'tag-pick-all') {
-            const list = this.filteredTagLibrary(state);
+            const rawList = this.filteredTagLibrary(state);
+            const { list, excluded, mode } = this.filterTagPoolByDedupMode(state, rawList);
             if (!(state.tagPickedIds instanceof Set)) state.tagPickedIds = new Set();
+            if (!list.length) {
+                toast(rawList.length && excluded > 0 ? this.extractTagShortageMessage() : '当前筛选下没有可勾选的 Tag。', 'info');
+                return;
+            }
             const cap = 500;
             const toAdd = list.slice(0, cap);
             for (const tag of toAdd) state.tagPickedIds.add(tag.id);
             state.preview = null;
-            if (list.length > cap) toast(`本类共 ${list.length} 个标签，已优先勾选前 ${cap} 个，或使用「本类随机抽 N 个」。`, 'info');
+            if (excluded > 0) toast(`已自动跳过 ${excluded} 个${mode === 'skip_used' ? '已用过' : '已扫过'} Tag。`, 'info');
+            else if (list.length > cap) toast(`本类共 ${list.length} 个标签，已优先勾选前 ${cap} 个，或使用「本类随机抽 N 个」。`, 'info');
             this.renderExtractModal(state);
             return;
         }
@@ -1680,18 +2237,27 @@ export const extractWizardMethods = {
                 ? Math.max(1, Math.min(2000, Math.round(Number(btn.dataset.count) || 50)))
                 : Math.max(1, Math.min(2000, Math.round(Number(state.tagRandomCount) || 50)));
             if (action === 'tag-cat-rand-preset') state.tagRandomCount = n;
-            const list = this.filteredTagLibrary(state);
+            const rawList = this.filteredTagLibrary(state);
+            const { list, excluded, mode } = this.filterTagPoolByDedupMode(state, rawList);
             if (!(state.tagPickedIds instanceof Set)) state.tagPickedIds = new Set();
+            if (!list.length) {
+                toast(rawList.length && excluded > 0 ? this.extractTagShortageMessage() : '当前分类没有可抽取的 Tag。', 'info');
+                return;
+            }
             const unpicked = list.filter((t) => !state.tagPickedIds.has(t.id));
             const pool = unpicked.length ? unpicked : list;
             const sampled = sampleTagsSoftWeighted(pool, n, {
                 ledger: state.tagUsageLedger,
-                avoidOverused: state.tagAvoidOverused !== false,
+                avoidOverused: mode === 'soft',
+                softWeightDecay: getEngineRules().softWeightDecay,
             });
             for (const tag of sampled) state.tagPickedIds.add(tag.id);
             state.preview = null;
-            const modeNote = state.tagAvoidOverused !== false ? '（已启用软降权避重）' : '';
-            toast(`已随机勾选 ${sampled.length} 个标签${modeNote}（当前共选 ${state.tagPickedIds.size} 个）。`, 'success');
+            if ((mode === 'skip_used' || mode === 'skip_scanned') && sampled.length < n) {
+                toast(this.extractTagShortageMessage(), 'info');
+            } else {
+                toast(`已随机勾选 ${sampled.length} 个标签${this.extractTagModeNote(mode)}（当前共选 ${state.tagPickedIds.size} 个）。`, 'success');
+            }
             this.renderExtractModal(state);
             return;
         }
@@ -1699,31 +2265,71 @@ export const extractWizardMethods = {
             const n = Math.max(1, Math.min(2000, Math.round(Number(state.tagRandomCount) || 50)));
             const buckets = this.extractTagBuckets(state).filter((b) => !b.isBulk && b.tags.length > 0);
             if (!buckets.length) {
-                toast('没有可抽取的常规标签分类。', 'warn');
+                toast('没有可抽取的常规标签分类。', 'warning');
                 return;
             }
             if (!(state.tagPickedIds instanceof Set)) state.tagPickedIds = new Set();
+            const mode = this.extractTagDedupMode(state);
             const beforeSize = state.tagPickedIds.size;
             let touchedCats = 0;
+            let shortageCats = 0;
             for (const bucket of buckets) {
-                const unpicked = bucket.tags.filter((t) => !state.tagPickedIds.has(t.id));
-                const pool = unpicked.length ? unpicked : bucket.tags;
+                const { list } = this.filterTagPoolByDedupMode(state, bucket.tags);
+                if (!list.length) {
+                    shortageCats += 1;
+                    continue;
+                }
+                const unpicked = list.filter((t) => !state.tagPickedIds.has(t.id));
+                const pool = unpicked.length ? unpicked : list;
                 const sampled = sampleTagsSoftWeighted(pool, n, {
                     ledger: state.tagUsageLedger,
-                    avoidOverused: state.tagAvoidOverused !== false,
+                    avoidOverused: mode === 'soft',
+                    softWeightDecay: getEngineRules().softWeightDecay,
                 });
                 if (sampled.length) touchedCats += 1;
+                if ((mode === 'skip_used' || mode === 'skip_scanned') && sampled.length < n) shortageCats += 1;
                 for (const tag of sampled) state.tagPickedIds.add(tag.id);
             }
             const addedCount = state.tagPickedIds.size - beforeSize;
             state.preview = null;
-            const modeNote = state.tagAvoidOverused !== false ? '（已启用软降权避重）' : '';
-            toast(`已从 ${touchedCats} 个常规分类各随机抽最多 ${n} 个，新增 ${addedCount} 个（当前共选 ${state.tagPickedIds.size} 个）${modeNote}。`, 'success');
+            toast(`已从 ${touchedCats} 个常规分类各随机抽最多 ${n} 个，新增 ${addedCount} 个（当前共选 ${state.tagPickedIds.size} 个）${this.extractTagModeNote(mode)}。`, 'success');
+            if (shortageCats > 0) toast(this.extractTagShortageMessage(), 'info');
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'tag-pick-drop-scanned') {
+            if (!(state.tagPickedIds instanceof Set) || !state.tagPickedIds.size) {
+                toast('当前没有已选 Tag。', 'info');
+                return;
+            }
+            const ledger = normalizeTagUsageLedger(state.tagUsageLedger);
+            let removed = 0;
+            for (const tag of this.tags || []) {
+                if (!state.tagPickedIds.has(tag.id)) continue;
+                const key = tagLedgerKey(tag);
+                if (key && ledger.scanned[key] > 0) {
+                    state.tagPickedIds.delete(tag.id);
+                    removed += 1;
+                }
+            }
+            state.preview = null;
+            toast(removed ? `已从已选 Tag 中剔除 ${removed} 个已扫过的 Tag。` : '已选 Tag 中没有已扫过的词条。', removed ? 'success' : 'info');
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'tag-reset-scanned') {
+            this.openExtractResetScannedDialog(state);
+            return;
+        }
+        if (action === 'extract-batch-preset') {
+            const value = Math.max(0, Math.min(10, Math.round(Number(btn.dataset.value) || 0)));
+            state.manualBatches = value;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
         if (action === 'tag-cat-pick-clear') {
-            const list = this.filteredTagLibrary(state);
+            const list = this.filteredTagLibrary(state, { includeHiddenScanned: true });
             if (state.tagPickedIds instanceof Set) {
                 for (const tag of list) state.tagPickedIds.delete(tag.id);
             }
@@ -1887,7 +2493,19 @@ export const extractWizardMethods = {
                     if (character.exists) character.strategy = mode;
                 });
             }
+            this.persistPendingExtractPreview(state);
             this.renderExtractPreview(state);
+            return;
+        }
+        if (action === 'dedup-preset') {
+            const preset = ['loose', 'balanced', 'strict'].includes(btn.dataset.value) ? btn.dataset.value : 'balanced';
+            state.dedupConfig = normalizeDedupConfig({
+                ...(state.dedupConfig || {}),
+                preset,
+                threshold: DEDUP_PRESET_THRESHOLDS[preset] ?? 0.68,
+            });
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
             return;
         }
         if (action === 'preview-filter-type') {
@@ -1897,6 +2515,11 @@ export const extractWizardMethods = {
         }
         if (action === 'preview-toggle-hide-dup') {
             state.previewHideDup = !state.previewHideDup;
+            state.dedupConfig = normalizeDedupConfig({
+                ...(state.dedupConfig || {}),
+                hideDupPreview: state.previewHideDup,
+            });
+            this.persistExtractPrefs(state);
             this.renderExtractPreview(state);
             return;
         }
@@ -1938,8 +2561,47 @@ export const extractWizardMethods = {
             .map((en, idx) => ({ id: `raw_${idx}`, en, zh: '', category: 'other' }));
     },
 
-    async runExtractPreview(state) {
+    openPendingPreviewInterceptDialog(state, existingTotal) {
+        const dialog = this.openAppDialog({
+            title: `当前还有 ${existingTotal} 项提取结果未保存入库`,
+            subtitle: '继续新一轮提取前，请选择如何处理当前尚未入库的预览结果：',
+            body: `<div class="cps-inline-empty cps-inline-empty-sm">已有待入库预览：<b>${htmlValue(this.previewCountsText(state.preview) || `${existingTotal} 项`)}</b>。您可以先返回检查并入库，或选择保留旧结果并追加，或丢弃旧结果重新提取。</div>`,
+        });
+        const footer = document.createElement('div');
+        footer.className = 'cps-form-actions';
+        footer.innerHTML = `
+            <button type="button" class="cps-btn cps-btn-ghost" data-xpending="back">返回查看当前结果</button>
+            <button type="button" class="cps-btn cps-btn-primary" data-xpending="append">保留旧结果并追加新提取</button>
+            <button type="button" class="cps-btn cps-btn-danger-soft" data-xpending="replace">丢弃旧结果，重新提取</button>`;
+        footer.addEventListener('click', (event) => {
+            const btn = event.target.closest?.('[data-xpending]');
+            if (!btn) return;
+            const choice = btn.dataset.xpending;
+            dialog.close();
+            if (choice === 'back') {
+                state.modal?.body?.querySelector('#cps-x-preview')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+                return;
+            }
+            if (choice === 'append') {
+                this.runExtractPreview(state, { modeOverride: 'append' }).catch((error) => this.reportError(error, '提取失败'));
+                return;
+            }
+            if (choice === 'replace') {
+                this.runExtractPreview(state, { modeOverride: 'replace' }).catch((error) => this.reportError(error, '提取失败'));
+            }
+        });
+        dialog.footer.appendChild(footer);
+        dialog.footer.hidden = false;
+    },
+
+    async runExtractPreview(state, { modeOverride = null } = {}) {
         if (state.running) return;
+        const existingTotal = this.previewTotalCount(state.preview);
+        if (!modeOverride && existingTotal > 0) {
+            this.openPendingPreviewInterceptDialog(state, existingTotal);
+            return;
+        }
+        const prevPreview = modeOverride === 'append' && state.preview ? state.preview : null;
         const { rows, recent } = this.computeExtractRows(state);
         const types = normalizeExtractTypes(state.types, { mode: state.mode });
         const mode = this.extractCompatMode(types);
@@ -1955,8 +2617,15 @@ export const extractWizardMethods = {
         const selectedTagObjs = isTagLibraryBatch ? this.collectSelectedTagsForBatch(state) : [];
         const targetPerType = Math.max(1, Math.min(20, Math.round(Number(state.tagTargetPerType) || 5)));
         const batchPlan = isTagLibraryBatch
-            ? planTagBatchExtraction({ tagCount: selectedTagObjs.length, targetPerType, types })
+            ? planTagBatchExtraction({
+                tagCount: selectedTagObjs.length,
+                targetPerType,
+                types,
+                manualBatches: state.manualBatches,
+                manualTagLimit: state.manualTagLimit,
+            })
             : { useBatched: false, batches: 1, perBatch: targetPerType, batchTagLimit: 80 };
+        const tagDedupMode = this.extractTagDedupMode(state);
 
         state.running = true;
         state.error = '';
@@ -1994,21 +2663,25 @@ export const extractWizardMethods = {
                 const totalBatches = batchPlan.useBatched ? batchPlan.batches : 1;
                 const perBatch = batchPlan.useBatched ? batchPlan.perBatch : targetPerType;
                 for (let b = 1; b <= totalBatches; b += 1) {
-                    if (state.batchAbortRequested || this.extractState !== state) break;
+                    if (state.batchAbortRequested || this.extractSession !== state) break;
                     const producedSoFar = accumulated.characters.length + accumulated.outfits.length
                         + accumulated.outfitCombos.length + accumulated.scenes.length
                         + accumulated.actions.length + accumulated.fullCombos.length;
                     if (totalBatches > 1) {
                         state.batchProgress = { current: b, total: totalBatches, produced: producedSoFar };
                         this.renderExtractPreview(state);
+                        this.updateExtractButtonStatus?.();
                     }
-                    const sampledTags = sampleBalancedTagsForBatch(selectedTagObjs, {
+                    const dedupPool = this.filterTagPoolByDedupMode(state, selectedTagObjs);
+                    const samplePool = dedupPool.list.length ? dedupPool.list : selectedTagObjs;
+                    const sampledTags = sampleBalancedTagsForBatch(samplePool, {
                         limit: batchPlan.batchTagLimit,
                         consumedTagSet,
                         tagUsageLedger: state.tagUsageLedger,
                         softWeighted: true,
-                        avoidOverused: state.tagAvoidOverused !== false,
+                        avoidOverused: tagDedupMode === 'soft',
                         categories: this.categories || [],
+                        types,
                     });
                     const systemPrompt = String(state.systemPromptOverride || '').trim()
                         || buildTagBatchSystemPrompt({
@@ -2046,7 +2719,10 @@ export const extractWizardMethods = {
                         quietName: 'Comfy Prompt Studio Extract',
                         hooks: this.aiHooks(),
                     });
-                    if (this.extractState !== state) return;
+                    if (this.extractSession !== state) return;
+                    // v1.12.0: mark sampled tags as scanned once the request truly succeeded (never on failure).
+                    state.tagUsageLedger = recordScannedTags(state.tagUsageLedger, sampledTags);
+                    await setMeta('tagUsageLedger', state.tagUsageLedger).catch(() => {});
                     const parsed = parseExtractionResponse(raw, { mode, types });
                     // Update consumed tag pool & previous titles for next batch anti-dup (Layer 1)
                     const batchItems = [
@@ -2059,6 +2735,10 @@ export const extractWizardMethods = {
                     ];
                     for (const item of batchItems) {
                         if (item?.name) generatedTitles.push(item.name);
+                        if (!Array.isArray(item?.sourceTags) || !item.sourceTags.length) {
+                            const matched = matchSourceTagsFromPrompt(item, sampledTags);
+                            if (matched.length) item.sourceTags = matched;
+                        }
                         const tokens = extractConsumedTagTokens(item);
                         for (const tok of tokens) consumedTagSet.add(tok);
                     }
@@ -2074,11 +2754,12 @@ export const extractWizardMethods = {
                             + accumulated.actions.length + accumulated.fullCombos.length;
                         state.batchProgress = { current: b, total: totalBatches, produced: nowProduced };
                         this.renderExtractPreview(state);
+                        this.updateExtractButtonStatus?.();
                     }
                 }
             } else {
                 const systemPrompt = String(state.systemPromptOverride || '').trim()
-                    || buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog });
+                    || buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog, sourceKind: state.source === 'tags' ? 'tags' : '' });
                 const userPrompt = buildExtractUserPrompt({ rows, mode, recentMessages, types, sourceKind: state.source === 'tags' ? 'tags' : '' });
                 const raw = await requestAiCompletion({
                     systemPrompt,
@@ -2091,25 +2772,48 @@ export const extractWizardMethods = {
                     quietName: 'Comfy Prompt Studio Extract',
                     hooks: this.aiHooks(),
                 });
-                if (this.extractState !== state) return;
+                if (this.extractSession !== state) return;
                 const parsed = parseExtractionResponse(raw, { mode, types });
+                if (state.source === 'tags') {
+                    const fallbackPool = this.collectSelectedTagsForBatch(state);
+                    const parsedItems = [
+                        ...(parsed.characters || []),
+                        ...(parsed.outfits || []),
+                        ...(parsed.outfitCombos || []),
+                        ...(parsed.scenes || []),
+                        ...(parsed.actions || []),
+                        ...(parsed.fullCombos || []),
+                    ];
+                    for (const item of parsedItems) {
+                        if (!Array.isArray(item?.sourceTags) || !item.sourceTags.length) {
+                            const matched = matchSourceTagsFromPrompt(item, fallbackPool);
+                            if (matched.length) item.sourceTags = matched;
+                        }
+                    }
+                }
                 Object.assign(accumulated, parsed);
             }
 
             const normalized = accumulated;
-            if (this.extractState !== state) return;
+            if (this.extractSession !== state) return;
             const isTagSource = state.source === 'tags';
+            const dedupConfig = normalizeDedupConfig(state.dedupConfig);
+            const autoRemoveDups = dedupConfig.autoRemoveDuplicates !== false;
             const wantOutfit = types.includes('outfit');
             const existingOutfits = (this.outfits || []).map((outfit) => normalizeOutfit(outfit));
             const seenOutfits = [...existingOutfits];
             const existingOutfitById = new Map(existingOutfits.filter((o) => o.id).map((o) => [String(o.id), o]));
             const findOutfitReskinHit = (outfit) => {
                 if (!wantOutfit) return null;
-                const legacyHit = findOutfitDuplicate(outfit, seenOutfits, isTagSource ? { threshold: 0.56 } : undefined);
+                const legacyHit = findOutfitDuplicate(outfit, seenOutfits, {
+                    threshold: dedupConfig.threshold,
+                    strictOutfitPartIsolation: dedupConfig.strictOutfitPartIsolation,
+                    useNameSimilarity: dedupConfig.useNameSimilarity,
+                });
                 if (legacyHit) return { outfit: legacyHit.outfit, score: legacyHit.score, reason: legacyHit.reason };
                 if (!isTagSource) return null;
                 for (const ex of seenOutfits) {
-                    const res = evaluatePresetDuplicate('outfit', outfit, ex, { switches: dedupSwitches, existingById: existingOutfitById });
+                    const res = evaluatePresetDuplicate('outfit', outfit, ex, { switches: dedupSwitches, dedupConfig, existingById: existingOutfitById });
                     if (res.isDuplicate) {
                         return { outfit: ex, score: res.score, reason: res.reason, matchedSig: res.matchedSig || null };
                     }
@@ -2131,7 +2835,7 @@ export const extractWizardMethods = {
                 if (!hit && wantOutfit) seenOutfits.push(normalizeOutfit(enriched));
                 return {
                     ...enriched,
-                    checked: isTagSource && hit ? false : true,
+                    checked: hit && (autoRemoveDups || isTagSource) ? false : true,
                     dupLevel: hit ? 'red' : 'green',
                     dup: dupInfo(hit),
                     dupReason: hit && typeof hit.reason === 'string' && hit.reason.startsWith('🔴') ? hit.reason : '',
@@ -2144,7 +2848,7 @@ export const extractWizardMethods = {
                         if (!partHit && wantOutfit) seenOutfits.push(normalizeOutfit(partEnriched));
                         return {
                             ...partEnriched,
-                            checked: isTagSource && partHit ? false : true,
+                            checked: partHit && (autoRemoveDups || isTagSource) ? false : true,
                             dupLevel: partHit ? 'red' : 'green',
                             dup: dupInfo(partHit),
                             strategy: partHit ? 'skip' : 'import',
@@ -2164,7 +2868,7 @@ export const extractWizardMethods = {
                 let matchedSig = null;
                 if (isTagSource && !existsInLib) {
                     for (const ex of existingChars) {
-                        const res = evaluatePresetDuplicate('character', enrichedChar, ex, { switches: dedupSwitches, existingById: existingCharById });
+                        const res = evaluatePresetDuplicate('character', enrichedChar, ex, { switches: dedupSwitches, dedupConfig, existingById: existingCharById });
                         if (res.isDuplicate) {
                             dupReason = res.reason;
                             matchedSig = res.matchedSig || null;
@@ -2178,7 +2882,7 @@ export const extractWizardMethods = {
                         const prevName = normalizeOutfitName(prev.name);
                         if (normName && prevName && (normName === prevName || (normName.length >= 2 && prevName.length >= 2 && (normName.includes(prevName) || prevName.includes(normName))))) return true;
                         if (isTagSource) {
-                            const res = evaluatePresetDuplicate('character', enrichedChar, prev, { switches: dedupSwitches });
+                            const res = evaluatePresetDuplicate('character', enrichedChar, prev, { switches: dedupSwitches, dedupConfig });
                             if (res.isDuplicate) return true;
                         }
                         if (character.appearance && prev.appearance && outfitPromptSimilarity(character.appearance, prev.appearance) >= 0.62) return true;
@@ -2194,7 +2898,7 @@ export const extractWizardMethods = {
                 const exists = existsInLib || Boolean(dupReason);
                 return {
                     ...enrichedChar,
-                    checked: isTagSource && dupReason ? false : true,
+                    checked: exists && (autoRemoveDups || isTagSource) ? false : true,
                     dupLevel: exists ? 'red' : 'green',
                     exists,
                     dupReason,
@@ -2211,30 +2915,31 @@ export const extractWizardMethods = {
                 const auto = generateShortAlias(item.name);
                 return auto ? [auto] : [];
             };
-            const previewCombos = detectBatchDuplicates(
+            const applyAutoCheck = (list) => list.map((item) => ((item.dupName || item.dupReason) ? { ...item, checked: !autoRemoveDups } : item));
+            const previewCombos = applyAutoCheck(detectBatchDuplicates(
                 (normalized.outfitCombos || []).map((c) => ({ ...c, aliases: ensureAliases(c) })),
                 this.outfitCombos || [],
-                { type: isTagSource ? 'outfitCombo' : '', switches: dedupSwitches, getPrompt: (c) => c.prompt || '' },
-            );
-            const previewScenes = detectBatchDuplicates(
+                { type: isTagSource ? 'outfitCombo' : '', switches: dedupSwitches, dedupConfig, getPrompt: (c) => c.prompt || '' },
+            ));
+            const previewScenes = applyAutoCheck(detectBatchDuplicates(
                 (normalized.scenes || []).map((s) => ({ ...s, type: 'scene', aliases: ensureAliases(s) })),
                 this.scenePresets || [],
-                { type: isTagSource ? 'scene' : '', switches: dedupSwitches, getPrompt: (s) => s.prompt || s.scene || '' },
-            );
-            const previewActions = detectBatchDuplicates(
+                { type: isTagSource ? 'scene' : '', switches: dedupSwitches, dedupConfig, getPrompt: (s) => s.prompt || s.scene || '' },
+            ));
+            const previewActions = applyAutoCheck(detectBatchDuplicates(
                 (normalized.actions || []).map((a) => ({ ...a, type: 'action', aliases: ensureAliases(a) })),
                 this.posePresets || [],
-                { type: isTagSource ? 'action' : '', switches: dedupSwitches, getPrompt: (a) => a.prompt || a.pose || '' },
-            );
-            const previewFulls = detectBatchDuplicates(
+                { type: isTagSource ? 'action' : '', switches: dedupSwitches, dedupConfig, getPrompt: (a) => a.prompt || a.pose || '' },
+            ));
+            const previewFulls = applyAutoCheck(detectBatchDuplicates(
                 (normalized.fullCombos || []).map((f) => ({ ...f, aliases: ensureAliases(f) })),
                 this.fullCombos || [],
-                { type: isTagSource ? 'fullCombo' : '', switches: dedupSwitches, getPrompt: (f) => [f.outfit, f.pose, f.scene, f.outfitSlot?.text, f.poseSlot?.text, f.sceneSlot?.text].filter(Boolean).join(', ') },
-            );
+                { type: isTagSource ? 'fullCombo' : '', switches: dedupSwitches, dedupConfig, getPrompt: (f) => [f.outfit, f.pose, f.scene, f.outfitSlot?.text, f.poseSlot?.text, f.sceneSlot?.text].filter(Boolean).join(', ') },
+            ));
 
             state.previewFilterType = 'all';
-            state.previewHideDup = false;
-            state.preview = {
+            state.previewHideDup = Boolean(dedupConfig.hideDupPreview);
+            const nextPreview = {
                 characters: previewCharacters,
                 outfits: wantOutfit ? (normalized.outfits || []).map(markOutfit) : [],
                 outfitCombos: previewCombos,
@@ -2242,11 +2947,38 @@ export const extractWizardMethods = {
                 actions: previewActions,
                 fullCombos: previewFulls,
             };
+            state.preview = prevPreview
+                ? {
+                    characters: [...(prevPreview.characters || []), ...nextPreview.characters],
+                    outfits: [...(prevPreview.outfits || []), ...nextPreview.outfits],
+                    outfitCombos: [...(prevPreview.outfitCombos || []), ...nextPreview.outfitCombos],
+                    scenes: [...(prevPreview.scenes || []), ...nextPreview.scenes],
+                    actions: [...(prevPreview.actions || []), ...nextPreview.actions],
+                    fullCombos: [...(prevPreview.fullCombos || []), ...nextPreview.fullCombos],
+                }
+                : nextPreview;
+            this.persistPendingExtractPreview(state, { immediate: true });
             const total = this.previewTotalCount(state.preview);
             const abortedNote = state.batchAbortRequested ? '（已中止后续批次并保留已生成结果）' : '';
-            toast(total ? `提取完成${abortedNote}：${this.previewCountsText(state.preview)}，请预览确认。` : '模型没有提取到所选类型的预设，可调整资料或提示词后重试。', total ? 'success' : 'info');
+            const modalVisible = Boolean(state.modal && state.modal.overlay?.isConnected && !state.modal.overlay.classList.contains('is-leaving'));
+            if (modalVisible) {
+                toast(total ? `提取完成${abortedNote}：${this.previewCountsText(state.preview)}，请预览确认。` : '模型没有提取到所选类型的预设，可调整资料或提示词后重试。', total ? 'success' : 'info');
+            } else if (total) {
+                // Background completion: clickable toast that reopens the wizard with the pending preview restored.
+                toast(`智能提取已完成：共 ${total} 项，点击查看并入库`, 'success', {
+                    actionLabel: '查看并入库',
+                    onAction: () => this.openExtractWizard(),
+                    duration: 15000,
+                });
+            } else {
+                toast('后台提取已完成：模型没有提取到所选类型的预设。', 'info', {
+                    actionLabel: '查看',
+                    onAction: () => this.openExtractWizard(),
+                    duration: 10000,
+                });
+            }
         } catch (error) {
-            if (this.extractState === state) {
+            if (this.extractSession === state) {
                 state.preview = null;
                 state.error = error?.message || String(error);
             }
@@ -2255,7 +2987,8 @@ export const extractWizardMethods = {
             state.running = false;
             state.batchProgress = null;
             this.setBusy(false, '智能提取预设');
-            if (this.extractState === state) this.renderExtractModal(state);
+            this.updateExtractButtonStatus?.();
+            if (state.modal) this.renderExtractModal(state);
         }
     },
 
@@ -2264,7 +2997,12 @@ export const extractWizardMethods = {
         const preview = state.preview;
         const dedupSwitches = normalizeDedupSwitches(state.dedupSwitches);
         const isDupGeneric = (item) => Boolean(item && (item.dupLevel === 'red' || item.dupReason || item.dupName));
+        // v1.12.0: characters and standalone outfits flagged as duplicates/reskins are also regenerated in place.
+        const isDupChar = (c) => Boolean(c && (c.dupReason || c.matchedSig || (!c.exists && c.dupLevel === 'red')));
+        const isDupOutfit = (o) => Boolean(o && (o.dup || o.dupReason || o.dupLevel === 'red'));
         const dupCounts = {
+            character: (preview.characters || []).filter(isDupChar).length,
+            outfit: (preview.outfits || []).filter(isDupOutfit).length,
             outfitCombo: (preview.outfitCombos || []).filter(isDupGeneric).length,
             scene: (preview.scenes || []).filter(isDupGeneric).length,
             action: (preview.actions || []).filter(isDupGeneric).length,
@@ -2281,6 +3019,8 @@ export const extractWizardMethods = {
             const text = formatDedupSigCompact(sig);
             if (text) forbiddenSigs.push(`[${type}] ${text} (${item?.name || '重复项'})`);
         };
+        (preview.characters || []).forEach((it) => { if (isDupChar(it)) pushSig('character', it); });
+        (preview.outfits || []).forEach((it) => { if (isDupOutfit(it)) pushSig('outfit', it); });
         (preview.outfitCombos || []).forEach((it) => { if (isDupGeneric(it)) pushSig('outfitCombo', it); });
         (preview.scenes || []).forEach((it) => { if (isDupGeneric(it)) pushSig('scene', it); });
         (preview.actions || []).forEach((it) => { if (isDupGeneric(it)) pushSig('action', it); });
@@ -2292,24 +3032,29 @@ export const extractWizardMethods = {
         state.running = true;
         state.error = '';
         this.renderExtractPreview(state);
+        this.updateExtractButtonStatus?.();
         this.setBusy(true, '仅重生成重复项');
         try {
             const pairAvoidanceHints = buildPairAvoidanceHints(state.tagUsageLedger, selectedTagObjs, 18);
             const existingFingerprints = buildExistingPresetFingerprints({
-                characters: this.characters || [],
-                outfits: this.outfits || [],
+                characters: [...(this.characters || []), ...(preview.characters || []).filter((x) => !isDupChar(x))],
+                outfits: [...(this.outfits || []), ...(preview.outfits || []).filter((x) => !isDupOutfit(x))],
                 outfitCombos: [...(this.outfitCombos || []), ...(preview.outfitCombos || []).filter((x) => !isDupGeneric(x))],
                 posePresets: [...(this.posePresets || []), ...(preview.actions || []).filter((x) => !isDupGeneric(x))],
                 scenePresets: [...(this.scenePresets || []), ...(preview.scenes || []).filter((x) => !isDupGeneric(x))],
                 fullCombos: [...(this.fullCombos || []), ...(preview.fullCombos || []).filter((x) => !isDupGeneric(x))],
                 switches: dedupSwitches,
             });
-            const sampledTags = sampleBalancedTagsForBatch(selectedTagObjs, {
+            const tagDedupMode = this.extractTagDedupMode(state);
+            const dedupPool = this.filterTagPoolByDedupMode(state, selectedTagObjs);
+            const samplePool = dedupPool.list.length ? dedupPool.list : selectedTagObjs;
+            const sampledTags = sampleBalancedTagsForBatch(samplePool, {
                 limit: 80,
                 tagUsageLedger: state.tagUsageLedger,
                 softWeighted: true,
-                avoidOverused: true,
+                avoidOverused: tagDedupMode === 'soft',
                 categories: this.categories || [],
+                types: regenTypes,
             });
             const systemPrompt = buildTagBatchSystemPrompt({
                 style: state.style,
@@ -2343,8 +3088,24 @@ export const extractWizardMethods = {
                 quietName: 'Comfy Prompt Studio Regen Dups',
                 hooks: this.aiHooks(),
             });
-            if (this.extractState !== state) return;
+            if (this.extractSession !== state) return;
+            state.tagUsageLedger = recordScannedTags(state.tagUsageLedger, sampledTags);
+            await setMeta('tagUsageLedger', state.tagUsageLedger).catch(() => {});
             const parsed = parseExtractionResponse(raw, { mode: 'both', types: regenTypes });
+            const parsedAll = [
+                ...(parsed.characters || []),
+                ...(parsed.outfits || []),
+                ...(parsed.outfitCombos || []),
+                ...(parsed.scenes || []),
+                ...(parsed.actions || []),
+                ...(parsed.fullCombos || []),
+            ];
+            for (const item of parsedAll) {
+                if (!Array.isArray(item?.sourceTags) || !item.sourceTags.length) {
+                    const matched = matchSourceTagsFromPrompt(item, sampledTags);
+                    if (matched.length) item.sourceTags = matched;
+                }
+            }
             const ensureAliases = (item) => {
                 const list = Array.isArray(item.aliases) && item.aliases.length ? item.aliases : [];
                 if (list.length) return list;
@@ -2363,6 +3124,91 @@ export const extractWizardMethods = {
                 let fi = 0;
                 return (currentList || []).map((orig) => (isDupGeneric(orig) && fi < fresh.length ? fresh[fi++] : orig));
             };
+            if (dupCounts.character > 0) {
+                const kept = (preview.characters || []).filter((x) => !isDupChar(x));
+                const dupSlots = (preview.characters || []).length - kept.length;
+                const incoming = (parsed.characters || []).slice(0, dupSlots);
+                if (incoming.length) {
+                    const existingList = (this.characters || []).map((c) => normalizeCharacter(c));
+                    const fresh = detectBatchDuplicates(
+                        incoming.map((c) => ({ ...c, aliases: ensureAliases(c) })),
+                        [...existingList, ...kept],
+                        { type: 'character', switches: dedupSwitches, getPrompt: (c) => c.appearance || '' },
+                    ).map((c) => {
+                        const hit = Boolean(c.dupName || c.dupReason);
+                        return {
+                            ...c,
+                            checked: !hit,
+                            dupLevel: hit ? 'red' : 'green',
+                            exists: false,
+                            dupReason: hit ? (c.dupReason || `🔴 疑似与「${c.dupName || '已有角色'}」重复`) : '',
+                            strategy: hit ? 'skip' : 'new',
+                            outfits: (c.outfits || []).map((o) => ({
+                                ...o,
+                                checked: o.checked !== false,
+                                dupLevel: 'green',
+                                dup: null,
+                                dupReason: '',
+                                strategy: 'import',
+                                diffOpen: false,
+                                parts: (o.parts || []).map((p) => ({ ...p, checked: p.checked !== false, dupLevel: 'green', dup: null, strategy: 'import', diffOpen: false })),
+                            })),
+                        };
+                    });
+                    let fi = 0;
+                    preview.characters = (preview.characters || []).map((orig) => (isDupChar(orig) && fi < fresh.length ? fresh[fi++] : orig));
+                }
+            }
+            if (dupCounts.outfit > 0) {
+                const kept = (preview.outfits || []).filter((x) => !isDupOutfit(x));
+                const dupSlots = (preview.outfits || []).length - kept.length;
+                const incoming = (parsed.outfits || []).slice(0, dupSlots);
+                if (incoming.length) {
+                    const seen = [...(this.outfits || []).map((o) => normalizeOutfit(o)), ...kept.map((o) => normalizeOutfit(o))];
+                    const fresh = incoming.map((outfit) => {
+                        const sig = normalizeDedupSig('outfit', outfit?.dedupSig) || extractHeuristicDedupSig('outfit', outfit);
+                        const enriched = { ...outfit, dedupSig: sig };
+                        const legacyHit = findOutfitDuplicate(enriched, seen, { threshold: 0.56 });
+                        let hit = legacyHit ? { outfit: legacyHit.outfit, score: legacyHit.score, reason: legacyHit.reason } : null;
+                        if (!hit) {
+                            for (const ex of seen) {
+                                const res = evaluatePresetDuplicate('outfit', enriched, ex, { switches: dedupSwitches });
+                                if (res.isDuplicate) {
+                                    hit = { outfit: ex, score: res.score, reason: res.reason, matchedSig: res.matchedSig || null };
+                                    break;
+                                }
+                            }
+                        }
+                        if (!hit) seen.push(normalizeOutfit(enriched));
+                        return {
+                            ...enriched,
+                            checked: !hit,
+                            dupLevel: hit ? 'red' : 'green',
+                            dup: hit ? {
+                                id: hit.outfit?.id || '',
+                                name: hit.outfit?.name || '已有服装',
+                                prompt: hit.outfit?.prompt || hit.outfit?.name || '',
+                                score: hit.score,
+                                reason: hit.reason,
+                                matchedSig: hit.matchedSig || null,
+                            } : null,
+                            dupReason: hit && typeof hit.reason === 'string' && hit.reason.startsWith('🔴') ? hit.reason : '',
+                            strategy: hit ? 'skip' : 'import',
+                            diffOpen: false,
+                            parts: (outfit.parts || []).map((part) => ({
+                                ...part,
+                                checked: part.checked !== false,
+                                dupLevel: 'green',
+                                dup: null,
+                                strategy: 'import',
+                                diffOpen: false,
+                            })),
+                        };
+                    });
+                    let fi = 0;
+                    preview.outfits = (preview.outfits || []).map((orig) => (isDupOutfit(orig) && fi < fresh.length ? fresh[fi++] : orig));
+                }
+            }
             if (dupCounts.outfitCombo > 0) {
                 preview.outfitCombos = replaceDupsInPlace(preview.outfitCombos, parsed.outfitCombos, this.outfitCombos, 'outfitCombo', (c) => c.prompt || '');
             }
@@ -2375,13 +3221,15 @@ export const extractWizardMethods = {
             if (dupCounts.fullCombo > 0) {
                 preview.fullCombos = replaceDupsInPlace(preview.fullCombos, parsed.fullCombos, this.fullCombos, 'fullCombo', (f) => [f.outfit, f.pose, f.scene, f.outfitSlot?.text, f.poseSlot?.text, f.sceneSlot?.text].filter(Boolean).join(', '));
             }
+            this.persistPendingExtractPreview(state, { immediate: true });
             toast('已完成重复项定向重生成，并自动复检核心指纹。', 'success');
         } catch (error) {
             this.reportError(error, '仅重生成重复项失败');
         } finally {
             state.running = false;
             this.setBusy(false, '仅重生成重复项');
-            if (this.extractState === state) this.renderExtractPreview(state);
+            this.updateExtractButtonStatus?.();
+            this.renderExtractPreview(state);
         }
     },
 
@@ -2423,7 +3271,7 @@ export const extractWizardMethods = {
             toast('勾选的内容均为「跳过 / 已存在」，没有需要入库的新内容。', 'info');
             return;
         }
-        const sourceType = state.source === 'worldbook' ? 'worldbook' : (state.source === 'shujuku' || state.source === 'file') ? 'shujuku' : 'manual';
+        const sourceType = state.source === 'worldbook' ? 'worldbook' : (state.source === 'shujuku' || state.source === 'file') ? 'shujuku' : state.source === 'tags' ? 'tag' : 'manual';
         const sourceName = state.source === 'worldbook'
             ? (state.wiSelectedWorld || '酒馆世界书')
             : state.source === 'tags'
@@ -2516,10 +3364,10 @@ export const extractWizardMethods = {
                 summary: String(rawChar.summary || '').trim(),
                 sourceType,
                 sourceName,
-                // Newly created characters default to the active SillyTavern card;
-                // existing characters keep their original binding.
-                boundCardKey: existing ? '' : activeCard.cardKey || '',
-                boundCardName: existing ? '' : (activeCard.cardKey ? activeCard.cardName || '' : ''),
+                // Tag-extracted characters go to global "All Characters" (unbound);
+                // worldbook/shujuku characters bind to the active SillyTavern card.
+                boundCardKey: (existing || state.source === 'tags') ? '' : activeCard.cardKey || '',
+                boundCardName: (existing || state.source === 'tags') ? '' : (activeCard.cardKey ? activeCard.cardName || '' : ''),
                 recommendedOutfitIds: [],
                 createdAt: now,
                 updatedAt: now,
@@ -2581,6 +3429,12 @@ export const extractWizardMethods = {
             await saveCharacters(workingCharacters);
             await saveOutfits(workingOutfits);
             const ledgerItems = [...checkedChars, ...checkedStandalone];
+            // v1.12.0: record nested outfit source tags too when characters carry outfits.
+            for (const character of checkedChars) {
+                for (const outfit of character.outfits || []) {
+                    if (outfit && outfit.checked !== false && outfit.strategy !== 'skip') ledgerItems.push(outfit);
+                }
+            }
             for (const combo of checkedCombos) {
                 const promptText = String(combo.prompt || '').trim();
                 const sig = normalizeDedupSig('outfitCombo', combo.dedupSig) || extractHeuristicDedupSig('outfitCombo', combo);
@@ -2655,8 +3509,16 @@ export const extractWizardMethods = {
             await this.reloadWardrobeData();
             if (typeof this.reloadComboPresets === 'function') await this.reloadComboPresets();
             if (typeof this.invalidateAtIndex === 'function') this.invalidateAtIndex();
-            state.modal?.close();
+            // v1.12.0: a successful apply resets the extraction session (background/continue state cleared).
+            if (this.extractSession === state) this.extractSession = null;
+            if (this.extractState === state) this.extractState = null;
+            state.preview = null;
+            this.clearPendingExtractPreview();
+            const appliedModal = state.modal;
+            state.modal = null;
+            appliedModal?.close?.();
             this.renderWardrobe();
+            this.updateExtractButtonStatus?.();
             if (typeof this.renderSidebar === 'function') this.renderSidebar();
             const skippedParts = [];
             if (skippedOutfitCount) skippedParts.push(`${skippedOutfitCount} 件重复服装`);

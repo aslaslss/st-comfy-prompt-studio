@@ -295,6 +295,7 @@ export const historyMethods = {
                         <div class="cps-result-meta" id="cps-history-classify">${classifyHtml()}</div>
                         <div class="cps-result-meta">
                             <span class="cps-pill cps-pill-accent">seed ${htmlValue(record.seed)}</span>
+                            ${Number.isInteger(Number(record.seed)) && Number(record.seed) >= 0 ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs cps-seed-fav-btn" data-history-bookmark-seed="${htmlValue(record.seed)}" title="收藏这个种子到种子收藏夹"><i class="fa-solid fa-star"></i>收藏种子</button>` : ''}
                             <span class="cps-pill">${htmlValue(record.gen?.width)}×${htmlValue(record.gen?.height)}</span>
                             <span class="cps-pill">${htmlValue(record.gen?.steps)} 步 · CFG ${htmlValue(record.gen?.cfg)}</span>
                             <span class="cps-pill">${htmlValue(record.gen?.sampler)} / ${htmlValue(record.gen?.scheduler)}</span>
@@ -309,6 +310,12 @@ export const historyMethods = {
                         ${record.warnings?.length ? `<div class="cps-inline-warning">${record.warnings.map((warning) => `<span>${htmlValue(warning)}</span>`).join('')}</div>` : ''}
                     </div>
                 </div>`,
+        });
+        const favSeedBtn = modal.body.querySelector('[data-history-bookmark-seed]');
+        favSeedBtn?.addEventListener('click', async () => {
+            const seedVal = favSeedBtn.dataset.historyBookmarkSeed;
+            const sizeText = record.gen?.width && record.gen?.height ? `${record.gen.width}×${record.gen.height}` : '';
+            await this.bookmarkSeedFlow?.({ seed: seedVal, profileName: record.profileName || '', size: sizeText });
         });
         const refreshClassify = () => {
             const box = modal.body.querySelector('#cps-history-classify');

@@ -57,6 +57,7 @@ export function uiDefaults() {
         mossGlossaryCollapsed: false,
         scenePresetTab: 'all',
         outfitComboSubtab: 'closet',
+        atReplaceEnabled: true,
     };
 }
 

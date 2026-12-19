@@ -37,14 +37,21 @@ const LONG_PRESS_MS = 450;
  * Elements with `[data-cps-img-action]` participate automatically.
  */
 export function bindUnifiedImageGestures(container, handlers = {}) {
-    if (!container || container._cpsImgGesturesBound) return;
+    if (!container) return;
+    container._cpsImgGestureHandlers = handlers || {};
+    if (container._cpsImgGesturesBound) return;
     container._cpsImgGesturesBound = true;
 
-    // Respect an explicit selector (e.g. `.cps-detail-cover-img`), otherwise
-    // fall back to the declarative `[data-cps-img-action]` marker.
-    const selector = handlers.selector || '[data-cps-img-action]';
-    const fireTap = (target, event) => (handlers.onClick || handlers.onTap)?.(target, event);
-    const fireLongPress = (target, event) => (handlers.onLongPress || handlers.onContextMenu)?.(target, event);
+    const getHandlers = () => container._cpsImgGestureHandlers || {};
+    const getSelector = () => getHandlers().selector || '[data-cps-img-action]';
+    const fireTap = (target, event) => {
+        const h = getHandlers();
+        return (h.onClick || h.onTap)?.(target, event);
+    };
+    const fireLongPress = (target, event) => {
+        const h = getHandlers();
+        return (h.onLongPress || h.onContextMenu)?.(target, event);
+    };
     // Buttons inside a card are normally independent controls (download, etc.);
     // only explicit "open" triggers should still count as a card tap / long-press.
     const isBlockedButton = (event) => {
@@ -67,7 +74,7 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
 
     container.addEventListener('pointerdown', (event) => {
         if (event.button && event.button !== 0) return;
-        const target = event.target?.closest?.(selector);
+        const target = event.target?.closest?.(getSelector());
         if (!target || event.target.closest('[data-cps-img-delete]') || isBlockedButton(event)) return;
         longPressed = false;
         startX = event.clientX;
@@ -91,7 +98,7 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
     container.addEventListener('pointercancel', clearTimer, { passive: true });
 
     container.addEventListener('contextmenu', (event) => {
-        const target = event.target?.closest?.(selector);
+        const target = event.target?.closest?.(getSelector());
         if (!target || event.target.closest('[data-cps-img-delete]') || isBlockedButton(event)) return;
         event.preventDefault();
         clearTimer();
@@ -103,10 +110,10 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
         if (delBtn) {
             event.preventDefault();
             event.stopPropagation();
-            handlers.onDelete?.(delBtn, event);
+            getHandlers().onDelete?.(delBtn, event);
             return;
         }
-        const target = event.target?.closest?.(selector);
+        const target = event.target?.closest?.(getSelector());
         if (!target) return;
         if (longPressed) {
             event.preventDefault();
