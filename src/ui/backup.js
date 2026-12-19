@@ -41,9 +41,9 @@ import {
     saveFullCombo,
     clearHistory,
 } from '../db.js';
-import { normalizeCharacter, normalizeOutfit, createImageThumbnail } from '../wardrobe.js';
+import { normalizeCharacter, normalizeOutfit } from '../wardrobe.js';
 import { parsePrompt } from '../promptParser.js';
-import { toast, confirmDialog, downloadBlob, pickFile } from '../uiKit.js';
+import { toast, confirmDialog, downloadBlob, pickFile, createImageThumbnail } from '../uiKit.js';
 import { checkbox } from './helpers.js';
 
 const MODULE_META = Object.freeze({

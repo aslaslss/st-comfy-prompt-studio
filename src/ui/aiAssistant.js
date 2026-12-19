@@ -24,15 +24,17 @@ import {
 import {
     getActiveStCardInfo,
     getRecentChatExcerpt,
-    getTranslationSettings,
-    listWorldInfoNames,
-    loadWorldInfoEntries,
     requestAiCompletion,
     resolveFeatureAiRoute,
 } from '../stIntegration.js';
 import {
+    collectWorldInfoNames,
+    loadWorldInfoEntries,
+} from '../loreDatabaseAdapter.js';
+import {
     getAiRoutingSettings,
     getApiProfiles,
+    getTranslationSettings,
 } from '../profileManager.js';
 import {
     ASSISTANT_QUICK_PROMPTS,
@@ -46,14 +48,16 @@ import {
     makeWardrobeId,
     normalizeCharacter,
     normalizeOutfit,
+} from '../wardrobe.js';
+import {
+    generateShortAlias,
     normalizeOutfitName,
-} from '../wardrobeEngine.js';
-import { generateShortAlias } from '../extractPrompts.js';
+} from '../extractPrompts.js';
 import {
     confirmDialog,
-    htmlValue,
     toast,
 } from '../uiKit.js';
+import { htmlValue } from './helpers.js';
 
 const PRESET_KIND_LABELS = {
     character: '角色',
@@ -515,8 +519,8 @@ export const aiAssistantMethods = {
                 const parts = [];
                 if (card?.cardName) parts.push(`当前角色卡：${card.cardName}`);
                 if (card?.description) parts.push(`角色设定：${String(card.description).slice(0, 600)}`);
-                const worlds = listWorldInfoNames();
-                const primaryWorld = card?.worldName || worlds?.[0] || '';
+                const worldsInfo = collectWorldInfoNames();
+                const primaryWorld = card?.worldName || worldsInfo?.recommended || worldsInfo?.names?.[0] || '';
                 if (primaryWorld) {
                     const wi = await loadWorldInfoEntries(primaryWorld);
                     const entries = (wi?.entries || []).filter((e) => e.enabled !== false).slice(0, 8);
