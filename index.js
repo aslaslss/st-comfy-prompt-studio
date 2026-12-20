@@ -10,6 +10,7 @@
  *  - #extensions_settings → a compact status card + open button
  */
 import { createStudio, destroyStudio, getStudio } from './src/ui.js';
+import { createBridgeApi, BRIDGE_API_VERSION } from './src/bridgeApi.js';
 import { initSettings, clearSettings } from './src/profileManager.js';
 import { wipeDatabase, closeDatabase } from './src/db.js';
 import { toast } from './src/uiKit.js';
@@ -165,6 +166,15 @@ async function bootStatus() {
     try {
         await app.boot();
         updateEntryStatus();
+        try {
+            if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('cps:bridge-ready', {
+                    detail: { apiVersion: BRIDGE_API_VERSION, version: '1.14.0' },
+                }));
+            }
+        } catch {
+            // ignore
+        }
     } catch (error) {
         console.error(`[${MODULE_NAME}] boot failed`, error);
         const cardStatus = document.getElementById('cps-card-status');
@@ -229,6 +239,11 @@ export function onActivate() {
     initialized = true;
     active = true;
     menuRetries = 0;
+    const bridge = createBridgeApi({
+        getApp: () => getStudio(),
+        ensureApp: () => ensureStudio(),
+        version: '1.14.0',
+    });
     globalThis.ComfyPromptStudio = {
         get version() {
             return '1.14.0';
@@ -239,6 +254,7 @@ export function onActivate() {
             return getStudio() || null;
         },
         boot: () => bootStatus(),
+        bridge,
     };
     scheduleEntryPoints();
 }

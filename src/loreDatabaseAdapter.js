@@ -347,7 +347,11 @@ export function parseShujukuPayload(payload) {
 }
 
 export function getShujukuApi(win = globalThis) {
-    return win?.AutoCardUpdaterAPI || win?.AutoCardUpdaterV2API || null;
+    return win?.AutoCardUpdaterAPI
+        || win?.AutoCardUpdaterV2API
+        || win?.SeseLedgerAPI?.__legacyFace
+        || win?.SeseLedgerAPI
+        || null;
 }
 
 /**
@@ -481,12 +485,14 @@ export function importShujukuJsonText(text) {
 
 export const TABLE_POSITIVE_NAME_RE = /(人物|角色|主角|恋爱对象|伙伴|NPC|在场|外貌|身材|服装|穿着|衣柜|衣装)/i;
 export const TABLE_NEGATIVE_NAME_RE = /(日记|纪要|备忘录|地图|技能|检定|杂表|物品栏|道具|任务|时间线|事件|关系网|好感度|状态栏|设定集)/i;
-export const ROW_POSITIVE_HEADER_RE = /(姓名|角色名|人物名|外貌|外貌特征|身材|服装|穿着|衣着|服饰|性别)/i;
+export const ROW_POSITIVE_HEADER_RE = /(姓名|角色名|人物名|外貌|外貌特征|身材|服装|穿着|衣着|服饰|性别|绘图提示词|绘图外貌提示词|外貌提示词|生图提示词|image_prompt|appearance_prompt)/i;
 
 export const NAME_HEADER_RE = /(姓名|名字|名称|角色名|人物名)/;
 export const GENDER_HEADER_RE = /(性别|gender)/i;
 export const APPEARANCE_HEADER_RE = /(外貌特征|外貌|长相|容貌|体型|身材|外观|样貌)/;
 export const CLOTHING_HEADER_RE = /(服装|穿着|衣着|服饰|衣服|穿搭|装扮)/;
+export const IMAGE_PROMPT_HEADER_RE = /(绘图提示词|绘图外貌提示词|外貌提示词|生图提示词|image_prompt|appearance_prompt)/i;
+export const SCENE_PROMPT_HEADER_RE = /(场景绘图词|场景提示词|scene_prompt)/i;
 export const LONG_STORY_HEADER_RE = /(过往经历|最近亲密互动|恋爱日记|日记|经历|纪要|回忆|剧情|故事|背景故事|备忘录|总结|记录|事件|时间线|关系|好感|亲密度)/;
 
 export function tableRowCount(table) {
@@ -521,7 +527,9 @@ export function pickField(object, re) {
 }
 
 export function isLongStoryHeader(header) {
-    return LONG_STORY_HEADER_RE.test(String(header || ''));
+    const text = String(header || '');
+    if (IMAGE_PROMPT_HEADER_RE.test(text) || SCENE_PROMPT_HEADER_RE.test(text)) return false;
+    return LONG_STORY_HEADER_RE.test(text);
 }
 
 export function normalizeGenderValue(raw) {
@@ -574,11 +582,13 @@ export function rowPreviewInfo(table, rowIndex) {
     const gender = normalizeGenderValue(genderRaw);
     const appearance = pickField(object, APPEARANCE_HEADER_RE);
     const clothing = pickField(object, CLOTHING_HEADER_RE);
+    const imagePrompt = pickField(object, IMAGE_PROMPT_HEADER_RE);
+    const scenePrompt = pickField(object, SCENE_PROMPT_HEADER_RE);
     const fallback = Object.entries(object)
         .filter(([header, value]) => value && !isLongStoryHeader(header) && !NAME_HEADER_RE.test(header) && !GENDER_HEADER_RE.test(header))
         .map(([, value]) => value)
         .join(' ');
-    const preview = (appearance || clothing || fallback).replace(/\s+/g, ' ').trim().slice(0, 40);
+    const preview = (appearance || imagePrompt || clothing || fallback).replace(/\s+/g, ' ').trim().slice(0, 40);
     return {
         index: rowIndex,
         name,
@@ -586,6 +596,8 @@ export function rowPreviewInfo(table, rowIndex) {
         gender,
         appearance,
         clothing,
+        imagePrompt,
+        scenePrompt,
         preview,
     };
 }
@@ -630,8 +642,10 @@ export function buildExtractionRows({
             const gender = normalizeGenderValue(genderRaw);
             const appearance = pickField(object, APPEARANCE_HEADER_RE);
             const clothing = pickField(object, CLOTHING_HEADER_RE);
+            const imagePrompt = pickField(object, IMAGE_PROMPT_HEADER_RE);
+            const scenePrompt = pickField(object, SCENE_PROMPT_HEADER_RE);
             const hasAnyContent = headers.some((header) => String(object[header] ?? '').trim());
-            if (!hasAnyContent && !name && !appearance && !clothing) {
+            if (!hasAnyContent && !name && !appearance && !clothing && !imagePrompt && !scenePrompt) {
                 skipped.empty += 1;
                 continue;
             }
@@ -663,6 +677,8 @@ export function buildExtractionRows({
                 rowIndex,
                 name: name || `第 ${rowIndex + 1} 行`,
                 gender,
+                imagePrompt,
+                scenePrompt,
                 fields,
             });
             totalChars += used;
@@ -704,4 +720,93 @@ export function resolveColumnState(table, header, { excludeLongText = true, colu
 export function filterColumnsForExtraction(table, { excludeLongText = true, columnOverrides = {} } = {}) {
     const headers = Array.isArray(table?.headers) ? table.headers : [];
     return headers.filter((header) => resolveColumnState(table, header, { excludeLongText, columnOverrides }).kept);
+}
+
+const DIRECT_CHAR_TABLE_RE = /(主角信息表|恋爱对象表|重要角色表|主角|恋爱对象|重要角色|人物信息|角色信息)/i;
+const DIRECT_NSFW_TABLE_RE = /(nsfw|性癖|亲密|身体信息)/i;
+const SUMMARY_HEADER_RE = /(身份|职业|定位|简介|性格|备注|关系|称呼)/;
+
+/**
+ * Directly extracts structured character records carrying `imagePrompt` from
+ * character tables (主角信息表 / 恋爱对象表 / 重要角色表) and joins matching rows
+ * from NSFW信息表 by character name, enabling zero-LLM fast sync.
+ * @param {Array<{id:string, name:string, headers:string[], rows:string[][]}>} tables
+ */
+export function extractDirectDatabaseCharacters(tables = []) {
+    const list = Array.isArray(tables) ? tables : [];
+    const nsfwByName = new Map();
+    for (const table of list) {
+        const tName = String(table?.name || '');
+        if (!DIRECT_NSFW_TABLE_RE.test(tName)) continue;
+        for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
+            const obj = getRowObject(table, rowIndex);
+            const name = pickField(obj, NAME_HEADER_RE);
+            if (!name) continue;
+            const key = name.trim().toLowerCase();
+            const nsfwPrompt = pickField(obj, IMAGE_PROMPT_HEADER_RE);
+            const fields = {};
+            for (const [k, v] of Object.entries(obj)) {
+                const val = String(v ?? '').trim();
+                if (val && !NAME_HEADER_RE.test(k)) fields[k] = val;
+            }
+            const prev = nsfwByName.get(key) || { nsfwPrompt: '', nsfwFields: {}, sourceTable: tName };
+            nsfwByName.set(key, {
+                nsfwPrompt: prev.nsfwPrompt || nsfwPrompt,
+                nsfwFields: { ...prev.nsfwFields, ...fields },
+                sourceTable: prev.sourceTable || tName,
+            });
+        }
+    }
+
+    const byName = new Map();
+    const order = [];
+    for (const table of list) {
+        const tName = String(table?.name || '');
+        if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) continue;
+        const headers = Array.isArray(table?.headers) ? table.headers : [];
+        const hasDirectSignal = DIRECT_CHAR_TABLE_RE.test(tName) || headers.some((h) => IMAGE_PROMPT_HEADER_RE.test(String(h || '')));
+        if (!hasDirectSignal) continue;
+        for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
+            const obj = getRowObject(table, rowIndex);
+            const name = pickField(obj, NAME_HEADER_RE);
+            if (!name) continue;
+            const key = name.trim().toLowerCase();
+            const genderRaw = pickField(obj, GENDER_HEADER_RE);
+            const gender = normalizeGenderValue(genderRaw);
+            const appearance = pickField(obj, APPEARANCE_HEADER_RE);
+            const clothing = pickField(obj, CLOTHING_HEADER_RE);
+            const imagePrompt = pickField(obj, IMAGE_PROMPT_HEADER_RE);
+            const summary = pickField(obj, SUMMARY_HEADER_RE);
+            const nsfwJoin = nsfwByName.get(key) || null;
+            const existing = byName.get(key);
+            if (existing) {
+                if (!existing.gender && gender) existing.gender = gender;
+                if (!existing.genderRaw && genderRaw) existing.genderRaw = genderRaw;
+                if (!existing.appearance && appearance) existing.appearance = appearance;
+                if (!existing.clothing && clothing) existing.clothing = clothing;
+                if (!existing.imagePrompt && imagePrompt) existing.imagePrompt = imagePrompt;
+                if (!existing.summary && summary) existing.summary = summary;
+                existing.fields = { ...existing.fields, ...obj };
+                continue;
+            }
+            const entry = {
+                name: name.trim(),
+                gender,
+                genderRaw,
+                appearance,
+                clothing,
+                imagePrompt,
+                hasImagePrompt: Boolean(imagePrompt),
+                nsfwPrompt: nsfwJoin?.nsfwPrompt || '',
+                nsfwFields: nsfwJoin?.nsfwFields ? { ...nsfwJoin.nsfwFields } : {},
+                summary,
+                sourceTable: tName,
+                rowIndex,
+                fields: { ...obj },
+            };
+            byName.set(key, entry);
+            order.push(entry);
+        }
+    }
+    return order;
 }

@@ -519,6 +519,13 @@ export const directorMethods = {
         this.applyEditorMode();
         this.renderDirectorBlocks();
         this.updateEditorMeta();
+        try {
+            if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('cps:style-changed', { detail: { style: next } }));
+            }
+        } catch {
+            // ignore
+        }
     },
 
     /* ---- 3-Slot Director Blocks Renderer ---- */
@@ -1912,13 +1919,16 @@ export const directorMethods = {
         return this.getAtIndex().entries;
     },
 
-    resolveEditorPromptWithAt(rawText) {
+    resolveEditorPromptWithAt(rawText, extraOptions = {}) {
         const enabled = this.uiState().atReplaceEnabled !== false;
         const index = this.getAtIndex();
         const maxDepth = getEngineRules().atMaxDepth || 2;
+        const tempOverrides = extraOptions?.tempOverrides
+            ? { ...(this.atTempOverrides || {}), ...extraOptions.tempOverrides }
+            : (this.atTempOverrides || {});
         return expandAtKeywords(rawText, index, {
             enabled,
-            tempOverrides: this.atTempOverrides || {},
+            tempOverrides,
             maxDepth,
         });
     },

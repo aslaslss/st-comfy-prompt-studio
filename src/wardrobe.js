@@ -329,6 +329,15 @@ export function normalizeCharacter(raw = {}) {
     const recommended = Array.isArray(source.recommendedOutfitIds) ? source.recommendedOutfitIds : [];
     const boundCardKey = normalizeStCardKey(source.boundCardKey);
     const name = String(source.name || '未命名角色').trim() || '未命名角色';
+    const fanwork = typeof source.fanwork === 'boolean'
+        ? (source.fanwork ? 'fanwork' : '')
+        : String(source.fanwork || '').trim();
+    const rawFanTags = source.fanTags;
+    const fanTags = Array.isArray(rawFanTags)
+        ? Array.from(new Set(rawFanTags.map((t) => String(t ?? '').trim()).filter(Boolean)))
+        : (rawFanTags && typeof rawFanTags === 'object'
+            ? Array.from(new Set([rawFanTags.character, rawFanTags.copyright].map((t) => String(t ?? '').trim()).filter(Boolean)))
+            : []);
     return {
         id: String(source.id || makeWardrobeId('char')),
         name,
@@ -341,6 +350,8 @@ export function normalizeCharacter(raw = {}) {
         sourceName: String(source.sourceName || '').trim(),
         boundCardKey,
         boundCardName: boundCardKey ? String(source.boundCardName || '').trim() : '',
+        fanwork,
+        fanTags,
         dedupSig: source.dedupSig && typeof source.dedupSig === 'object' ? { ...source.dedupSig } : null,
         recommendedOutfitIds: Array.from(new Set(recommended.map((id) => String(id || '').trim()).filter(Boolean))),
         boundLoras: normalizeBoundLoras(source.boundLoras),

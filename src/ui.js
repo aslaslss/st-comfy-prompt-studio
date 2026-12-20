@@ -5726,14 +5726,29 @@ export class PromptStudioApp {
 
     async generate(options = {}) {
         await this.boot();
-        this.lastError = '';
-        this.liveProgress.error = false;
+        const silentExternal = Boolean(options.silentExternal);
+        const skipConfirm = Boolean(options.skipConfirm || silentExternal);
+        if (!silentExternal) {
+            this.lastError = '';
+            this.liveProgress.error = false;
+        }
         const mode = options.mode || 'standard';
         const isOutfitOnly = mode === 'outfit-only';
         const settings = getSettings();
-        const profileSnapshot = deepClone(this.currentProfile());
-        const fixedSnapshot = deepClone(this.currentFixed());
-        const workflowRecord = this.currentWorkflow();
+        let profileSnapshot = null;
+        let fixedSnapshot = null;
+        let workflowRecord = null;
+        if (options.overrideProfileId) {
+            const targetProfile = getProfiles()[String(options.overrideProfileId)];
+            if (!targetProfile) throw new Error(`指定的配置档案不存在：${options.overrideProfileId}`);
+            profileSnapshot = deepClone(targetProfile);
+            fixedSnapshot = deepClone(getFixedPresets()[profileSnapshot.fixedPresetId] || this.currentFixed());
+            workflowRecord = getWorkflows()[profileSnapshot.workflowId] || null;
+        } else {
+            profileSnapshot = deepClone(this.currentProfile());
+            fixedSnapshot = deepClone(this.currentFixed());
+            workflowRecord = this.currentWorkflow();
+        }
         if (!profileSnapshot) throw new Error('没有可用的配置档案。');
         if (!fixedSnapshot) throw new Error('当前档案没有绑定固定提示词预设。');
         if (!workflowRecord) throw new Error('当前档案没有绑定工作流。请先导入 ComfyUI 导出的 API JSON。');
@@ -5742,10 +5757,11 @@ export class PromptStudioApp {
         const workflow = deepClone(workflowValidation.workflow);
         const usage = getWorkflowPlaceholderUsage(workflow);
         if (!usage.has('%prompt%')) {
+            if (skipConfirm) throw new Error('当前工作流缺少 %prompt% 占位符。');
             const proceed = await this.askMissingPromptPlaceholder();
             if (!proceed) return;
         }
-        if (!isOutfitOnly && !String(options.overridePositive || '').trim() && !this.editorTags.length && !fixedSnapshot.pre && !fixedSnapshot.post) {
+        if (!isOutfitOnly && !skipConfirm && !String(options.overridePositive || '').trim() && !this.editorTags.length && !fixedSnapshot.pre && !fixedSnapshot.post) {
             const proceed = await confirmDialog({
                 title: '提示词看起来是空的',
                 message: '编辑区和固定提示词都没有内容，生成结果可能完全由工作流里的静态词决定。仍然生成？',
@@ -5757,12 +5773,16 @@ export class PromptStudioApp {
         // Validate the connection + numeric fields that are about to be injected.
         const timeoutSec = Number(settings.connection.timeoutSec) || 1800;
         const gen = profileSnapshot.gen;
-        const width = Math.round(Number(gen.width) || 0);
-        const height = Math.round(Number(gen.height) || 0);
+        const width = Number.isFinite(Number(options.overrideWidth)) && Number(options.overrideWidth) > 0
+            ? Math.round(Number(options.overrideWidth))
+            : Math.round(Number(gen.width) || 0);
+        const height = Number.isFinite(Number(options.overrideHeight)) && Number(options.overrideHeight) > 0
+            ? Math.round(Number(options.overrideHeight))
+            : Math.round(Number(gen.height) || 0);
         const steps = Math.round(Number(gen.steps) || 0);
         const cfg = Number(gen.cfg);
         let rawSeed = options.overrideSeed !== undefined ? Number(options.overrideSeed) : Number(gen.seed);
-        if (options.overrideSeed === undefined && !isOutfitOnly) {
+        if (options.overrideSeed === undefined && !isOutfitOnly && !silentExternal) {
             const uiSeed = this.uiState();
             const seedMode = normalizeSeedMode(uiSeed.seedMode, Boolean(uiSeed.lockLastSeed));
             const fixedSeedStr = normalizeFixedSeed(uiSeed.fixedSeed);
@@ -5771,6 +5791,9 @@ export class PromptStudioApp {
             } else if (seedMode === 'lock_last' && Number.isInteger(Number(uiSeed.lastSeed)) && Number(uiSeed.lastSeed) >= 0) {
                 rawSeed = Number(uiSeed.lastSeed);
             }
+        }
+        if (silentExternal && options.overrideSeed === undefined && (!Number.isInteger(rawSeed) || rawSeed < -1)) {
+            rawSeed = -1;
         }
         if (isOutfitOnly && options.regenerate) rawSeed = -1;
         if (!Number.isInteger(rawSeed) || rawSeed < -1) throw new Error('种子必须是 -1 或非负整数。');
@@ -5789,9 +5812,9 @@ export class PromptStudioApp {
         const rawEditorSource = typeof options.overridePositive === 'string' ? options.overridePositive : this.editorText;
         const atExpanded = (!isOutfitOnly && typeof this.resolveEditorPromptWithAt === 'function')
             ? this.resolveEditorPromptWithAt(rawEditorSource)
-            : { text: rawEditorSource, matchedCharacterIds: [] };
+            : { text: rawEditorSource, matchedCharacterIds: [], matchedPresetRefs: [], matchedOutfitIds: [] };
         const effectiveEditorText = atExpanded.text || rawEditorSource;
-        const explicitCharacterIds = (Array.isArray(options.characterIds) ? options.characterIds : (this.pendingClassifyCharacterIds || [])).map(String).filter((id) => Boolean(this.activeCharacter(id)));
+        const explicitCharacterIds = (Array.isArray(options.characterIds) ? options.characterIds : (silentExternal ? [] : (this.pendingClassifyCharacterIds || []))).map(String).filter((id) => Boolean(this.activeCharacter(id)));
         const classifySet = new Set([
             ...explicitCharacterIds,
             ...(atExpanded.matchedCharacterIds || []),
@@ -5805,10 +5828,18 @@ export class PromptStudioApp {
         let lorasText = '';
         let assembled;
         if (isOutfitOnly) {
-            const built = options.prompt || buildOutfitOnlyPrompt(options.outfit, {});
+            const outfitSource = options.outfit
+                || (effectiveEditorText ? { prompt: effectiveEditorText, style: this.directorStyle() } : null);
+            const built = options.prompt || buildOutfitOnlyPrompt(outfitSource, {});
+            let negative = joinPromptFragments([fixedSnapshot.negative || '', built.negative]);
+            if (typeof options.overrideNegative === 'string') {
+                negative = options.mergeNegative
+                    ? joinPromptFragments([negative, options.overrideNegative])
+                    : options.overrideNegative;
+            }
             assembled = {
                 positive: built.positive,
-                negative: joinPromptFragments([fixedSnapshot.negative || '', built.negative]),
+                negative,
             };
         } else {
             const characterName = getCharacterName();
@@ -5873,7 +5904,11 @@ export class PromptStudioApp {
                     extraPromptLoraTags,
                     fixLoraSyntax: profileSnapshot.fixLoraSyntax,
                 });
-            if (typeof options.overrideNegative === 'string') assembled.negative = options.overrideNegative;
+            if (typeof options.overrideNegative === 'string') {
+                assembled.negative = options.mergeNegative
+                    ? joinPromptFragments([assembled.negative || '', options.overrideNegative])
+                    : options.overrideNegative;
+            }
             if (!options.skipFixedPrompts) {
                 assembled.positive = applySoloShield(assembled.positive, {
                     enabled: Boolean(this.uiState().directorSoloLock),
@@ -5882,7 +5917,7 @@ export class PromptStudioApp {
                 });
             }
         }
-        if (!assembled.positive && usage.has('%prompt%')) {
+        if (!silentExternal && !assembled.positive && usage.has('%prompt%')) {
             toast('最终正面提示词是空的，ComfyUI 可能只按负面词生成。', 'warning');
         }
         const placeholderContext = buildPlaceholderContext({
@@ -5919,38 +5954,58 @@ export class PromptStudioApp {
         if (triggerResult.matches?.length) {
             warnings.push(`触发器命中 ${triggerResult.matches.length} 条规则。`);
         }
-        for (const error of triggerResult.errors || []) {
-            toast(error, 'warning', { title: '触发器规则有错误' });
+        if (!silentExternal) {
+            for (const error of triggerResult.errors || []) {
+                toast(error, 'warning', { title: '触发器规则有错误' });
+            }
         }
         const client = this.ensureClient();
         if (!client) throw new Error('ComfyUI API 地址无效，无法提交生成。');
+        if (options.signal?.aborted) {
+            throw new CancelledError('生成任务已取消。');
+        }
+        const mergedPresetRefs = [];
+        const presetRefSeen = new Set();
+        for (const ref of [...(Array.isArray(atExpanded.matchedPresetRefs) ? atExpanded.matchedPresetRefs : []), ...(Array.isArray(options.extraPresetRefs) ? options.extraPresetRefs : [])]) {
+            if (!ref || !ref.kind || !ref.id) continue;
+            const key = `${ref.kind}:${ref.id}`;
+            if (presetRefSeen.has(key)) continue;
+            presetRefSeen.add(key);
+            mergedPresetRefs.push(ref);
+        }
         const nodeMap = Object.fromEntries(Object.entries(resolved.workflow).map(([id, node]) => [id, node.class_type]));
-        const jobMeta = { stage: '排队中', promptId: '', startedAt: Date.now(), seed: seedInfo.seed };
-        this.liveProgress = { stage: '已加入队列', percent: 0, active: true, error: false, aborted: false };
-        this.updateProgressUI();
+        const jobMeta = { stage: '排队中', promptId: '', startedAt: Date.now(), seed: seedInfo.seed, source: String(options.source || 'workbench'), taskType: String(options.taskType || '') };
+        if (!silentExternal) {
+            this.liveProgress = { stage: '已加入队列', percent: 0, active: true, error: false, aborted: false };
+            this.updateProgressUI();
+        }
         this.updateQueueBadgeOnly();
         const job = this.queue.enqueue(async (signal, meta) => {
-            this.setLiveProgress('提交 ComfyUI 任务', 0);
+            if (!silentExternal) this.setLiveProgress('提交 ComfyUI 任务', 0);
             const submitted = await client.submitPrompt(resolved.workflow, { signal });
             meta.promptId = submitted.promptId;
-            this.setLiveProgress('已提交，等待执行', 0);
+            if (!silentExternal) this.setLiveProgress('已提交，等待执行', 0);
             const historyEntry = await client.waitForPrompt(submitted.promptId, {
                 nodeMap,
                 timeoutSec,
                 signal,
-                onStage: (stage) => this.setLiveProgress(stage),
-                onProgress: (progress) => this.setLiveProgress(
-                    progress.node ? `采样 ${progress.percent}% · 节点 #${progress.node}` : `采样 ${progress.percent}%`,
-                    progress.percent,
-                ),
+                onStage: (stage) => { if (!silentExternal) this.setLiveProgress(stage); },
+                onProgress: (progress) => {
+                    if (silentExternal) return;
+                    this.setLiveProgress(
+                        progress.node ? `采样 ${progress.percent}% · 节点 #${progress.node}` : `采样 ${progress.percent}%`,
+                        progress.percent,
+                    );
+                },
                 onWsFallback: (info) => {
+                    if (silentExternal) return;
                     toast(info.reason, 'warning', {
                         title: '实时进度已降级',
                         hint: '出图本身不受影响；完成后可通过 /history 取得结果。',
                     });
                 },
             });
-            this.setLiveProgress('读取图片', 99);
+            if (!silentExternal) this.setLiveProgress('读取图片', 99);
             const outputImages = extractOutputImages(historyEntry);
             if (!outputImages.length) {
                 throw new Error('ComfyUI 执行完成，但历史记录里没有 SaveImage 输出。确认工作流包含 SaveImage 节点。');
@@ -5979,9 +6034,11 @@ export class PromptStudioApp {
                 fixedPresetId: profileSnapshot.fixedPresetId,
                 positive: assembled.positive,
                 negative: assembled.negative,
-                editorText: this.editorText,
+                editorText: silentExternal ? rawEditorSource : this.editorText,
+                source: String(options.source || 'workbench'),
+                taskType: String(options.taskType || ''),
                 seed: seedInfo.seed,
-                gen: { ...deepClone(gen), seed: seedInfo.seed },
+                gen: { ...deepClone(gen), width, height, seed: seedInfo.seed },
                 loras: loras.map((lora) => ({
                     name: lora.name,
                     enabled: lora.enabled !== false,
@@ -6049,38 +6106,72 @@ export class PromptStudioApp {
                 height,
                 characterIds: savedRecord?.characterIds || [],
                 outfitIds: savedRecord?.outfitIds || [],
-                matchedPresetRefs: Array.isArray(atExpanded.matchedPresetRefs) ? atExpanded.matchedPresetRefs : [],
+                matchedPresetRefs: mergedPresetRefs,
                 matchedOutfitIds: Array.isArray(atExpanded.matchedOutfitIds) ? atExpanded.matchedOutfitIds : [],
                 images,
                 positive: assembled.positive,
                 negative: assembled.negative,
                 seed: seedInfo.seed,
                 durationMs,
+                source: String(options.source || 'workbench'),
+                taskType: String(options.taskType || ''),
                 warnings: [...warnings, ...imageWarnings, ...(historyError ? [`历史记录保存失败：${historyError}`] : [])],
                 historyError,
                 imagesDropped,
                 jobMeta,
             };
         }, jobMeta);
-        job.promise
+        const externalSignal = options.signal;
+        let abortHandler = null;
+        if (externalSignal && typeof externalSignal.addEventListener === 'function') {
+            abortHandler = () => {
+                job.cancel('外部请求已取消。');
+                if (job.meta?.promptId) {
+                    client.deleteQueuedPrompts([job.meta.promptId]).catch(() => {});
+                    client.interrupt().catch(() => {});
+                }
+            };
+            if (externalSignal.aborted) {
+                abortHandler();
+            } else {
+                externalSignal.addEventListener('abort', abortHandler, { once: true });
+            }
+        }
+        const settledPromise = job.promise
             .then((result) => this.onGenerationSuccess(result, options))
-            .catch((error) => this.onGenerationError(error, options));
-        toast('任务已加入出图队列。', 'info', {
-            hint: `seed ${seedInfo.seed} · 队列上限 ${this.queue.concurrency}`,
-        });
+            .catch((error) => {
+                this.onGenerationError(error, options);
+                if (silentExternal || options.returnResult) throw error;
+            })
+            .finally(() => {
+                if (externalSignal && abortHandler) {
+                    externalSignal.removeEventListener('abort', abortHandler);
+                }
+            });
+        if (!silentExternal) {
+            toast('任务已加入出图队列。', 'info', {
+                hint: `seed ${seedInfo.seed} · 队列上限 ${this.queue.concurrency}`,
+            });
+        }
+        if (silentExternal || options.returnResult) {
+            return await settledPromise;
+        }
     }
 
     async onGenerationSuccess(result, options = {}) {
         const isOutfitOnly = options?.mode === 'outfit-only' || result?.record?.mode === 'outfit-only';
         const silentPreview = Boolean(options?.silentPreview);
-        if (Number.isInteger(Number(result?.seed)) && Number(result.seed) >= 0) {
+        const silentExternal = Boolean(options?.silentExternal);
+        if (!silentExternal && Number.isInteger(Number(result?.seed)) && Number(result.seed) >= 0) {
             this.saveUi({ lastSeed: Number(result.seed) });
             this.renderQuickParamsBar();
         }
         if (!result.historyError) this.historyCount += 1;
         if (!result.historyError && result.replacedHistoryId) this.historyCount = Math.max(0, this.historyCount - 1);
-        this.liveProgress = { stage: '出图完成', percent: 100, active: false, error: false, aborted: false };
-        if (!isOutfitOnly && !silentPreview) {
+        if (!silentExternal) {
+            this.liveProgress = { stage: '出图完成', percent: 100, active: false, error: false, aborted: false };
+        }
+        if (!isOutfitOnly && !silentPreview && !silentExternal) {
             this.previewResult = result;
             this.revokePreviewUrls();
             this.previewUrls = (result.images || []).map((image) => {
@@ -6092,33 +6183,67 @@ export class PromptStudioApp {
             });
             this.renderPreview();
         }
-        this.updateProgressUI();
+        if (!silentExternal) this.updateProgressUI();
         this.updateStorageCountsUI();
-        const warning = result.historyError
-            ? `历史记录未保存：${result.historyError}`
-            : result.imagesDropped
-                ? '图片因浏览器存储配额被省略，本次预览仍可用。'
-                : '';
-        toast(`出图完成 · seed ${result.seed} · ${formatDuration(result.durationMs)}`, 'success', { hint: warning });
-        if (!isOutfitOnly) {
-            setUiState({ previewCollapsed: false });
-            this.applyShellState();
-            if (this.uiState().activeTab === 'workbench') {
-                this.root?.querySelector('#cps-preview-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (!silentExternal) {
+            const warning = result.historyError
+                ? `历史记录未保存：${result.historyError}`
+                : result.imagesDropped
+                    ? '图片因浏览器存储配额被省略，本次预览仍可用。'
+                    : '';
+            toast(`出图完成 · seed ${result.seed} · ${formatDuration(result.durationMs)}`, 'success', { hint: warning });
+            if (!isOutfitOnly) {
+                setUiState({ previewCollapsed: false });
+                this.applyShellState();
+                if (this.uiState().activeTab === 'workbench') {
+                    this.root?.querySelector('#cps-preview-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
             }
-        }
-        if (!isOutfitOnly) {
-            this.pendingClassifyCharacterIds = [];
+            if (!isOutfitOnly) {
+                this.pendingClassifyCharacterIds = [];
+                await this.refreshHistoryCache().catch(() => {});
+                if (this.uiState().activeTab === 'wardrobe') {
+                    await this.reloadWardrobeData().catch(() => {});
+                    this.renderWardrobe();
+                } else {
+                    this.renderQuickWorkbench();
+                }
+            }
+        } else {
             await this.refreshHistoryCache().catch(() => {});
-            if (this.uiState().activeTab === 'wardrobe') {
-                await this.reloadWardrobeData().catch(() => {});
-                this.renderWardrobe();
-            } else {
-                this.renderQuickWorkbench();
-            }
         }
+        let autoFilledAliases = [];
         if (result?.images?.[0]?.blob && getAutoCoverConfig().enabled) {
-            await this.autoFillCoversFromAtRefs(result, options).catch((err) => console.warn('[CPS] autoFillCoversFromAtRefs failed', err));
+            autoFilledAliases = await this.autoFillCoversFromAtRefs(result, options).catch((err) => {
+                console.warn('[CPS] autoFillCoversFromAtRefs failed', err);
+                return [];
+            });
+        }
+        result.autoFilledAliases = Array.isArray(autoFilledAliases) ? autoFilledAliases : [];
+        try {
+            if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+                const characterIds = Array.isArray(result?.characterIds) ? result.characterIds : [];
+                const characterNames = characterIds.map((id) => this.activeCharacter?.(id)?.name).filter(Boolean);
+                window.dispatchEvent(new CustomEvent('cps:generation-complete', {
+                    detail: {
+                        source: String(options?.source || result?.source || 'workbench'),
+                        taskType: String(options?.taskType || result?.taskType || ''),
+                        historyId: String(result?.historyId || result?.record?.id || ''),
+                        seed: Number(result?.seed ?? -1),
+                        width: Number(result?.width || 0),
+                        height: Number(result?.height || 0),
+                        characterIds,
+                        characterNames,
+                        matchedPresetRefs: Array.isArray(result?.matchedPresetRefs) ? result.matchedPresetRefs : [],
+                        autoFilledAliases: result.autoFilledAliases,
+                        positive: String(result?.positive || ''),
+                        negative: String(result?.negative || ''),
+                        hasImage: Boolean(result?.images?.[0]?.blob),
+                    },
+                }));
+            }
+        } catch {
+            // ignore
         }
         if (typeof options?.onSuccess === 'function') {
             try {
@@ -6127,6 +6252,7 @@ export class PromptStudioApp {
                 console.error('[CPS] generation onSuccess callback failed', callbackError);
             }
         }
+        return result;
     }
 
     async autoFillCoversFromAtRefs(result, options = {}) {
@@ -6204,10 +6330,14 @@ export class PromptStudioApp {
             await this.reloadWardrobeData?.().catch(() => {});
             await this.reloadComboPresets?.().catch(() => {});
             this.invalidateAtIndex?.();
-            if (this.uiState().activeTab === 'wardrobe') {
+            const canRefreshWardrobe = this.mounted
+                && !this.root?.hidden
+                && this.uiState().activeTab === 'wardrobe'
+                && (typeof document === 'undefined' || !document.querySelector('.cps-dialog-overlay'));
+            if (canRefreshWardrobe) {
                 this.renderWardrobe?.();
             }
-            if (cfg.notifyToast) {
+            if (cfg.notifyToast && !options?.silentExternal) {
                 toast(`已自动为 ${filledAliases.join('、')} 补全封面。`, 'success');
             }
         }
@@ -6216,15 +6346,18 @@ export class PromptStudioApp {
 
     onGenerationError(error, options = {}) {
         const cancelled = error instanceof CancelledError || error?.name === 'CancelledError';
-        this.liveProgress = {
-            stage: cancelled ? '已中止' : '生成失败',
-            percent: this.liveProgress?.percent || 0,
-            active: false,
-            error: !cancelled,
-            aborted: cancelled,
-        };
-        this.lastError = error?.message || String(error);
-        this.updateProgressUI();
+        const silentExternal = Boolean(options?.silentExternal);
+        if (!silentExternal) {
+            this.liveProgress = {
+                stage: cancelled ? '已中止' : '生成失败',
+                percent: this.liveProgress?.percent || 0,
+                active: false,
+                error: !cancelled,
+                aborted: cancelled,
+            };
+            this.lastError = error?.message || String(error);
+            this.updateProgressUI();
+        }
         this.updateQueueBadgeOnly();
         if (typeof options?.onError === 'function') {
             try {
@@ -6233,6 +6366,7 @@ export class PromptStudioApp {
                 console.error('[CPS] generation onError callback failed', callbackError);
             }
         }
+        if (silentExternal) return;
         if (cancelled) {
             toast('生成任务已中止。', 'info');
             return;
