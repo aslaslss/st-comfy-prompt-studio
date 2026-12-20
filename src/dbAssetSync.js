@@ -129,44 +129,67 @@ export const dbAssetSyncMethods = {
         this._dbSyncApiUnsub = null;
         this._dbSyncChatListeners = [];
 
-        const scheduleSync = () => {
-            if (!getDbSyncSettings().enabled) return;
-            if (this._dbSyncDebounceTimer) clearTimeout(this._dbSyncDebounceTimer);
-            this._dbSyncDebounceTimer = setTimeout(() => {
-                this._dbSyncDebounceTimer = null;
-                this.runDbAssetSync?.({ manual: false, translateMissing: false }).catch(() => {});
-            }, 800);
-        };
+        // 1) Register Shujuku / SeseLedger table update callback if supported.
+        //    The database plugin may load after this extension; ensureDbSyncApiSubscription()
+        //    is re-attempted on CHAT_CHANGED / APP_READY / settings+wardrobe open / every sync.
+        this.ensureDbSyncApiSubscription();
 
-        // 1) Register Shujuku / SeseLedger table update callback if supported
-        try {
-            const api = getShujukuApi(globalThis);
-            if (api && typeof api.registerTableUpdateCallback === 'function') {
-                const cb = () => scheduleSync();
-                const ret = api.registerTableUpdateCallback(cb);
-                this._dbSyncApiUnsub = typeof ret === 'function'
-                    ? ret
-                    : (typeof api.unregisterTableUpdateCallback === 'function'
-                        ? () => api.unregisterTableUpdateCallback(cb)
-                        : null);
-            }
-        } catch {
-            // Database extension may not be installed yet.
-        }
-
-        // 2) Listen to SillyTavern CHAT_CHANGED
+        // 2) Listen to SillyTavern CHAT_CHANGED and APP_READY
         try {
             const ctx = getSTContext();
             const eventSource = ctx?.eventSource;
             if (eventSource && typeof eventSource.on === 'function') {
                 const eventTypes = ctx.eventTypes || ctx.event_types || {};
                 const chatEvt = eventTypes.CHAT_CHANGED || 'chat_id_changed';
-                const onChatChanged = () => scheduleSync();
+                const appReadyEvt = eventTypes.APP_READY || 'app_ready';
+                const onChatChanged = () => {
+                    this.ensureDbSyncApiSubscription();
+                    this.scheduleDbAssetSync();
+                };
+                const onAppReady = () => {
+                    this.ensureDbSyncApiSubscription();
+                    this.scheduleDbAssetSync();
+                };
                 eventSource.on(chatEvt, onChatChanged);
                 this._dbSyncChatListeners.push([chatEvt, onChatChanged]);
+                eventSource.on(appReadyEvt, onAppReady);
+                this._dbSyncChatListeners.push([appReadyEvt, onAppReady]);
             }
         } catch {
             // Ignore in headless/non-ST environments.
+        }
+    },
+
+    scheduleDbAssetSync(delayMs = 800) {
+        if (!getDbSyncSettings().enabled) return;
+        if (this._dbSyncDebounceTimer) clearTimeout(this._dbSyncDebounceTimer);
+        const wait = Number.isFinite(Number(delayMs)) ? Math.max(0, Number(delayMs)) : 800;
+        this._dbSyncDebounceTimer = setTimeout(() => {
+            this._dbSyncDebounceTimer = null;
+            this.runDbAssetSync?.({ manual: false, translateMissing: false }).catch(() => {});
+        }, wait);
+    },
+
+    /**
+     * Idempotently subscribes to Shujuku's table-update callback. Safe to call
+     * repeatedly: it only probes the global API while no subscription is held,
+     * so a database plugin that loads AFTER this extension still gets hooked.
+     */
+    ensureDbSyncApiSubscription() {
+        if (this._dbSyncApiUnsub) return true;
+        try {
+            const api = getShujukuApi(globalThis);
+            if (!api || typeof api.registerTableUpdateCallback !== 'function') return false;
+            const cb = () => this.scheduleDbAssetSync();
+            const ret = api.registerTableUpdateCallback(cb);
+            this._dbSyncApiUnsub = typeof ret === 'function'
+                ? ret
+                : (typeof api.unregisterTableUpdateCallback === 'function'
+                    ? () => api.unregisterTableUpdateCallback(cb)
+                    : () => {});
+            return true;
+        } catch {
+            return false;
         }
     },
 
@@ -242,6 +265,7 @@ export const dbAssetSyncMethods = {
         llmOverride = null,
         silentToast = false,
     } = {}) {
+        this.ensureDbSyncApiSubscription();
         if (this.dbSyncBusy) {
             return { ok: false, busy: true, message: '数据库同步正在进行中…' };
         }
@@ -440,8 +464,8 @@ export const dbAssetSyncMethods = {
                             sourceName: item.sourceTable || '绘图资产表',
                             sourceCharacterId: ownerChar?.id || '',
                             sourceCharacterName: ownerChar?.name || item.characterName || '',
-                            createdAt: nowMs,
-                            updatedAt: nowMs,
+                            createdAt: nowIso,
+                            updatedAt: nowIso,
                         });
                         await saveOutfit(created);
                         outfits.push(created);
@@ -514,6 +538,8 @@ export const dbAssetSyncMethods = {
                             maxTokens: Math.max(1800, Number(getTranslationSettings().maxTokens) || 2048),
                             taskName: '数据库外貌转译',
                             featureKey: 'extractWardrobe',
+                            quietName: 'Comfy Prompt Studio DB Sync',
+                            hooks: this.aiHooks?.(),
                         });
                     const parsed = parseExtractionResponse(rawReply, { style: resolvedStyle, types: ['character'] });
                     const parsedChars = Array.isArray(parsed?.characters) ? parsed.characters : [];
@@ -543,6 +569,10 @@ export const dbAssetSyncMethods = {
                     await this.reloadWardrobeData?.().catch(() => {});
                 }
             }
+
+            // Mark idle BEFORE refreshing the settings UI so the busy-gated buttons
+            // (e.g. 手动生成待转译外貌词) render in their enabled state after completion.
+            this.dbSyncBusy = false;
 
             // Refresh UI safely if visible and no dialog open
             try {
@@ -608,6 +638,8 @@ export const dbAssetSyncMethods = {
                 maxTokens: Math.max(1800, Number(getTranslationSettings().maxTokens) || 2048),
                 taskName: '数据库外貌转译',
                 featureKey: 'extractWardrobe',
+                quietName: 'Comfy Prompt Studio DB Sync',
+                hooks: this.aiHooks?.(),
             });
         const parsed = parseExtractionResponse(rawReply, { style, types: ['character'] });
         const eng = String(parsed?.characters?.[0]?.appearance || '').trim();

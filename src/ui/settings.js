@@ -68,6 +68,7 @@ export const settingsMethods = {
     renderSettings({ preserveScroll = true } = {}) {
         const root = this.root?.querySelector('#cps-settings-root');
         if (!root) return;
+        this.ensureDbSyncApiSubscription?.();
         this.combobox?.close();
         const previousScroll = preserveScroll ? root.scrollTop : 0;
         const previousWorkflow = this.workflowDirty ? root.querySelector('#cps-workflow-json')?.value : null;
@@ -1115,6 +1116,7 @@ export const settingsMethods = {
                         <label class="cps-check"><input type="checkbox" data-er-ui="atReplaceEnabled" ${checkbox(ui.atReplaceEnabled !== false)}><span>默认开启 @ 关键词后台自动展开</span></label>
                         <label class="cps-check"><input type="checkbox" data-er-rule="atSlotSmartMatch" ${checkbox(rules.atSlotSmartMatch)}><span>三槽 @ 自动分类智能匹配</span></label>
                         <label class="cps-check"><input type="checkbox" data-er-rule="atAutoApplyCharLora" ${checkbox(rules.atAutoApplyCharLora)}><span>@ 命中角色时自动挂载其绑定 LoRA</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-rule="wardrobeWriteUseAt" ${checkbox(rules.wardrobeWriteUseAt !== false)}><span>衣柜与快捷入口写入优先使用 @主别名 简写</span></label>
                         <div class="cps-field">
                             <label>嵌套展开深度（1~3）</label>
                             <input type="number" class="cps-input cps-input-xs" min="1" max="3" step="1" data-er-rule-num="atMaxDepth" value="${htmlValue(rules.atMaxDepth)}">

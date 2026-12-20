@@ -278,6 +278,8 @@ export function normalizeExtractPrefs(input) {
     const poseCatIncludeNsfw = source.poseCatIncludeNsfw === true;
     const rawPoseCustom = cleanList(source.poseCustomCats).filter((c) => allowedPoseCats.includes(c));
     const poseCustomCats = rawPoseCustom.length ? rawPoseCustom : ['expression', 'daily', 'intimate'];
+    const allowedPoseScopes = ['all', 'solo', 'multi'];
+    const poseActorScopeFilter = allowedPoseScopes.includes(source.poseActorScopeFilter) ? source.poseActorScopeFilter : 'all';
     const sceneCatMode = allowedCatModes.includes(source.sceneCatMode) ? source.sceneCatMode : 'auto';
     const rawSceneCustom = cleanList(source.sceneCustomCats).filter((c) => allowedSceneCats.includes(c));
     const sceneCustomCats = rawSceneCustom.length ? rawSceneCustom : ['indoor', 'outdoor', 'lighting', 'fantasy'];
@@ -312,6 +314,7 @@ export function normalizeExtractPrefs(input) {
         poseCatMode,
         poseCatIncludeNsfw,
         poseCustomCats,
+        poseActorScopeFilter,
         sceneCatMode,
         sceneCustomCats,
     };
@@ -735,6 +738,7 @@ export function defaultEngineRules() {
         atInsertLang: 'zh',
         atSlotSmartMatch: true,
         atAutoApplyCharLora: true,
+        wardrobeWriteUseAt: true,
         softWeightDecay: 0.6,
         bulkCategoryThreshold: 3000,
         undoMaxSteps: 15,
@@ -757,6 +761,7 @@ export function normalizeEngineRules(input) {
         atInsertLang: src.atInsertLang === 'en' ? 'en' : 'zh',
         atSlotSmartMatch: src.atSlotSmartMatch !== false,
         atAutoApplyCharLora: src.atAutoApplyCharLora !== false,
+        wardrobeWriteUseAt: src.wardrobeWriteUseAt !== false,
         softWeightDecay: Number.isFinite(rawDecay) ? Math.max(0.1, Math.min(2.0, Math.round(rawDecay * 100) / 100)) : def.softWeightDecay,
         bulkCategoryThreshold: Number.isFinite(rawBulk) ? Math.max(500, Math.min(10000, Math.round(rawBulk))) : def.bulkCategoryThreshold,
         undoMaxSteps: Number.isFinite(rawUndo) ? Math.max(10, Math.min(50, Math.round(rawUndo))) : def.undoMaxSteps,

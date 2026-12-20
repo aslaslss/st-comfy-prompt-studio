@@ -319,8 +319,30 @@ export function countUnboundCharacters(characters) {
     return (characters || []).filter((character) => !characterBoundCardKey(character)).length;
 }
 
+const DEFAULT_PLACEHOLDER_NAMES = new Set([
+    '未命名角色',
+    '未命名服装',
+    '未命名表情动作',
+    '未命名场景',
+    '未命名服装搭配',
+    '未命名完整搭配',
+]);
+
 export function normalizeAliases(input, primaryName = '') {
-    return enforceBilingualAliases(input, primaryName);
+    const primary = String(primaryName || '').trim();
+    const shouldStripPlaceholder = Boolean(primary) && !DEFAULT_PLACEHOLDER_NAMES.has(primary);
+    let cleaned = input;
+    if (shouldStripPlaceholder) {
+        if (Array.isArray(input)) {
+            cleaned = input.filter((item) => !DEFAULT_PLACEHOLDER_NAMES.has(String(item || '').trim().replace(/^@+/, '')));
+        } else if (typeof input === 'string') {
+            cleaned = input
+                .split(/[,，\n、]+/)
+                .map((s) => s.trim())
+                .filter((s) => s && !DEFAULT_PLACEHOLDER_NAMES.has(s.replace(/^@+/, '')));
+        }
+    }
+    return enforceBilingualAliases(cleaned, primary);
 }
 
 export function normalizeCharacter(raw = {}) {

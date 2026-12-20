@@ -87,6 +87,7 @@ import {
     POSE_CATEGORY_DEFS,
     SCENE_CATEGORY_DEFS,
     inferPoseCategory,
+    inferPoseActorScope,
     inferSceneCategory,
     normalizeCategoryPlan,
 } from '../extractPrompts.js';
@@ -576,6 +577,19 @@ export const extractWizardMethods = {
         this.updateAiRouteBadges();
     },
 
+    renderExtractConfig(state, { syncPreview = false } = {}) {
+        const modal = state.modal;
+        if (!modal || !modal.overlay.isConnected || modal.overlay.classList.contains('is-leaving')) return;
+        const configEl = modal.body.querySelector('#cps-x-config');
+        if (configEl) configEl.innerHTML = this.extractConfigHtml(state);
+        if (syncPreview) {
+            const previewEl = modal.body.querySelector('#cps-x-preview');
+            if (previewEl) previewEl.innerHTML = this.extractPreviewHtml(state);
+        }
+        this.updateExtractFooter(state);
+        this.updateAiRouteBadges();
+    },
+
     renderExtractPreview(state) {
         const modal = state.modal;
         if (!modal || !modal.overlay.isConnected || modal.overlay.classList.contains('is-leaving')) return;
@@ -727,7 +741,22 @@ export const extractWizardMethods = {
 
     extractTagBuckets(state) {
         const rules = getEngineRules();
-        return groupTagsByCategory(this.tags || [], this.categories || [], rules.bulkCategoryThreshold);
+        const tags = this.tags || [];
+        const cats = this.categories || [];
+        const threshold = Number(rules.bulkCategoryThreshold) || 0;
+        const cacheKey = `${tags.length}|${cats.length}|${threshold}`;
+        if (state && state._cachedBuckets && state._cachedBucketsKey === cacheKey
+            && state._cachedBucketsTagsRef === tags && state._cachedBucketsCatsRef === cats) {
+            return state._cachedBuckets;
+        }
+        const buckets = groupTagsByCategory(tags, cats, threshold);
+        if (state) {
+            state._cachedBucketsKey = cacheKey;
+            state._cachedBucketsTagsRef = tags;
+            state._cachedBucketsCatsRef = cats;
+            state._cachedBuckets = buckets;
+        }
+        return buckets;
     },
 
     extractTagSelectedSummaryText(state, buckets = null) {
@@ -841,8 +870,8 @@ export const extractWizardMethods = {
             list = list.filter((tag) => `${tag.en || tag.tag || ''} ${tag.zh || tag.zhText || ''}`.toLowerCase().includes(needle));
         }
         if (state.tagHideScanned && !includeHiddenScanned) {
-            const ledger = state.tagUsageLedger;
-            list = list.filter((tag) => !isTagScanned(ledger, tag));
+            const scannedMap = normalizeTagUsageLedger(state.tagUsageLedger).scanned || {};
+            list = list.filter((tag) => !scannedMap[tagLedgerKey(tag)]);
         }
         return list;
     },
@@ -854,9 +883,10 @@ export const extractWizardMethods = {
             return `<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有匹配的 Tag。${hiddenNote}</div>`;
         }
         const picked = state.tagPickedIds || new Set();
+        const scannedMap = normalizeTagUsageLedger(state.tagUsageLedger).scanned || {};
         return list.slice(0, 120).map((tag) => {
             const checked = picked.has(tag.id);
-            const scanned = isTagScanned(state.tagUsageLedger, tag);
+            const scanned = Boolean(scannedMap[tagLedgerKey(tag)]);
             const en = String(tag.en || tag.tag || '');
             const zh = String(tag.zh || tag.zhText || '');
             return `<label class="cps-extract-check-row ${checked ? 'is-selected' : ''} ${scanned ? 'is-scanned' : ''}">
@@ -876,13 +906,20 @@ export const extractWizardMethods = {
         const normalBuckets = allBuckets.filter((b) => !b.isBulk);
         const bulkBuckets = allBuckets.filter((b) => b.isBulk);
         const visibleBuckets = state.tagShowBulkCats ? allBuckets : normalBuckets;
-        const totalAllTags = allBuckets.reduce((sum, b) => sum + b.tags.length, 0);
-        const countScanned = (tags) => {
-            let scanned = 0;
-            for (const t of tags || []) if (isTagScanned(state.tagUsageLedger, t)) scanned += 1;
-            return scanned;
-        };
-        const totalScanned = countScanned(allBuckets.flatMap((b) => b.tags));
+        const scannedMap = normalizeTagUsageLedger(state.tagUsageLedger).scanned || {};
+        const bucketScannedCounts = new Map();
+        let totalAllTags = 0;
+        let totalScanned = 0;
+        for (const b of allBuckets) {
+            const tags = b.tags || [];
+            totalAllTags += tags.length;
+            let sc = 0;
+            for (const t of tags) {
+                if (scannedMap[tagLedgerKey(t)]) sc += 1;
+            }
+            bucketScannedCounts.set(b.id, sc);
+            totalScanned += sc;
+        }
         const statsTitle = (total, scanned) => `总计 ${total} · 未扫 ${Math.max(0, total - scanned)} · 已扫 ${scanned}`;
         const activeCatId = state.tagCategoryId || 'all';
         return [
@@ -892,7 +929,7 @@ export const extractWizardMethods = {
                 for (const t of b.tags) if (picked.has(t.id)) sel += 1;
                 const isActive = activeCatId === b.id;
                 const hasPicked = !isActive && sel > 0;
-                const scanned = countScanned(b.tags);
+                const scanned = bucketScannedCounts.get(b.id) || 0;
                 const title = `${b.isBulk ? '超大杂项分类 · ' : ''}${statsTitle(b.tags.length, scanned)}`;
                 return `<button type="button" class="cps-filter-chip cps-x-cat-pill ${isActive ? 'is-active' : ''} ${hasPicked ? 'has-picked' : ''} ${b.isBulk ? 'is-bulk' : ''}" data-xaction="tag-cat-select" data-cat="${htmlValue(b.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${htmlValue(title)}">${htmlValue(b.name)} (${sel}/${b.tags.length})</button>`;
             }),
@@ -1081,10 +1118,14 @@ export const extractWizardMethods = {
         const types = normalizeExtractTypes(state.types, { mode });
         const typeSet = new Set(types);
         const info = this.computeExtractRows(state);
-        const catalog = this.extractOutfitCatalog(info.rows.map((row) => row.name), mode, types);
         const categoryPlan = normalizeCategoryPlan(state);
-        const builtPrompt = buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog, categoryPlan, countTarget: state.source === 'tags' ? (Number(state.tagTargetPerType) || 5) : 0 });
-        const promptValue = state.systemPromptOverride || builtPrompt;
+        let catalog = [];
+        let promptValue = '';
+        if (state.advancedOpen) {
+            catalog = this.extractOutfitCatalog(info.rows.map((row) => row.name), mode, types);
+            const builtPrompt = buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog, categoryPlan, countTarget: state.source === 'tags' ? (Number(state.tagTargetPerType) || 5) : 0 });
+            promptValue = state.systemPromptOverride || builtPrompt;
+        }
         const genderButtons = [['all', '全部'], ['female', '仅女性'], ['male', '仅男性']]
             .map(([id, label]) => `<button type="button" class="cps-filter-chip ${state.genderFilter === id ? 'is-active' : ''}" data-xaction="gender-filter" data-value="${id}" aria-pressed="${state.genderFilter === id ? 'true' : 'false'}">${label}</button>`)
             .join('');
@@ -1176,10 +1217,13 @@ export const extractWizardMethods = {
                 ${(() => {
                     if (!typeSet.has('action') && !typeSet.has('scene')) return '';
                     const modeDefs = [['auto', '🧠 智能自动'], ['even', '⚖️ 各类平均'], ['custom', '🎯 自选分类']];
+                    const scopeDefs = [['all', '全部'], ['solo', '仅单人'], ['multi', '仅多人']];
                     const poseRow = typeSet.has('action')
                         ? `<div class="cps-cat-plan-row">
                                 <span class="cps-cat-plan-tag">动作</span>
                                 <div class="cps-dedup-preset-seg">${modeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.poseCatMode === id ? 'is-active' : ''}" data-xaction="pose-cat-mode" data-value="${id}" aria-pressed="${categoryPlan.poseCatMode === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
+                                <span class="cps-cat-plan-tag cps-cat-plan-tag-sub" title="单人主体含 NSFW 侍奉动作豁免">人数</span>
+                                <div class="cps-dedup-preset-seg">${scopeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.poseActorScopeFilter === id ? 'is-active' : ''}" data-xaction="pose-actor-scope" data-value="${id}" aria-pressed="${categoryPlan.poseActorScopeFilter === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
                                 ${categoryPlan.poseCatMode !== 'custom' ? `<label class="cps-check cps-check-compact cps-cat-nsfw-check"><input type="checkbox" data-xcheck="pose-cat-nsfw" ${categoryPlan.poseCatIncludeNsfw ? 'checked' : ''}><span>含 NSFW 动作</span></label>` : ''}
                                 ${categoryPlan.poseCatMode === 'custom' ? `<div class="cps-cat-pill-row">${POSE_CATEGORY_DEFS.map((c) => `<button type="button" class="cps-cat-pill ${c.id === 'nsfw' ? 'is-nsfw' : ''} ${categoryPlan.poseCustomCats.includes(c.id) ? 'is-active' : ''}" data-xaction="pose-custom-cat" data-value="${c.id}" aria-pressed="${categoryPlan.poseCustomCats.includes(c.id) ? 'true' : 'false'}">${htmlValue(c.label)}</button>`).join('')}</div>` : ''}
                             </div>`
@@ -1337,12 +1381,25 @@ export const extractWizardMethods = {
         const tags = Array.isArray(item?.sourceTags) ? item.sourceTags.map((t) => String(t || '').trim()).filter(Boolean) : [];
         const note = String(item?.comboNote || '').trim();
         if (!tags.length && !note) return '';
-        const localMap = new Map();
-        for (const tag of this.tags || []) {
-            const key = tagLedgerKey(tag);
-            if (key && !localMap.has(key)) localMap.set(key, tag);
+        const allTags = this.tags || [];
+        const allCats = this.categories || [];
+        if (!this._extractLocalTagMap || this._extractLocalTagMapRef !== allTags || this._extractLocalTagMapLen !== allTags.length) {
+            const map = new Map();
+            for (const tag of allTags) {
+                const key = tagLedgerKey(tag);
+                if (key && !map.has(key)) map.set(key, tag);
+            }
+            this._extractLocalTagMap = map;
+            this._extractLocalTagMapRef = allTags;
+            this._extractLocalTagMapLen = allTags.length;
         }
-        const catMap = new Map((this.categories || []).map((c) => [c.id, c.name || '未分类']));
+        if (!this._extractLocalCatMap || this._extractLocalCatMapRef !== allCats || this._extractLocalCatMapLen !== allCats.length) {
+            this._extractLocalCatMap = new Map(allCats.map((c) => [c.id, c.name || '未分类']));
+            this._extractLocalCatMapRef = allCats;
+            this._extractLocalCatMapLen = allCats.length;
+        }
+        const localMap = this._extractLocalTagMap;
+        const catMap = this._extractLocalCatMap;
         const chips = tags.map((raw) => {
             const key = tagLedgerKey(raw);
             const local = localMap.get(key);
@@ -1574,11 +1631,15 @@ export const extractWizardMethods = {
                 ${visible.length ? visible.map(({ item, idx: i }) => {
                     const catDefs = type === 'action' ? POSE_CATEGORY_DEFS : SCENE_CATEGORY_DEFS;
                     const curCat = item.categoryManual && item.category ? item.category : (type === 'action' ? inferPoseCategory(item) : inferSceneCategory(item));
+                    const curScope = type === 'action'
+                        ? (item.actorScopeManual && (item.actorScope === 'solo' || item.actorScope === 'multi') ? item.actorScope : inferPoseActorScope({ ...item, category: curCat }))
+                        : '';
                     return `<div class="cps-extract-preset-card ${item.checked === false ? 'is-unchecked' : ''} ${(item.dupName || item.dupReason) ? 'is-dup' : ''}">
                     <div class="cps-extract-outfit-head">
                         <label class="cps-check"><input type="checkbox" data-xcheck="${checkKind}" data-index="${i}" ${item.checked === false ? '' : 'checked'}><span>入库</span></label>
                         <input class="cps-input cps-input-sm" data-xfield="${prefix}:${i}:name" value="${htmlValue(item.name)}" aria-label="${label}名">
                         <select class="cps-input cps-select cps-select-sm" data-xfield="${prefix}:${i}:category" aria-label="${label}子分类">${catDefs.map((c) => `<option value="${c.id}" ${selectedValue(curCat, c.id)}>${htmlValue(c.label)}</option>`).join('')}</select>
+                        ${type === 'action' ? `<select class="cps-input cps-select cps-select-sm cps-select-scope" data-xfield="${prefix}:${i}:actorScope" aria-label="动作人数定位"><option value="solo" ${selectedValue(curScope, 'solo')}>单人</option><option value="multi" ${selectedValue(curScope, 'multi')}>多人</option></select>` : ''}
                         ${renderDupTag(item)}
                     </div>
                     ${renderAliasesRow(item.aliases)}
@@ -1769,6 +1830,7 @@ export const extractWizardMethods = {
             if (item) {
                 item[parts[2]] = value;
                 if (parts[2] === 'category') item.categoryManual = true;
+                if (parts[2] === 'actorScope') item.actorScopeManual = true;
             }
         } else if (kind === 'fc') {
             const combo = preview.fullCombos?.[Number(parts[1])];
@@ -1899,7 +1961,7 @@ export const extractWizardMethods = {
             state.systemPromptOverride = '';
             state.preview = null;
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state, { syncPreview: true });
             return;
         }
         if (kind === 'split-parts') {
@@ -1907,7 +1969,7 @@ export const extractWizardMethods = {
             state.systemPromptOverride = '';
             state.preview = null;
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state, { syncPreview: true });
             return;
         }
         if (kind === 'exclude-long') {
@@ -1921,7 +1983,7 @@ export const extractWizardMethods = {
             state.poseCatIncludeNsfw = Boolean(target.checked);
             state.systemPromptOverride = '';
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (kind === 'attach-recent') {
@@ -1929,7 +1991,7 @@ export const extractWizardMethods = {
             if (state.attachRecent && (!Number(state.attachCount) || Number(state.attachCount) < 1)) state.attachCount = 3;
             if (!state.attachRecent) state.attachCount = 0;
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         const preview = state.preview;
@@ -2151,7 +2213,7 @@ export const extractWizardMethods = {
         state.systemPromptOverride = '';
         state.preview = null;
         this.persistExtractPrefs(state);
-        this.renderExtractModal(state);
+        this.renderExtractConfig(state, { syncPreview: true });
         return true;
     },
 
@@ -2401,7 +2463,7 @@ export const extractWizardMethods = {
             const value = Math.max(0, Math.min(10, Math.round(Number(btn.dataset.value) || 0)));
             state.manualBatches = value;
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'tag-cat-pick-clear') {
@@ -2410,19 +2472,21 @@ export const extractWizardMethods = {
                 for (const tag of list) state.tagPickedIds.delete(tag.id);
             }
             state.preview = null;
-            this.renderExtractModal(state);
+            this.renderExtractTagLibrary(state);
+            this.renderExtractConfig(state, { syncPreview: true });
             return;
         }
         if (action === 'tag-pick-clear') {
             state.tagPickedIds = new Set();
             state.preview = null;
-            this.renderExtractModal(state);
+            this.renderExtractTagLibrary(state);
+            this.renderExtractConfig(state, { syncPreview: true });
             return;
         }
         if (action === 'extract-target-per-type') {
             const n = Math.max(1, Math.min(20, Math.round(Number(btn.dataset.value) || 5)));
             state.tagTargetPerType = n;
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'extract-abort-batch') {
@@ -2505,12 +2569,12 @@ export const extractWizardMethods = {
             state.genderFilter = value;
             state.preview = null;
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state, { syncPreview: true });
             return;
         }
         if (action === 'toggle-advanced') {
             state.advancedOpen = !state.advancedOpen;
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'extract-mode') {
@@ -2531,7 +2595,7 @@ export const extractWizardMethods = {
                 state.attachCount = Math.max(1, Math.min(20, Math.round(count)));
             }
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'toggle-column') {
@@ -2577,14 +2641,21 @@ export const extractWizardMethods = {
             state.poseCatMode = ['auto', 'even', 'custom'].includes(btn.dataset.value) ? btn.dataset.value : 'auto';
             state.systemPromptOverride = '';
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
+            return;
+        }
+        if (action === 'pose-actor-scope') {
+            state.poseActorScopeFilter = ['all', 'solo', 'multi'].includes(btn.dataset.value) ? btn.dataset.value : 'all';
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'scene-cat-mode') {
             state.sceneCatMode = ['auto', 'even', 'custom'].includes(btn.dataset.value) ? btn.dataset.value : 'auto';
             state.systemPromptOverride = '';
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'pose-custom-cat') {
@@ -2598,7 +2669,7 @@ export const extractWizardMethods = {
             state.poseCustomCats = Array.from(cur);
             state.systemPromptOverride = '';
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'scene-custom-cat') {
@@ -2612,7 +2683,7 @@ export const extractWizardMethods = {
             state.sceneCustomCats = Array.from(cur);
             state.systemPromptOverride = '';
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'dedup-preset') {
@@ -2623,7 +2694,7 @@ export const extractWizardMethods = {
                 threshold: DEDUP_PRESET_THRESHOLDS[preset] ?? 0.68,
             });
             this.persistExtractPrefs(state);
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
         if (action === 'preview-filter-type') {
@@ -2660,7 +2731,7 @@ export const extractWizardMethods = {
         }
         if (action === 'reset-prompt') {
             state.systemPromptOverride = '';
-            this.renderExtractModal(state);
+            this.renderExtractConfig(state);
             return;
         }
     },
@@ -3590,9 +3661,14 @@ export const extractWizardMethods = {
             for (const item of checkedActions) {
                 const promptText = String(item.prompt || '').trim();
                 const sig = normalizeDedupSig('action', item.dedupSig) || extractHeuristicDedupSig('action', item);
+                const finalCat = item.categoryManual && item.category ? item.category : inferPoseCategory(item);
+                const finalScope = item.actorScopeManual && (item.actorScope === 'solo' || item.actorScope === 'multi')
+                    ? item.actorScope
+                    : inferPoseActorScope({ ...item, category: finalCat, prompt: promptText });
                 await savePosePreset({
                     name: String(item.name || '').trim() || promptText.slice(0, 24) || '未命名表情动作',
-                    category: item.categoryManual && item.category ? item.category : inferPoseCategory(item),
+                    category: finalCat,
+                    actorScope: finalScope,
                     style: state.style || 'moss',
                     pose: promptText,
                     prompt: promptText,

@@ -221,6 +221,39 @@ export function inferPoseCategory(item = {}) {
     return rawCat === 'other' ? 'other' : 'daily';
 }
 
+const POSE_EXPLICIT_MULTI_FRAME_RE = /\b(2girls|3girls|2boys|threesome|foursome|gangbang|group sex|orgy|double penetration|mmf|ffm|yuri|two girls|multiple girls)\b|双女主|多人同框|群交|3p|轮奸|双飞/i;
+const POSE_NSFW_SERVING_EXEMPT_RE = /\b(fellatio|blowjob|deepthroat|irrumatio|paizuri|titfuck|handjob|footjob|thighjob|breast smother|oral|licking penis|sucking|bukkake|facial|cum on face|pov crotch|cunnilingus pov)\b|侍奉|口交|深喉|乳交|手交|足交|腿交|颜射|舔舐|含服/i;
+const POSE_MULTI_ACTOR_RE = /\b(2girls|2boys|1boy\s*1girl|couple|two people|two girls|hugging|hug|kiss|kissing|french kiss|embrace|embracing|cuddle|cuddling|kabedon|princess carry|bridal carry|holding hands|back-to-back|back to back|linked arms|lap pillow|sitting on lap|piggyback|straddling partner|missionary|doggystyle|cowgirl|mating press|standing sex|from behind sex|threesome|group)\b|双人|情侣|拥抱|接吻|亲吻|壁咚|公主抱|牵手|膝枕|背靠背|依偎|合照|骑乘|后入|传教士|多人/i;
+
+/**
+ * Infers whether a pose/action preset is 'solo' or 'multi'.
+ * Priority:
+ *  1. Explicit item.actorScope ('solo' | 'multi')
+ *  2. NSFW serving exemption (oral/paizuri/handjob/footjob etc. with a single focal subject -> 'solo',
+ *     unless explicit multi-subject frame keywords like 2girls/threesome/3p are also present)
+ *  3. Multi-actor interaction / category === 'duo' -> 'multi'
+ *  4. Default -> 'solo'
+ */
+export function inferPoseActorScope(item = {}) {
+    const explicit = String(item?.actorScope || item?.actor_scope || '').trim().toLowerCase();
+    if (explicit === 'solo' || explicit === 'multi') return explicit;
+    const text = [
+        item?.name,
+        item?.prompt,
+        item?.pose,
+        item?.scene,
+        ...(Array.isArray(item?.aliases) ? item.aliases : []),
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (POSE_NSFW_SERVING_EXEMPT_RE.test(text) && !POSE_EXPLICIT_MULTI_FRAME_RE.test(text)) {
+        return 'solo';
+    }
+    const rawCat = String(item?.category || '').trim().toLowerCase();
+    if (rawCat === 'duo' || POSE_EXPLICIT_MULTI_FRAME_RE.test(text) || POSE_MULTI_ACTOR_RE.test(text)) {
+        return 'multi';
+    }
+    return 'solo';
+}
+
 export function inferSceneCategory(item = {}) {
     const rawCat = String(item?.category || '').trim().toLowerCase();
     const mapped = SCENE_CAT_ALIAS_MAP[rawCat] || '';
@@ -260,10 +293,13 @@ export function normalizeCategoryPlan(plan = null) {
     const poseCustom = poseCustomRaw.length ? Array.from(new Set(poseCustomRaw)) : ['expression', 'daily', 'intimate'];
     const sceneCustomRaw = Array.isArray(src.sceneCustomCats) ? src.sceneCustomCats.filter((c) => SCENE_CAT_IDS.includes(c)) : [];
     const sceneCustom = sceneCustomRaw.length ? Array.from(new Set(sceneCustomRaw)) : ['indoor', 'outdoor', 'lighting', 'fantasy'];
+    const allowedScopes = ['all', 'solo', 'multi'];
+    const poseActorScopeFilter = allowedScopes.includes(src.poseActorScopeFilter) ? src.poseActorScopeFilter : 'all';
     return {
         poseCatMode: poseMode,
         poseCatIncludeNsfw: poseIncludeNsfw,
         poseCustomCats: poseCustom,
+        poseActorScopeFilter,
         sceneCatMode: sceneMode,
         sceneCustomCats: sceneCustom,
     };
@@ -303,6 +339,11 @@ export function buildCategoryPlanPromptLines(categoryPlan, { types = [], countTa
             }
         } else {
             out.push(`- 【动作子分类·智能归类】每条 actions 必须按实际内容如实填写 category（expression|daily|intimate|nsfw|duo|other），禁止全部默认填 daily。${plan.poseCatIncludeNsfw ? '已允许按内容如实输出 nsfw 动作并标为 "nsfw"。' : '未勾选「含 NSFW 动作」时请避免强行归入 "nsfw"。'}`);
+        }
+        if (plan.poseActorScopeFilter === 'solo') {
+            out.push('- 【动作人数限定·仅单人】所有 actions 必须为单人主体动作（"actorScope":"solo"），严禁输出双人/多人完整同框交互（如拥抱、接吻、牵手、双人合影等）；以单人为主体的 NSFW 侍奉动作（口交/乳交/手交/足交等）属于单人主体，允许保留并标为 "solo"。');
+        } else if (plan.poseActorScopeFilter === 'multi') {
+            out.push('- 【动作人数限定·仅多人】所有 actions 必须为双人或多人完整同框交互动作（"actorScope":"multi"，如拥抱、接吻、壁咚、公主抱、牵手、双人互动或多人同框体位），严禁输出纯单人独角戏动作。');
         }
     }
     if (typeSet.has('scene')) {
@@ -359,11 +400,15 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
         explicitTypes
             ? '你是 SillyTavern 提示词工作台的「智能提取预设引擎」（人物 / 服装 / 服装搭配 / 场景 / 动作表情 / 完整搭配）。'
             : '你是 SillyTavern 提示词工作台的「人物与衣柜提取引擎」。',
-        '你的任务：从用户提供的世界书条目、数据库表格、Tag 列表或角色文本中，只提取明确写出的人物外貌与服装信息，并输出严格 JSON。',
+        sourceKind === 'tags'
+            ? '你的任务：从用户提供的多分类 Tag 灵感备选池中，跨维度精选并有机融合多个 Tag，创作出完整、生动、可直接用于出图的预设方案，并输出严格 JSON。'
+            : '你的任务：从用户提供的世界书条目、数据库表格、Tag 列表或角色文本中，只提取明确写出的人物外貌与服装信息，并输出严格 JSON。',
         '',
         '## 核心规则（必须遵守）',
         `0. ${typeRule}`,
-        '1. 宁缺毋滥，没读到就不管：如果输入文本中没有明确的人物外貌或服装信息，直接返回空数组或对应字段留空字符串，严禁自行脑补、推断或虚构。',
+        sourceKind === 'tags'
+            ? '1. 多 Tag 有机融合创意模式：传入的 Tag 是跨维度灵感原料池，你必须把多个不同维度的源 Tag 有机搭配成画面完整、自然协调的高质量预设（每条至少融合 3~6 个来自备选池的 Tag），严禁只拿 1~2 个孤立 Tag 直接改写交差，也严禁在 sourceTags 中编造输入池里不存在的 Tag。'
+            : '1. 宁缺毋滥，没读到就不管：如果输入文本中没有明确的人物外貌或服装信息，直接返回空数组或对应字段留空字符串，严禁自行脑补、推断或虚构。',
         '2. 人衣严格分离：characters[].appearance 只记录五官、脸型、发型发色、瞳色、年龄感、身高体型、身材曲线、肤色与显著身体特征，严禁出现任何衣物词（裙、衣、裤、鞋、袜、帽、外套、内衣、配饰等）；服装字段（outfits[].prompt）只记录服装本身，严禁出现发色、瞳色、身材、年龄等人物身体词。',
         '3. 套装归属明确：人物自带的整套穿搭生成 category 为 "set" 的服装，并填写 sourceCharacterName（与角色名一致）；只描述单件且未要求拆分时归入对应部位分类。',
         splitSetParts
@@ -400,7 +445,7 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
                 '- characters：角色外貌与资料（人衣分离），自带服装放 outfits。',
                 '- outfits：独立服装单品（纯服装描述，无人称代词 / wearing / 身体词）。',
                 '- outfitCombos：服装搭配预设，把同一套穿搭组合成一条完整纯服装提示词（style 为 moss/tag/anima/nai 之一，prompt 为纯服装描述，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」，禁止填 2 个中文别名）。',
-                '- actions：表情动作（姿势、表情、眼神、互动，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」）。',
+                '- actions：表情动作（姿势、表情、眼神、互动，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」；必须填写 actorScope：双人/多人完整同框交互标 "multi"，单人动作与以单人为主体的 NSFW 侍奉动作（口交/乳交/手交/足交等）统一标 "solo"）。',
                 '- scenes：完整场景（背景、环境、氛围、光影、镜头构图，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」）。',
                 '- fullCombos：通用完整搭配（严禁包含任何人物外貌、发色、瞳色、体型或角色名！仅输出 outfit 纯服装 + pose 表情动作 + scene 场景氛围 + connectorOutfit + connectorScene，便于任意角色一键套用）。',
             ]
@@ -413,7 +458,7 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
                 wantOutfit ? '"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfits":[]',
                 wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","aliases":["简短别名"],"prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
                 wantScene ? '"scenes":[{"name":"场景名","category":"indoor|outdoor|lighting|camera|fantasy|other","aliases":["简短别名"],"prompt":"完整场景英文提示词"}]' : '"scenes":[]',
-                wantAction ? '"actions":[{"name":"动作名","category":"expression|daily|intimate|nsfw|duo|other","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
+                wantAction ? '"actions":[{"name":"动作名","category":"expression|daily|intimate|nsfw|duo|other","actorScope":"solo|multi","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
                 wantFullCombo ? '"fullCombos":[{"name":"完整搭配名","style":"moss","aliases":["简短别名"],"outfit":"纯服装英文","pose":"表情动作英文","scene":"场景环境光影英文","connectorOutfit":", wearing ","connectorScene":", "}]' : '"fullCombos":[]',
             ].join(',')}}`
             : '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
@@ -721,6 +766,7 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
             if (!text) return null;
             const base = { name: text.slice(0, 24), prompt: text, type, category: '', aliases: [] };
             base.category = type === 'action' ? inferPoseCategory(base) : inferSceneCategory(base);
+            if (type === 'action') base.actorScope = inferPoseActorScope(base);
             return base;
         }
         if (!raw || typeof raw !== 'object') return null;
@@ -736,11 +782,15 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         const inferredCategory = type === 'action'
             ? inferPoseCategory({ name: finalName, prompt: prompt || finalName, category: rawCategory, aliases: raw.aliases })
             : inferSceneCategory({ name: finalName, prompt: prompt || finalName, category: rawCategory, aliases: raw.aliases });
+        const actorScope = type === 'action'
+            ? inferPoseActorScope({ name: finalName, prompt: prompt || finalName, category: inferredCategory, actorScope: raw.actorScope || raw.actor_scope, aliases: raw.aliases })
+            : '';
         return {
             name: finalName,
             prompt: prompt || finalName,
             type,
             category: inferredCategory,
+            ...(actorScope ? { actorScope } : {}),
             aliases: parseAliases(raw.aliases, finalName),
             ...(closestExistingId ? { closestExistingId } : {}),
             ...(dedupSig ? { dedupSig } : {}),
@@ -1452,11 +1502,31 @@ function categoryTypeWeight(catName, typeWeights) {
 function drainQueuesWeighted(queues, target) {
     const picked = [];
     if (!queues.length || target <= 0) return picked;
-    const totalWeight = queues.reduce((sum, q) => sum + (Number(q.weight) || 1), 0) || queues.length;
-    for (const q of queues) {
-        const w = Number(q.weight) || 1;
-        q.picked = 0;
-        q.quota = Math.max(1, Math.floor((target * w) / totalWeight));
+    const primaryQueues = queues.filter((q) => (Number(q.weight) || 1) > 1.01);
+    const auxQueues = queues.filter((q) => (Number(q.weight) || 1) <= 1.01);
+    if (primaryQueues.length > 0 && auxQueues.length > 0 && target >= 4) {
+        // Reserve at least 25% of batch quota for auxiliary selected categories so
+        // multi-category selections always have cross-dimension pairing materials.
+        const auxAvail = auxQueues.reduce((sum, q) => sum + Math.max(0, q.queue.length - q.cursor), 0);
+        const auxTarget = Math.min(auxAvail, Math.max(auxQueues.length, Math.ceil(target * 0.25)));
+        const primaryTarget = Math.max(1, target - auxTarget);
+        const primaryWeightSum = primaryQueues.reduce((sum, q) => sum + (Number(q.weight) || 1), 0) || primaryQueues.length;
+        const auxWeightSum = auxQueues.reduce((sum, q) => sum + (Number(q.weight) || 1), 0) || auxQueues.length;
+        for (const q of primaryQueues) {
+            q.picked = 0;
+            q.quota = Math.max(1, Math.floor((primaryTarget * (Number(q.weight) || 1)) / primaryWeightSum));
+        }
+        for (const q of auxQueues) {
+            q.picked = 0;
+            q.quota = Math.max(1, Math.floor((auxTarget * (Number(q.weight) || 1)) / auxWeightSum));
+        }
+    } else {
+        const totalWeight = queues.reduce((sum, q) => sum + (Number(q.weight) || 1), 0) || queues.length;
+        for (const q of queues) {
+            const w = Number(q.weight) || 1;
+            q.picked = 0;
+            q.quota = Math.max(1, Math.floor((target * w) / totalWeight));
+        }
     }
     // Pass 1: fill each category's weighted quota round-robin.
     let progress = true;
@@ -1721,10 +1791,10 @@ export function buildTagBatchSystemPrompt({
 } = {}) {
     const countTarget = Math.max(1, Math.round(Number(perBatch ?? batchPlanCount) || 3));
     const switches = normalizeDedupSwitches(dedupSwitches);
-    const base = buildExtractSystemPrompt({ style, splitSetParts, mode: 'both', types, existingOutfits, categoryPlan, countTarget });
+    const base = buildExtractSystemPrompt({ style, splitSetParts, mode: 'both', types, existingOutfits, sourceKind: 'tags', categoryPlan, countTarget });
     const batchHeader = totalBatches && totalBatches > 1 && batchIndex
-        ? `## ${TAG_SYNTHESIS_MARKER} 大规模 Tag 创意搭配规则（第 ${batchIndex} / ${totalBatches} 批）`
-        : `## ${TAG_SYNTHESIS_MARKER} 大规模 Tag 创意搭配规则`;
+        ? `## ${TAG_SYNTHESIS_MARKER} 大规模 Tag 跨维度有机搭配规则（第 ${batchIndex} / ${totalBatches} 批）`
+        : `## ${TAG_SYNTHESIS_MARKER} 大规模 Tag 跨维度有机搭配规则`;
     const antiReskinLines = [
         '## 反换皮防重红线与核心结构指纹（dedupSig）',
         '- 允许单个高频百搭词（如 skirt、window、blush、sunlight、white stockings）在不同核心构想中合理复用 1~2 个，但**严禁输出“核心骨架雷同、仅换表层皮肤”的换皮预设**！',
@@ -1742,11 +1812,15 @@ export function buildTagBatchSystemPrompt({
     const extra = [
         '',
         batchHeader,
-        '- 传入的各分类 Tag 仅是「灵感备选池」，每套方案只需精选 3~8 个彼此风格协调的词进行有机融合，严禁把所有词硬堆在一起变成杂乱“洋葱怪”！',
-        '- **每条产物都必须附带 `sourceTags`（数组：3~8 个直接取自本批备选池的英文源 Tag，小写下划线原样引用）与 `comboNote`（10~28 字中文搭配思路，说明为何把这些 Tag 组合在一起）**，预览卡片会在 @别名 下方展示「来源与搭配」。',
+        '- **【硬性搭配指标】每条生成的预设必须有机融合至少 3~6 个来自本批备选池的不同维度 Tag（严禁仅拿 1~2 个孤立 Tag 直接改写交差，也严禁把过多无关词硬堆成杂乱“洋葱怪”）！**',
+        '- 各类型跨维度搭配范式（必须落实）：',
+        '  - `actions`（表情动作）：必须组合 **主体姿态/体位 + 手部/交互细节 + 表情/眼神神态**（例如 `arms_crossed + smug + looking_at_viewer + head_tilt`），禁止只用 1 个动作词敷衍；并严格标明 `actorScope`（双人/多人同框标 `"multi"`，单人动作与以单人为主体的 NSFW 侍奉动作标 `"solo"`）。',
+        '  - `outfitCombos` / `outfits`（服装搭配）：必须组合 **主件版型 + 材质/剪裁细节 + 下装或鞋袜/配饰**，形成风格协调的完整穿搭。',
+        '  - `scenes`（完整场景）：必须组合 **核心地点 + 时段/光影氛围 + 环境细节/景别构图**。',
+        '  - `fullCombos`（完整搭配）：服装、动作、场景三个维度各自从对应类别精选融合，且严禁包含任何人物外貌/发色/瞳色/角色名。',
+        '- **每条产物都必须附带 `sourceTags`（数组：如实列出本条融合的 3~8 个直接取自本批备选池的英文源 Tag，小写下划线原样引用）与 `comboNote`（10~28 字中文搭配思路，简明点出跨词搭配亮点）**，预览卡片会在 @别名 下方展示「来源与搭配」。',
         '- `sourceTags` 只能引用本批备选池里真实出现过的 Tag，严禁编造不存在的 Tag。',
         `- 本批请为每个勾选类型精确生成约 ${countTarget} 套彼此题材、风格、构图明显区分的高质量方案；每条都必须附带简短好记的中文名，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」（禁止 2 个中文别名）。`,
-        '- 若勾选了 fullCombos（完整搭配），严禁包含任何人物外貌/发色/瞳色/角色名，仅填写 outfit（纯服装）+ pose（表情动作）+ scene（场景环境光影）。',
         '',
         ...antiReskinLines,
     ];

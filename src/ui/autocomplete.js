@@ -201,7 +201,8 @@ export const autocompleteMethods = {
                     this.ac.atCategory = !smartMatch ? 'all'
                         : slotContext === 'character' ? 'character'
                             : slotContext === 'outfit' ? 'outfit'
-                                : 'all';
+                                : slotContext === 'scene' ? 'slot_scene'
+                                    : 'all';
                 }
                 const activeCat = this.ac.atCategory || 'all';
                 const recommendedOutfitIds = [];

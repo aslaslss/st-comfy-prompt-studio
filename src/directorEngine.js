@@ -178,7 +178,7 @@ export function composeDirectorPrompt({
     if (mode === 'moss') {
         const cleanScene = rawScene ? normalizeMossAppearanceText(rawScene) : '';
         let subject = '';
-        if (validActors.length >= 2) {
+        if (validActors.length >= 1) {
             const actorParts = validActors.map((actor) => {
                 const c = actor.character ? normalizeMossAppearanceText(actor.character) : '';
                 const o = actor.outfit ? normalizeMossOutfitText(stripOutfitWearingText(actor.outfit)) : '';
@@ -205,7 +205,7 @@ export function composeDirectorPrompt({
         return subject || cleanScene;
     }
 
-    if (validActors.length >= 2) {
+    if (validActors.length >= 1) {
         const actorFrags = validActors.flatMap((actor) => [
             String(actor.character || '').trim(),
             actor.outfit ? stripOutfitWearingText(actor.outfit) : '',

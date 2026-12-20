@@ -22,6 +22,7 @@ import {
     getAutoStorySyncSettings,
     saveAutoStorySyncSettings,
     getDbSyncSettings,
+    saveDbSyncSettings,
     getExtractPrefs,
     setActiveProfile,
     makeId,
@@ -182,6 +183,52 @@ function findPresetByNameOrAlias(list, name, aliases = []) {
         }
     }
     return null;
+}
+
+/**
+ * Resolves an external preset ref ({ kind, id?, name?, alias? }) into a full
+ * internal ref. When a companion extension only knows the display name/alias,
+ * the matching in-memory preset record is looked up by kind so the ref is not
+ * silently skipped by the generation / ingestion pipelines.
+ */
+function resolvePresetRefWithId(app, ref) {
+    if (!ref || typeof ref !== 'object') return null;
+    const kind = String(ref.kind || '').trim();
+    if (!kind) return null;
+    const name = String(ref.name || '').trim();
+    const alias = String(ref.alias || '').trim();
+    let id = String(ref.id || '').trim();
+    if (!id) {
+        const needle = name || alias;
+        if (!needle) return null;
+        let hit = null;
+        if (kind === 'character') {
+            const cardKey = app?.currentStCardKey?.() || '';
+            hit = findCharacterRecord(app?.characters || [], needle, cardKey, { cardOnly: false });
+            if (!hit && alias && alias !== needle) {
+                hit = findCharacterRecord(app?.characters || [], alias, cardKey, { cardOnly: false });
+            }
+        } else {
+            const lists = {
+                outfit: app?.outfits || [],
+                outfit_combo: app?.outfitCombos || [],
+                pose: app?.posePresets || [],
+                scene: app?.scenePresets || [],
+                full_combo: app?.fullCombos || [],
+            };
+            const list = lists[kind] || [];
+            hit = findPresetByNameOrAlias(list, needle, alias ? [alias] : []);
+        }
+        if (hit?.id) id = String(hit.id);
+    }
+    if (!id) return null;
+    const resolvedName = name || alias || String(app?.characters?.find?.((c) => String(c?.id) === id)?.name || '');
+    return {
+        kind,
+        id,
+        name: resolvedName,
+        alias: alias || resolvedName,
+    };
 }
 
 function hasCoverBlob(rec) {
@@ -456,16 +503,12 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                     }
                 }
                 for (const ref of Array.isArray(request.extraPresetRefs) ? request.extraPresetRefs : []) {
-                    if (!ref || !ref.kind || !ref.id) continue;
-                    const key = `${ref.kind}:${ref.id}`;
+                    const resolved = resolvePresetRefWithId(app, ref);
+                    if (!resolved) continue;
+                    const key = `${resolved.kind}:${resolved.id}`;
                     if (seenRef.has(key)) continue;
                     seenRef.add(key);
-                    extraPresetRefs.push({
-                        kind: String(ref.kind),
-                        id: String(ref.id),
-                        name: String(ref.name || ''),
-                        alias: String(ref.alias || ref.name || ''),
-                    });
+                    extraPresetRefs.push(resolved);
                 }
 
                 const genOptions = {
@@ -475,7 +518,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                     mergeNegative: true,
                     overrideWidth: request.width,
                     overrideHeight: request.height,
-                    overrideProfileId: request.profileId || undefined,
+                    overrideProfileId: request.profileId || request.overrideProfileId || undefined,
                     overrideSeed: request.seed !== undefined && request.seed !== null ? Number(request.seed) : undefined,
                     characterIds,
                     extraPresetRefs,
@@ -571,8 +614,9 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
 
             const mergedRefs = [];
             const seenRef = new Set();
-            const pushRef = (ref) => {
-                if (!ref || !ref.kind || !ref.id) return;
+            const pushRef = (rawRef) => {
+                const ref = resolvePresetRefWithId(app, rawRef);
+                if (!ref) return;
                 const k = `${ref.kind}:${ref.id}`;
                 if (seenRef.has(k)) return;
                 seenRef.add(k);
@@ -1016,7 +1060,15 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                 }
                 return { ok: true, key, enabled: flag };
             }
-            throw new Error(`不支持的功能开关：${key}（仅支持 chatIllustration / autoStorySync）。`);
+            if (key === 'dbSync') {
+                saveDbSyncSettings({ enabled: flag });
+                if (flag) app.ensureDbSyncApiSubscription?.();
+                if (app.mounted && !app.root?.hidden && app.uiState?.().activeTab === 'settings') {
+                    app.renderSettings?.({ preserveScroll: true });
+                }
+                return { ok: true, key, enabled: flag };
+            }
+            throw new Error(`不支持的功能开关：${key}（仅支持 chatIllustration / autoStorySync / dbSync）。`);
         },
 
         /* 7. Companion UI Integration, Presets By Kind, Gallery, Style Rules & DB Sync */
@@ -1055,7 +1107,8 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                 }
             }
             if (typeof negative === 'string' && negative.trim()) {
-                app._externalNegativeHint = negative;
+                // `negative` is accepted for API compatibility; companion callers that
+                // need a per-request negative prompt should pass it to `bridge.generate()`.
             }
             let matchedCharacterId = '';
             if (characterName) {
@@ -1066,7 +1119,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                     if (openCharacterEditor && typeof app.openCharacterDialog === 'function') {
                         app.openCharacterDialog(charRec.id);
                     } else if (targetTab === 'wardrobe') {
-                        app.activeCharacterId = charRec.id;
+                        app.saveUi?.({ activeCharacterId: charRec.id, wardrobeCharsCollapsed: false });
                         app.renderWardrobe?.();
                     } else if (targetTab === 'workbench') {
                         const prevIds = Array.isArray(app.pendingClassifyCharacterIds) ? app.pendingClassifyCharacterIds : [];

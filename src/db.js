@@ -17,6 +17,7 @@
 import { normalizeCharacter, normalizeOutfit } from './wardrobe.js';
 import { normalizeTagUsageLedger } from './dedupEngine.js';
 import { enforceBilingualAliases } from './atKeywordEngine.js';
+import { inferPoseActorScope } from './extractPrompts.js';
 
 export const DB_NAME = 'st-comfy-prompt-studio';
 // v2: adds the `packId` index on `tags` and `categories` so wordbook packs can
@@ -515,10 +516,14 @@ export function normalizePosePreset(preset = {}) {
     const style = ['moss', 'tag', 'anima', 'nai'].includes(preset?.style) ? preset.style : 'moss';
     const prompt = String(preset?.prompt || preset?.scene || '').trim();
     const name = String(preset?.name || '未命名表情动作').trim() || '未命名表情动作';
+    const actorScope = (preset?.actorScope === 'solo' || preset?.actorScope === 'multi')
+        ? preset.actorScope
+        : inferPoseActorScope({ name, category, prompt, aliases: preset?.aliases });
     return {
         id: String(preset?.id || `pose_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
         name,
         category,
+        actorScope,
         style,
         prompt,
         aliases: normalizePresetAliases(preset?.aliases, name),
@@ -548,6 +553,10 @@ export async function savePosePreset(preset) {
 
 export async function deletePosePreset(presetId) {
     return deleteRecord(STORE_NAMES.posePresets, presetId);
+}
+
+export async function clearPosePresets() {
+    return clearStore(STORE_NAMES.posePresets);
 }
 
 /**
@@ -637,6 +646,10 @@ export async function deleteScenePreset(presetId) {
     return deleteRecord(STORE_NAMES.scenePresets, presetId);
 }
 
+export async function clearScenePresets() {
+    return clearStore(STORE_NAMES.scenePresets);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Outfit combos (服装搭配预设) & full combos (完整搭配预设)                    */
 /* -------------------------------------------------------------------------- */
@@ -676,6 +689,10 @@ export async function saveOutfitCombo(combo) {
 
 export async function deleteOutfitCombo(comboId) {
     return deleteRecord(STORE_NAMES.outfitCombos, comboId);
+}
+
+export async function clearOutfitCombos() {
+    return clearStore(STORE_NAMES.outfitCombos);
 }
 
 /**
@@ -739,6 +756,10 @@ export async function saveFullCombo(combo) {
 
 export async function deleteFullCombo(comboId) {
     return deleteRecord(STORE_NAMES.fullCombos, comboId);
+}
+
+export async function clearFullCombos() {
+    return clearStore(STORE_NAMES.fullCombos);
 }
 
 /* -------------------------------------------------------------------------- */

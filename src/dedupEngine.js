@@ -868,9 +868,17 @@ export function normalizeTagUsageLedger(raw) {
 
 /** True when the tag has been scanned/extracted before (present in ledger.scanned). */
 export function isTagScanned(ledger, tag) {
-    const norm = normalizeTagUsageLedger(ledger);
+    if (!ledger || typeof ledger !== 'object') return false;
     const key = tagLedgerKey(tag);
-    return Boolean(key && norm.scanned[key] > 0);
+    if (!key) return false;
+    if (ledger.scanned && typeof ledger.scanned === 'object') {
+        const direct = ledger.scanned[key];
+        if (direct !== undefined) return Number(direct) > 0;
+        // Fast path: if ledger already has canonical keys, avoid O(M) re-normalization
+        return false;
+    }
+    const norm = normalizeTagUsageLedger(ledger);
+    return Boolean(norm.scanned[key] > 0);
 }
 
 /** Marks the given tags (objects or strings) as scanned at `now` (default Date.now()). */

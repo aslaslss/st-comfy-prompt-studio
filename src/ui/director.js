@@ -416,14 +416,108 @@ export const directorMethods = {
         await this.directorMergeSceneFlow();
     },
 
+    mergeClassifyCharacterIds() {
+        if (!(this.autoClassifyCharacterIds instanceof Set)) this.autoClassifyCharacterIds = new Set();
+        if (!(this.manualClassifyCharacterIds instanceof Set)) this.manualClassifyCharacterIds = new Set();
+        const merged = [];
+        const seen = new Set();
+        const pushValid = (id) => {
+            const key = String(id || '').trim();
+            if (!key || seen.has(key)) return;
+            if (typeof this.activeCharacter === 'function' && !this.activeCharacter(key)) return;
+            seen.add(key);
+            merged.push(key);
+        };
+        for (const id of this.manualClassifyCharacterIds) pushValid(id);
+        for (const id of this.autoClassifyCharacterIds) pushValid(id);
+        this.pendingClassifyCharacterIds = merged;
+        return merged;
+    },
+
+    syncAutoClassifyFromPrompt() {
+        if (!(this.autoClassifyCharacterIds instanceof Set)) this.autoClassifyCharacterIds = new Set();
+        if (!(this.manualClassifyCharacterIds instanceof Set)) this.manualClassifyCharacterIds = new Set();
+        const s = this.directorSlots || {};
+        const parts = [
+            this.editorText || '',
+            s.character || '',
+            s.outfit || '',
+            s.scene || '',
+            ...((Array.isArray(s.actors) ? s.actors : []).flatMap((a) => [a?.character || '', a?.outfit || ''])),
+        ].map((v) => String(v || '').trim()).filter(Boolean);
+        const combined = parts.join(', ');
+        const nextAuto = new Set();
+        if (combined && typeof this.getAtEntries === 'function') {
+            const matches = findAtMatches(combined, this.getAtEntries());
+            for (const m of matches) {
+                if (m?.entry?.kind === 'character' && m.entry.id) nextAuto.add(String(m.entry.id));
+            }
+        }
+        if (Array.isArray(s.actors)) {
+            for (const a of s.actors) {
+                if (a?.characterId && (String(a.character || '').trim() || String(a.outfit || '').trim())) {
+                    nextAuto.add(String(a.characterId));
+                }
+            }
+        }
+        this.autoClassifyCharacterIds = nextAuto;
+        return this.mergeClassifyCharacterIds();
+    },
+
+    resetDirectorMetadataForSlot(slot) {
+        const s = this.directorSlots;
+        if (!s) return;
+        if (slot === 'character' || slot === 'all') {
+            s.character = '';
+            s.characterNames = [];
+            s.actors = [];
+            s.activeActorIndex = 0;
+        }
+        if (slot === 'outfit' || slot === 'all') {
+            s.outfit = '';
+            s.outfitNames = [];
+        }
+        if (slot === 'scene' || slot === 'all') {
+            s.scene = '';
+            s.activeTweaks = [];
+        }
+        if (slot === 'all') {
+            this.autoClassifyCharacterIds = new Set();
+            this.manualClassifyCharacterIds = new Set();
+            this.pendingClassifyCharacterIds = [];
+        } else {
+            this.syncAutoClassifyFromPrompt();
+        }
+    },
+
     syncDirectorSlotsFromText(text, { force = false } = {}) {
         if (this._directorSyncing) return;
+        const raw = String(text || '').trim();
+        if (!raw) {
+            if (!this.directorSlots.characterLocked || force) {
+                this.directorSlots.character = '';
+                this.directorSlots.characterNames = [];
+                this.directorSlots.actors = [];
+                this.directorSlots.activeActorIndex = 0;
+            }
+            this.directorSlots.outfit = '';
+            this.directorSlots.outfitNames = [];
+            this.directorSlots.scene = '';
+            this.directorSlots.activeTweaks = [];
+            this.syncAutoClassifyFromPrompt();
+            this.renderDirectorClassifyBar?.();
+            this.renderQuickClassify?.();
+            return;
+        }
         const split = splitPromptToDirectorSlots(text, { style: this.directorStyle() });
         if (!this.directorSlots.characterLocked || force) {
             this.directorSlots.character = split.character;
         }
         this.directorSlots.outfit = split.outfit;
         this.directorSlots.scene = split.scene;
+        this.syncAutoClassifyFromPrompt();
+        this.renderDirectorClassifyBar?.();
+        this.renderQuickClassify?.();
     },
 
     composeCurrentSlots() {
@@ -467,7 +561,10 @@ export const directorMethods = {
         } finally {
             this._directorSyncing = false;
         }
+        this.syncAutoClassifyFromPrompt();
         if (renderBlocks) this.renderDirectorBlocks();
+        this.renderDirectorClassifyBar?.();
+        this.renderQuickClassify?.();
         this.renderAtHitBar();
         this.updateDirectorUndoButtons();
     },
@@ -547,7 +644,7 @@ export const directorMethods = {
 
         const actorTabsHtml = multiActor
             ? `<div class="cps-dir-actor-tabs" role="tablist" aria-label="多人分身防串衣">
-                ${s.actors.map((a, idx) => `<button type="button" class="cps-dir-actor-tab ${idx === activeIdx ? 'is-active' : ''}" data-action="director-select-actor" data-actor-index="${idx}">${htmlValue(a.name || `人物 ${idx + 1}`)}</button>`).join('')}
+                ${s.actors.map((a, idx) => `<span class="cps-dir-actor-tab-wrap ${idx === activeIdx ? 'is-active' : ''}"><button type="button" class="cps-dir-actor-tab ${idx === activeIdx ? 'is-active' : ''}" data-action="director-select-actor" data-actor-index="${idx}">${htmlValue(a.name || `人物 ${idx + 1}`)}</button><button type="button" class="cps-dir-actor-remove" data-action="director-remove-actor" data-actor-index="${idx}" title="移出 ${htmlValue(a.name || `人物 ${idx + 1}`)}" aria-label="移出 ${htmlValue(a.name || `人物 ${idx + 1}`)}">×</button></span>`).join('')}
                 <span class="cps-meta">各自独立服装 · 共享下方剧情槽</span>
                </div>`
             : '';
@@ -722,14 +819,47 @@ export const directorMethods = {
         if (slot === 'character' && this.directorSlots.characterLocked) return;
         if (slot === 'outfit' && this.directorSlots.outfitLocked) return;
         if (slot === 'scene' && this.directorSlots.sceneLocked) return;
+        const trimmed = String(value || '').trim();
         const multiActor = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2;
+        let collapsedAllActors = false;
         if (multiActor && (slot === 'character' || slot === 'outfit')) {
             const idx = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
             this.directorSlots.actors[idx][slot] = value;
+            const allEmpty = this.directorSlots.actors.every((a) => !String(a?.character || '').trim() && !String(a?.outfit || '').trim());
+            if (allEmpty) {
+                this.directorSlots.actors = [];
+                this.directorSlots.activeActorIndex = 0;
+                this.directorSlots.character = '';
+                this.directorSlots.outfit = '';
+                this.directorSlots.characterNames = [];
+                this.directorSlots.outfitNames = [];
+                collapsedAllActors = true;
+            }
         } else {
             this.directorSlots[slot] = value;
-            if (slot === 'character' && !value.trim()) this.directorSlots.characterNames = [];
-            if (slot === 'outfit' && !value.trim()) this.directorSlots.outfitNames = [];
+            if (slot === 'character' && !trimmed) this.directorSlots.characterNames = [];
+            if (slot === 'outfit' && !trimmed) this.directorSlots.outfitNames = [];
+        }
+        if (!trimmed || collapsedAllActors) {
+            const badgeEl = this.root?.querySelector(`.cps-dir-slot[data-slot="${slot}"] .cps-slot-badges`);
+            if (badgeEl) {
+                if (slot === 'character') {
+                    badgeEl.innerHTML = (this.directorSlots.characterNames || []).length
+                        ? this.directorSlots.characterNames.map((n) => `<span class="cps-slot-badge">${htmlValue(n)}</span>`).join('')
+                        : '<span class="cps-slot-hint">未选角色（支持 @角色名）</span>';
+                } else if (slot === 'outfit') {
+                    badgeEl.innerHTML = (this.directorSlots.outfitNames || []).length
+                        ? this.directorSlots.outfitNames.map((n) => `<span class="cps-slot-badge is-outfit">${htmlValue(n)}</span>`).join('')
+                        : '<span class="cps-slot-hint">纯服装描述（不含 wearing）</span>';
+                }
+            }
+            if (collapsedAllActors) {
+                this.root?.querySelector('.cps-dir-actor-tabs')?.remove();
+                const charTitle = this.root?.querySelector('.cps-dir-slot[data-slot="character"] .cps-slot-title-full');
+                if (charTitle) charTitle.textContent = '角色槽';
+                const outfitTitle = this.root?.querySelector('.cps-dir-slot[data-slot="outfit"] .cps-slot-title-full');
+                if (outfitTitle) outfitTitle.textContent = '服装槽';
+            }
         }
         this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: false });
     },
@@ -1571,27 +1701,103 @@ export const directorMethods = {
     },
 
     async directorPickScenePresetFlow(anchorEl) {
-        const list = (await getScenePresets().catch(() => [])) || [];
-        this.scenePresets = list;
-        const typeLabels = { scene: '完整场景', action: '动作表情', lighting: '光影镜头', combo: '场景搭配' };
-        const itemsHtml = list.length
-            ? list.map((p) => {
-                const text = String(p.prompt || p.scene || '').trim();
-                return `
-                <div class="cps-dir-pick-row" data-scene-preset-id="${htmlValue(p.id)}">
+        const [poses, scenes, fullCombos] = await Promise.all([
+            getPosePresets().catch(() => []),
+            getScenePresets().catch(() => []),
+            getFullCombos().catch(() => []),
+        ]);
+        this.posePresets = Array.isArray(poses) ? poses : [];
+        this.scenePresets = Array.isArray(scenes) ? scenes : [];
+        this.fullCombos = Array.isArray(fullCombos) ? fullCombos : [];
+
+        const buildAllEntries = () => [
+            ...this.posePresets.map((p) => ({
+                kind: 'pose',
+                id: p.id,
+                name: p.name || '未命名动作',
+                badge: '表情动作',
+                text: String(p.prompt || '').trim(),
+                haystack: `${p.name || ''} ${(p.aliases || []).join(' ')} ${p.prompt || ''}`.toLowerCase(),
+                raw: p,
+            })),
+            ...this.scenePresets.map((s) => ({
+                kind: 'scene',
+                id: s.id,
+                name: s.name || '未命名场景',
+                badge: '完整场景',
+                text: String(s.prompt || s.scene || '').trim(),
+                haystack: `${s.name || ''} ${(s.aliases || []).join(' ')} ${s.prompt || s.scene || ''}`.toLowerCase(),
+                raw: s,
+            })),
+            ...this.fullCombos.map((f) => {
+                const preview = String(f.prompt || [f.outfitSlot?.text, f.poseSlot?.text, f.sceneSlot?.text].filter(Boolean).join(', ')).trim();
+                return {
+                    kind: 'full_combo',
+                    id: f.id,
+                    name: f.name || '未命名搭配',
+                    badge: '完整搭配',
+                    text: preview,
+                    haystack: `${f.name || ''} ${(f.aliases || []).join(' ')} ${preview}`.toLowerCase(),
+                    raw: f,
+                };
+            }),
+        ];
+
+        let activeFilter = 'all';
+        let searchQuery = '';
+
+        const renderListHtml = () => {
+            const all = buildAllEntries();
+            const q = searchQuery.trim().toLowerCase();
+            const filtered = all.filter((item) => {
+                if (activeFilter !== 'all' && item.kind !== activeFilter) return false;
+                if (q && !item.haystack.includes(q)) return false;
+                return true;
+            });
+            if (!filtered.length) {
+                return '<div class="cps-dir-pick-empty">没有匹配的表情动作 / 完整场景 / 完整搭配预设。</div>';
+            }
+            return filtered.map((item) => `
+                <div class="cps-dir-pick-row" data-scene-pick-kind="${htmlValue(item.kind)}" data-scene-preset-id="${htmlValue(item.id)}">
                     <div class="cps-dir-pick-meta">
-                        <b>${htmlValue(p.name)} <em class="cps-dir-type-badge">${htmlValue(typeLabels[p.type] || '完整场景')}</em></b>
-                        <span>${htmlValue(truncateText(text, 56))}</span>
+                        <b>${htmlValue(item.name)} <em class="cps-dir-type-badge is-${htmlValue(item.kind)}">${htmlValue(item.badge)}</em></b>
+                        <span>${htmlValue(truncateText(item.text, 56))}</span>
                     </div>
-                    <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-scene-preset-del="${htmlValue(p.id)}" title="删除场景预设">×</button>
-                </div>`;
-            }).join('')
-            : '<div class="cps-dir-pick-empty">还没有保存过场景/动作预设，点击剧情槽「存为 ▾ → 存为场景/动作」创建。</div>';
+                    <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-scene-preset-del="${htmlValue(item.id)}" data-scene-del-kind="${htmlValue(item.kind)}" title="删除预设">×</button>
+                </div>`).join('');
+        };
+
         const pop = this.openDirectorPopover('scene-preset', anchorEl, `
-            <div class="cps-dir-picker-head"><b>🎬 场景 / 动作 / 光影搭配预设</b><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-scene-preset-manage>管理全部</button></div>
-            <div class="cps-dir-picker-list">${itemsHtml}</div>`, { wide: true });
+            <div class="cps-dir-picker-head"><b>🎬 场景 / 动作 / 完整搭配预设</b><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-scene-preset-manage>管理全部</button></div>
+            <div class="cps-dir-picker-filters" role="tablist" aria-label="筛选预设类型">
+                <button type="button" class="cps-filter-chip is-active" data-sp-filter="all">全部 (${this.posePresets.length + this.scenePresets.length + this.fullCombos.length})</button>
+                <button type="button" class="cps-filter-chip" data-sp-filter="pose">表情动作 (${this.posePresets.length})</button>
+                <button type="button" class="cps-filter-chip" data-sp-filter="scene">完整场景 (${this.scenePresets.length})</button>
+                <button type="button" class="cps-filter-chip" data-sp-filter="full_combo">完整搭配 (${this.fullCombos.length})</button>
+            </div>
+            <div class="cps-dir-picker-search"><input id="cps-dir-scene-search" type="search" class="cps-input cps-input-sm" placeholder="搜索名称 / 别名 / 提示词…" autocomplete="off"></div>
+            <div class="cps-dir-picker-list" id="cps-dir-scene-pick-list">${renderListHtml()}</div>`, { wide: true });
         if (!pop) return;
+
+        const refreshListOnly = () => {
+            const listEl = pop.querySelector('#cps-dir-scene-pick-list');
+            if (listEl) listEl.innerHTML = renderListHtml();
+        };
+        const searchInput = pop.querySelector('#cps-dir-scene-search');
+        if (searchInput) {
+            searchInput.addEventListener('input', () => {
+                searchQuery = searchInput.value || '';
+                refreshListOnly();
+            });
+        }
         pop.addEventListener('click', async (e) => {
+            const filterBtn = e.target.closest?.('[data-sp-filter]');
+            if (filterBtn) {
+                activeFilter = filterBtn.dataset.spFilter || 'all';
+                pop.querySelectorAll('[data-sp-filter]').forEach((b) => b.classList.toggle('is-active', b === filterBtn));
+                refreshListOnly();
+                return;
+            }
             if (e.target.closest?.('[data-scene-preset-manage]')) {
                 this.closeDirectorPopover();
                 this.openWardrobeSceneManager?.();
@@ -1600,27 +1806,64 @@ export const directorMethods = {
             const delBtn = e.target.closest?.('[data-scene-preset-del]');
             if (delBtn) {
                 e.stopPropagation();
-                await deleteScenePreset(delBtn.dataset.scenePresetDel).catch(() => {});
+                const delId = delBtn.dataset.scenePresetDel;
+                const delKind = delBtn.dataset.sceneDelKind || 'scene';
+                if (delKind === 'pose') {
+                    await deletePosePreset(delId).catch(() => {});
+                    this.posePresets = this.posePresets.filter((p) => p.id !== delId);
+                } else if (delKind === 'full_combo') {
+                    await deleteFullCombo(delId).catch(() => {});
+                    this.fullCombos = this.fullCombos.filter((f) => f.id !== delId);
+                } else {
+                    await deleteScenePreset(delId).catch(() => {});
+                    this.scenePresets = this.scenePresets.filter((s) => s.id !== delId);
+                }
                 await this.reloadComboPresets();
-                this.closeDirectorPopover();
-                toast('已删除场景预设。', 'info');
+                refreshListOnly();
+                toast('已删除预设。', 'info');
                 return;
             }
             const row = e.target.closest?.('[data-scene-preset-id]');
             if (!row) return;
-            const preset = list.find((p) => p.id === row.dataset.scenePresetId);
-            if (!preset) return;
+            const pickId = row.dataset.scenePresetId;
+            const pickKind = row.dataset.scenePickKind || 'scene';
             this.closeDirectorPopover();
-            if (this.directorSlots.sceneLocked) {
-                toast('剧情槽已锁定，请先解锁再切换场景预设。', 'warning');
+            if (pickKind === 'full_combo') {
+                const combo = this.fullCombos.find((f) => f.id === pickId);
+                if (!combo) return;
+                if (typeof this.applyFullCombo === 'function') {
+                    this.applyFullCombo(combo, { mode: 'replace' });
+                } else {
+                    toast('当前环境不支持套用完整搭配。', 'warning');
+                }
                 return;
             }
+            if (this.directorSlots.sceneLocked) {
+                toast('剧情槽已锁定，请先解锁再写入预设。', 'warning');
+                return;
+            }
+            const preset = pickKind === 'pose'
+                ? this.posePresets.find((p) => p.id === pickId)
+                : this.scenePresets.find((s) => s.id === pickId);
+            if (!preset) return;
             this.pushDirectorUndoSnapshot();
-            this.directorSlots.scene = preset.prompt || preset.scene || '';
-            this.directorSlots.connectorScene = preset.connectorScene || ', ';
-            this.directorSlots.activeTweaks = [...(preset.tweaks || [])];
-            this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
-            toast(`已切换场景预设：${preset.name}`, 'success');
+            const rawText = String(preset.prompt || preset.scene || '').trim();
+            const text = typeof this.presetAtToken === 'function' ? this.presetAtToken(preset, rawText) : rawText;
+            if (pickKind === 'pose') {
+                this.directorSlots.scene = joinPromptFragments([this.directorSlots.scene, text]);
+                this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+                this.syncAutoClassifyFromPrompt?.();
+                this.renderAtHitBar?.();
+                toast(`已写入表情动作：${text}`, 'success');
+            } else {
+                this.directorSlots.scene = text;
+                this.directorSlots.connectorScene = preset.connectorScene || ', ';
+                this.directorSlots.activeTweaks = [...(preset.tweaks || [])];
+                this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+                this.syncAutoClassifyFromPrompt?.();
+                this.renderAtHitBar?.();
+                toast(`已切换场景预设：${text}`, 'success');
+            }
         });
     },
 
@@ -1792,8 +2035,23 @@ export const directorMethods = {
         const ps = combo.poseSlot || {};
         const ss = combo.sceneSlot || {};
         // Strictly character-free: NEVER modify s.character, s.characterLocked, s.characterNames, s.actors, or pendingClassifyCharacterIds.
+        const useAt = typeof this.useWardrobeAtWrite === 'function' ? this.useWardrobeAtWrite() : false;
+        const resolveRefText = (rawText, ids, list) => {
+            const trimmed = String(rawText || '').trim();
+            if (!useAt || !trimmed || trimmed.includes('@')) return trimmed;
+            if (Array.isArray(ids) && ids.length && Array.isArray(list)) {
+                const toks = ids.map((rid) => list.find((x) => x.id === rid)).filter(Boolean).map((rec) => this.presetAtToken(rec, '')).filter(Boolean);
+                if (toks.length) return joinPromptFragments(toks);
+            }
+            return trimmed;
+        };
         if (!s.outfitLocked) {
-            const nextOutfit = String(os.text || '').trim();
+            const rawOutfit = String(os.text || '').trim();
+            let nextOutfit = resolveRefText(rawOutfit, os.outfitIds, this.outfits);
+            if (nextOutfit === rawOutfit && (os.outfitComboIds?.length || os.outfitComboId)) {
+                const cIds = os.outfitComboIds?.length ? os.outfitComboIds : [os.outfitComboId];
+                nextOutfit = resolveRefText(rawOutfit, cIds, this.outfitCombos);
+            }
             if (isAppend) {
                 if (nextOutfit) {
                     const cur = String(s.outfit || '').trim();
@@ -1803,13 +2061,15 @@ export const directorMethods = {
                 s.outfitNames = Array.from(new Set(mergedNames.filter(Boolean)));
                 if (!s.connectorOutfit) s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
             } else {
-                s.outfit = String(os.text || '');
+                s.outfit = nextOutfit;
                 s.outfitNames = Array.isArray(os.names) ? [...os.names] : [];
                 s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
             }
         }
         if (!s.sceneLocked) {
-            const combinedScene = [String(ps.text || '').trim(), String(ss.text || '').trim()].filter(Boolean).join(', ');
+            const posePart = resolveRefText(ps.text, ps.posePresetIds, this.posePresets);
+            const scenePart = resolveRefText(ss.text, ss.scenePresetIds, this.scenePresets);
+            const combinedScene = [posePart, scenePart].filter(Boolean).join(', ');
             if (isAppend) {
                 if (combinedScene) {
                     const cur = String(s.scene || '').trim();
@@ -1831,6 +2091,7 @@ export const directorMethods = {
             this._directorSyncing = false;
         }
         this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+        this.syncAutoClassifyFromPrompt?.();
         this.renderDirectorHeaderControls?.();
         this.applyEditorMode?.();
         this.renderAtHitBar?.();
@@ -1942,7 +2203,14 @@ export const directorMethods = {
             toggleBtn.classList.toggle('is-active', enabled);
             toggleBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
         }
-        const matches = findAtMatches(this.editorText || '', this.getAtEntries());
+        const combinedAtSource = [
+            this.editorText,
+            this.directorSlots?.character,
+            this.directorSlots?.outfit,
+            this.directorSlots?.scene,
+            ...((Array.isArray(this.directorSlots?.actors) ? this.directorSlots.actors : []).flatMap((a) => [a?.character, a?.outfit])),
+        ].map((v) => String(v || '').trim()).filter(Boolean).join(', ');
+        const matches = findAtMatches(combinedAtSource, this.getAtEntries());
         if (!matches.length) {
             bar.hidden = true;
             bar.innerHTML = '';
@@ -1959,6 +2227,12 @@ export const directorMethods = {
         bar.innerHTML = `
             <span class="cps-meta">${enabled ? '后台自动展开' : '已暂停展开'}：</span>
             ${unique.map((m) => {
+                if (m.entry.missingAppearance && this.atTempOverrides?.[m.entry.aliasLower] === undefined) {
+                    return `<button type="button" class="cps-at-chip is-warning" data-action="at-hit-edit-char" data-char-id="${htmlValue(m.entry.id)}" title="该角色尚无英文外貌，点击编辑补充">
+                        <span>⚠️ @${htmlValue(m.entry.alias)}</span>
+                        <span class="cps-meta">→ 该角色尚无英文外貌，点击编辑补充</span>
+                    </button>`;
+                }
                 const ov = this.atTempOverrides?.[m.entry.aliasLower] !== undefined;
                 return `<button type="button" class="cps-at-chip ${ov ? 'is-overridden' : ''}" data-action="at-hit-popover" data-at-alias="${htmlValue(m.entry.alias)}" title="点击查看或编辑替换内容">
                     <span>🔗 @${htmlValue(m.entry.alias)}</span>
@@ -3268,6 +3542,45 @@ export const directorMethods = {
                 this.renderDirectorBlocks();
                 return true;
             }
+            case 'director-remove-actor': {
+                const idx = Number(el.dataset.actorIndex);
+                if (!Array.isArray(this.directorSlots.actors) || !Number.isInteger(idx) || idx < 0 || idx >= this.directorSlots.actors.length) return true;
+                this.pushDirectorUndoSnapshot();
+                const removed = this.directorSlots.actors[idx];
+                const nextActors = this.directorSlots.actors.filter((_, i) => i !== idx);
+                if (removed?.characterId) {
+                    this.manualClassifyCharacterIds?.delete(String(removed.characterId));
+                    this.autoClassifyCharacterIds?.delete(String(removed.characterId));
+                }
+                if (nextActors.length === 1) {
+                    const sole = nextActors[0];
+                    this.directorSlots.character = sole.character || '';
+                    this.directorSlots.outfit = sole.outfit || '';
+                    this.directorSlots.characterNames = sole.name ? [sole.name] : [];
+                    this.directorSlots.actors = [];
+                    this.directorSlots.activeActorIndex = 0;
+                } else if (nextActors.length === 0) {
+                    this.directorSlots.character = '';
+                    this.directorSlots.outfit = '';
+                    this.directorSlots.characterNames = [];
+                    this.directorSlots.outfitNames = [];
+                    this.directorSlots.actors = [];
+                    this.directorSlots.activeActorIndex = 0;
+                } else {
+                    this.directorSlots.actors = nextActors;
+                    this.directorSlots.activeActorIndex = Math.min(Number(this.directorSlots.activeActorIndex) || 0, nextActors.length - 1);
+                    this.directorSlots.characterNames = nextActors.map((a) => a.name).filter(Boolean);
+                }
+                this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+                return true;
+            }
+            case 'at-hit-edit-char': {
+                const charId = String(el.dataset.charId || '').trim();
+                if (charId && typeof this.openCharacterDialog === 'function') {
+                    this.openCharacterDialog(charId);
+                }
+                return true;
+            }
             case 'director-connector-menu': {
                 const kind = el.dataset.connector === 'scene' ? 'scene' : 'outfit';
                 const list = kind === 'scene' ? SCENE_CONNECTORS : OUTFIT_CONNECTORS;
@@ -3306,13 +3619,24 @@ export const directorMethods = {
                     return true;
                 }
                 this.pushDirectorUndoSnapshot();
-                this.directorSlots[slot] = '';
+                const multiActor = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2;
                 if (slot === 'character') {
+                    this.directorSlots.character = '';
                     this.directorSlots.characterNames = [];
                     this.directorSlots.actors = [];
+                    this.directorSlots.activeActorIndex = 0;
+                    this.manualClassifyCharacterIds = new Set();
+                } else if (slot === 'outfit') {
+                    if (multiActor) {
+                        const idx = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
+                        this.directorSlots.actors[idx].outfit = '';
+                    }
+                    this.directorSlots.outfit = '';
+                    this.directorSlots.outfitNames = [];
+                } else if (slot === 'scene') {
+                    this.directorSlots.scene = '';
+                    this.directorSlots.activeTweaks = [];
                 }
-                if (slot === 'outfit') this.directorSlots.outfitNames = [];
-                if (slot === 'scene') this.directorSlots.activeTweaks = [];
                 this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
                 return true;
             }

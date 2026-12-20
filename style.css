@@ -14184,24 +14184,80 @@ html body.cps-light-theme .cps-aa-overlay input:not([type="checkbox"]):not([type
     margin-bottom: 6px;
 }
 
+.cps-dir-actor-tab-wrap {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-2);
+    overflow: hidden;
+}
+
+.cps-dir-actor-tab-wrap.is-active {
+    background: var(--cps-accent);
+    border-color: var(--cps-accent);
+}
+
 .cps-dir-actor-tab {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px 9px;
-    border-radius: 999px;
-    border: 1px solid var(--cps-line);
-    background: var(--cps-panel-2);
+    padding: 3px 6px 3px 9px;
+    border: 0;
+    background: transparent;
     color: var(--cps-ink-soft);
     font-size: 11.5px;
     cursor: pointer;
 }
 
 .cps-dir-actor-tab.is-active {
-    background: var(--cps-accent);
-    border-color: var(--cps-accent);
     color: #fff;
     font-weight: 600;
+}
+
+.cps-dir-actor-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    margin-right: 3px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--cps-ink-soft);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.cps-dir-actor-tab-wrap.is-active .cps-dir-actor-remove {
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.cps-dir-actor-remove:hover {
+    background: rgba(0, 0, 0, 0.14);
+}
+
+.cps-dir-picker-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 6px 8px 4px;
+}
+
+.cps-dir-picker-search {
+    padding: 2px 8px 6px;
+}
+
+.cps-dir-picker-search .cps-input {
+    width: 100%;
+}
+
+.cps-at-chip.is-warning {
+    border-color: rgba(217, 119, 6, 0.55);
+    background: rgba(245, 158, 11, 0.12);
+    color: #b45309;
 }
 
 .cps-scene-rand-opts {
@@ -19664,4 +19720,64 @@ body.cps-light-theme .cps-seed-bm-item,
 }
 .cps-btn[hidden] {
     display: none !important;
+}
+
+/* Batch 2: Quick Workbench Cross-Tab Bundle Bar + Pose Actor Scope */
+.cps-quick-bundle-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+    padding: 7px 10px;
+    margin-bottom: 8px;
+    border: 1px solid var(--cps-accent-line, rgba(99, 102, 241, 0.35));
+    border-radius: 10px;
+    background: var(--cps-accent-soft, rgba(99, 102, 241, 0.1));
+    font-size: 12px;
+    line-height: 1.4;
+}
+.cps-quick-bundle-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--cps-ink);
+    min-width: 0;
+}
+.cps-quick-bundle-text i {
+    color: var(--cps-accent);
+    flex: 0 0 auto;
+}
+.cps-quick-bundle-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+.cps-filter-sep {
+    display: inline-block;
+    width: 1px;
+    height: 16px;
+    margin: 0 4px;
+    background: var(--cps-line, rgba(148, 163, 184, 0.3));
+    align-self: center;
+}
+.cps-cat-plan-tag-sub {
+    margin-left: 6px;
+    opacity: 0.85;
+}
+.cps-select-scope {
+    width: auto !important;
+    min-width: 68px;
+    max-width: 84px;
+}
+@media (max-width: 680px) {
+    .cps-quick-bundle-bar {
+        padding: 6px 8px;
+        gap: 6px;
+    }
+    .cps-quick-bundle-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
 }

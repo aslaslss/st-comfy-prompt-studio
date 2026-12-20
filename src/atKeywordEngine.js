@@ -19,6 +19,7 @@
 
 export const AT_CATEGORY_FILTERS = Object.freeze([
     { id: 'all', label: '全部' },
+    { id: 'slot_scene', label: '剧情推荐' },
     { id: 'character', label: '角色' },
     { id: 'outfit', label: '服装' },
     { id: 'pose', label: '动作' },
@@ -196,7 +197,9 @@ export function collectAtEntries({
     for (const c of characters || []) {
         if (!c) continue;
         const value = String(c.appearance || '').trim();
-        if (!value) continue;
+        const pendingZh = String(c.pendingZhAppearance || '').trim();
+        if (!value && !pendingZh) continue;
+        const missingAppearance = !value;
         const isCurrent = Boolean(currentCardKey && c.boundCardKey === currentCardKey);
         const priority = isCurrent ? 2 : 3;
         const aliasList = collectAliasList(c);
@@ -209,10 +212,14 @@ export function collectAtEntries({
                 secondaryAlias,
                 coverBlob,
                 value,
+                missingAppearance,
+                pendingZhAppearance: pendingZh,
                 kind: 'character',
                 filterGroup: 'character',
                 category: '角色',
-                categoryLabel: isCurrent ? '当前卡角色' : '角色',
+                categoryLabel: missingAppearance
+                    ? (isCurrent ? '当前卡角色 · 待补外貌' : '角色 · 待补外貌')
+                    : (isCurrent ? '当前卡角色' : '角色'),
                 pinned: isCurrent,
                 id: c.id || '',
                 label: c.name || alias,
@@ -518,7 +525,7 @@ export function expandAtKeywords(text, indexOrEntries = [], { enabled = true, te
             const baseVal = overrideVal !== null ? overrideVal : m.entry.value;
             recordHit(m.entry, m.raw, baseVal, overrideVal !== null);
 
-            if (!enabled) {
+            if (!enabled || (m.entry.missingAppearance && !baseVal)) {
                 out += m.raw;
             } else if (visited.has(aliasKey)) {
                 // Cycle guard: stop expanding self/mutual recursion
@@ -609,19 +616,21 @@ export function searchAtEntries(indexOrEntries = [], query = '', { limit = 30, c
     const recSet = new Set((recommendedOutfitIds || []).map(String).filter(Boolean));
 
     const matchesCategory = (entry) => {
-        if (!cat || cat === 'all' || cat === 'slot_scene') return true;
+        if (!cat || cat === 'all') return true;
+        if (cat === 'slot_scene') return entry.kind === 'pose' || entry.kind === 'scene' || entry.kind === 'full_combo';
         if (cat === 'outfit') return entry.kind === 'outfit' || entry.kind === 'outfit_combo';
         if (cat === 'combo') return entry.kind === 'full_combo' || entry.kind === 'outfit_combo';
         return entry.filterGroup === cat || entry.kind === cat;
     };
 
     const slotRank = (entry) => {
-        if (slot === 'scene' && (!cat || cat === 'all' || cat === 'slot_scene')) {
+        if (cat === 'slot_scene') {
             if (entry.kind === 'pose') return 0;
             if (entry.kind === 'scene') return 1;
             if (entry.kind === 'full_combo') return 2;
             return 3;
         }
+        if (cat === 'all') return 2;
         if (slot === 'outfit' && recSet.size && entry.kind === 'outfit' && recSet.has(String(entry.id || ''))) {
             return -1;
         }
@@ -667,13 +676,25 @@ export function searchAtEntries(indexOrEntries = [], query = '', { limit = 30, c
     }
 
     const ranked = [...dedupMap.values()];
-    if (!q) {
+    const sortNoQuery = (a, b) =>
+        a.sRank - b.sRank
+        || (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0)
+        || (a.entry.pinned ? 0 : 1) - (b.entry.pinned ? 0 : 1)
+        || (a.entry.priority || 9) - (b.entry.priority || 9)
+        || (a.entry.primaryAlias || a.entry.alias).localeCompare(b.entry.primaryAlias || b.entry.alias, 'zh-CN');
+    let finalList = ranked;
+    if (!q && cat === 'slot_scene') {
+        const poses = ranked.filter((x) => x.entry.kind === 'pose').sort(sortNoQuery).slice(0, 12);
+        const scenes = ranked.filter((x) => x.entry.kind === 'scene').sort(sortNoQuery).slice(0, 12);
+        const combos = ranked.filter((x) => x.entry.kind === 'full_combo').sort(sortNoQuery).slice(0, 6);
+        finalList = [...poses, ...scenes, ...combos];
+    } else if (!q) {
+        ranked.sort(sortNoQuery);
+    } else if (cat === 'slot_scene') {
         ranked.sort((a, b) =>
-            a.sRank - b.sRank
-            || (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0)
-            || (a.entry.pinned ? 0 : 1) - (b.entry.pinned ? 0 : 1)
-            || (a.entry.priority || 9) - (b.entry.priority || 9)
-            || (a.entry.primaryAlias || a.entry.alias).localeCompare(b.entry.primaryAlias || b.entry.alias, 'zh-CN'));
+            b.score - a.score
+            || a.sRank - b.sRank
+            || (a.entry.primaryAlias || a.entry.alias).length - (b.entry.primaryAlias || b.entry.alias).length);
     } else {
         ranked.sort((a, b) =>
             a.sRank - b.sRank
@@ -681,7 +702,7 @@ export function searchAtEntries(indexOrEntries = [], query = '', { limit = 30, c
             || b.score - a.score
             || (a.entry.primaryAlias || a.entry.alias).length - (b.entry.primaryAlias || b.entry.alias).length);
     }
-    return ranked.slice(0, cap).map((item) => ({
+    return finalList.slice(0, cap).map((item) => ({
         ...item.entry,
         primaryAlias: item.entry.primaryAlias || item.entry.alias,
         secondaryAlias: item.entry.secondaryAlias || '',
