@@ -345,6 +345,8 @@ export function normalizeCharacter(raw = {}) {
         gender: normalizeGender(source.gender),
         style: normalizeCharacterStyle(source.style),
         appearance: String(source.appearance || '').trim(),
+        pendingZhAppearance: String(source.pendingZhAppearance || '').trim(),
+        pendingZhClothing: String(source.pendingZhClothing || '').trim(),
         summary: String(source.summary || '').trim(),
         sourceType: normalizeCharacterSourceType(source.sourceType),
         sourceName: String(source.sourceName || '').trim(),

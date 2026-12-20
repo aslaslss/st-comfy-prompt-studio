@@ -493,6 +493,11 @@ export const APPEARANCE_HEADER_RE = /(外貌特征|外貌|长相|容貌|体型|�
 export const CLOTHING_HEADER_RE = /(服装|穿着|衣着|服饰|衣服|穿搭|装扮)/;
 export const IMAGE_PROMPT_HEADER_RE = /(绘图提示词|绘图外貌提示词|外貌提示词|生图提示词|image_prompt|appearance_prompt)/i;
 export const SCENE_PROMPT_HEADER_RE = /(场景绘图词|场景提示词|scene_prompt)/i;
+export const OUTFIT_PROMPT_HEADER_RE = /(穿搭绘图词|服装绘图词|服装提示词|outfit_prompt)/i;
+export const DRAW_ASSET_TABLE_RE = /(绘图资产表|生图资产表|draw_assets|image_assets|huituzichanbiao)/i;
+export const ASSET_TYPE_HEADER_RE = /(资产类型|类型|asset_type)/i;
+export const ASSET_OWNER_HEADER_RE = /(归属角色|所属角色|角色|owner_character)/i;
+export const ASSET_NOTE_HEADER_RE = /(备注|说明|简介|note_text)/i;
 export const LONG_STORY_HEADER_RE = /(过往经历|最近亲密互动|恋爱日记|日记|经历|纪要|回忆|剧情|故事|背景故事|备忘录|总结|记录|事件|时间线|关系|好感|亲密度)/;
 
 export function tableRowCount(table) {
@@ -528,7 +533,7 @@ export function pickField(object, re) {
 
 export function isLongStoryHeader(header) {
     const text = String(header || '');
-    if (IMAGE_PROMPT_HEADER_RE.test(text) || SCENE_PROMPT_HEADER_RE.test(text)) return false;
+    if (IMAGE_PROMPT_HEADER_RE.test(text) || SCENE_PROMPT_HEADER_RE.test(text) || OUTFIT_PROMPT_HEADER_RE.test(text)) return false;
     return LONG_STORY_HEADER_RE.test(text);
 }
 
@@ -724,7 +729,7 @@ export function filterColumnsForExtraction(table, { excludeLongText = true, colu
 
 const DIRECT_CHAR_TABLE_RE = /(主角信息表|恋爱对象表|重要角色表|主角|恋爱对象|重要角色|人物信息|角色信息)/i;
 const DIRECT_NSFW_TABLE_RE = /(nsfw|性癖|亲密|身体信息)/i;
-const SUMMARY_HEADER_RE = /(身份|职业|定位|简介|性格|备注|关系|称呼)/;
+const SUMMARY_HEADER_RE = /(一句话介绍|介绍|简介|身份|职业|定位|性格|备注|关系|称呼)/;
 
 /**
  * Directly extracts structured character records carrying `imagePrompt` from
@@ -809,4 +814,261 @@ export function extractDirectDatabaseCharacters(tables = []) {
         }
     }
     return order;
+}
+
+const PRESENT_CHAR_TABLE_RE = /(在场角色表|在场人物|present_char)/i;
+const WORLD_MAP_TABLE_RE = /(世界地图点|地图点|地点表|world_map)/i;
+const LOCATION_NAME_HEADER_RE = /(地点名称|地名|场景名|名称|name)/i;
+const NSFW_BODY_HEADER_RE = /(身高|体重|三围|罩杯|身材|特异性征)/;
+
+function normalizeAssetType(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    if (['角色', '人物', 'character', 'char'].includes(s) || s.includes('角色') || s.includes('人物')) return 'character';
+    if (['服装', '穿搭', '衣着', '服饰', 'outfit', 'clothing'].includes(s) || s.includes('服') || s.includes('装') || s.includes('穿搭')) return 'outfit';
+    if (['场景', '地点', '背景', 'scene', 'location'].includes(s) || s.includes('场景') || s.includes('地点')) return 'scene';
+    if (['动作', '表情', '姿势', 'pose', 'action'].includes(s) || s.includes('动作') || s.includes('姿势')) return 'pose';
+    return '';
+}
+
+function hasEnglishPromptSignal(text) {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    const latinChars = (s.match(/[A-Za-z]/g) || []).length;
+    return latinChars >= 6;
+}
+
+/**
+ * Unified single-pass scanner for linked database templates & 3rd-party Chinese templates.
+ * Returns:
+ *  - `hasDrawAssetTable`: whether `绘图资产表` exists in `tables`
+ *  - `directCharacters`: 0-AI English characters from `绘图资产表` & character tables with `绘图提示词`
+ *  - `directOutfits`: 0-AI English outfits from `绘图资产表` & `在场角色表` (`穿搭绘图词`)
+ *  - `directScenes`: 0-AI English scenes from `绘图资产表` & `世界地图点` (`场景绘图词`)
+ *  - `zhSkeletonCharacters`: 3rd-party fallback Chinese characters lacking direct English prompts
+ */
+export function extractDirectDatabaseAssets(tables = []) {
+    const list = Array.isArray(tables) ? tables : [];
+    let hasDrawAssetTable = false;
+
+    // 1) Index NSFW body info by character name
+    const nsfwByName = new Map();
+    for (const table of list) {
+        const tName = String(table?.name || '');
+        if (!DIRECT_NSFW_TABLE_RE.test(tName)) continue;
+        for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
+            const obj = getRowObject(table, rowIndex);
+            const name = pickField(obj, NAME_HEADER_RE);
+            if (!name) continue;
+            const key = name.trim().toLowerCase();
+            const bodyParts = [];
+            for (const [k, v] of Object.entries(obj)) {
+                const val = String(v ?? '').trim();
+                if (!val || NAME_HEADER_RE.test(k)) continue;
+                if (NSFW_BODY_HEADER_RE.test(k)) bodyParts.push(`${k}：${val}`);
+            }
+            const nsfwPrompt = pickField(obj, IMAGE_PROMPT_HEADER_RE);
+            const prev = nsfwByName.get(key) || { nsfwBody: '', nsfwPrompt: '' };
+            nsfwByName.set(key, {
+                nsfwBody: [prev.nsfwBody, bodyParts.join('；')].filter(Boolean).join('；'),
+                nsfwPrompt: prev.nsfwPrompt || nsfwPrompt,
+            });
+        }
+    }
+
+    // 2) Index character meta from 主角信息表 / 恋爱对象表 / 重要角色表 / 人物表
+    const charMetaByName = new Map();
+    const charMetaOrder = [];
+    for (const table of list) {
+        const tName = String(table?.name || '');
+        const tId = String(table?.id || '');
+        if (DRAW_ASSET_TABLE_RE.test(tName) || DRAW_ASSET_TABLE_RE.test(tId)) continue;
+        if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) continue;
+        if (PRESENT_CHAR_TABLE_RE.test(tName) || WORLD_MAP_TABLE_RE.test(tName)) continue;
+        if (!DIRECT_CHAR_TABLE_RE.test(tName)) continue;
+        for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
+            const obj = getRowObject(table, rowIndex);
+            const name = pickField(obj, NAME_HEADER_RE);
+            if (!name) continue;
+            const key = name.trim().toLowerCase();
+            const genderRaw = pickField(obj, GENDER_HEADER_RE);
+            const gender = normalizeGenderValue(genderRaw);
+            const summary = pickField(obj, SUMMARY_HEADER_RE);
+            const zhAppearance = pickField(obj, APPEARANCE_HEADER_RE);
+            const zhClothing = pickField(obj, CLOTHING_HEADER_RE);
+            const imagePrompt = pickField(obj, IMAGE_PROMPT_HEADER_RE);
+            const prev = charMetaByName.get(key);
+            if (prev) {
+                if (!prev.gender && gender) prev.gender = gender;
+                if (!prev.summary && summary) prev.summary = summary;
+                if (!prev.zhAppearance && zhAppearance) prev.zhAppearance = zhAppearance;
+                if (!prev.zhClothing && zhClothing) prev.zhClothing = zhClothing;
+                if (!prev.imagePrompt && imagePrompt) prev.imagePrompt = imagePrompt;
+            } else {
+                const entry = {
+                    name: name.trim(),
+                    gender,
+                    summary,
+                    zhAppearance,
+                    zhClothing,
+                    imagePrompt,
+                    sourceTable: tName,
+                };
+                charMetaByName.set(key, entry);
+                charMetaOrder.push(entry);
+            }
+        }
+    }
+
+    const directCharMap = new Map();
+    const directCharacters = [];
+    const directOutfitSet = new Set();
+    const directOutfits = [];
+    const directSceneSet = new Set();
+    const directScenes = [];
+
+    const addDirectChar = ({ name, prompt, note = '', gender = '', summary = '', sourceTable = '' }) => {
+        const cleanName = String(name || '').trim();
+        const cleanPrompt = String(prompt || '').trim();
+        if (!cleanName || !cleanPrompt) return;
+        const key = cleanName.toLowerCase();
+        const meta = charMetaByName.get(key);
+        const nsfw = nsfwByName.get(key);
+        if (directCharMap.has(key)) {
+            const prev = directCharMap.get(key);
+            if (!prev.appearance && cleanPrompt) prev.appearance = cleanPrompt;
+            if (!prev.gender && (gender || meta?.gender)) prev.gender = gender || meta?.gender || '';
+            if (!prev.summary && (summary || note || meta?.summary)) prev.summary = summary || note || meta?.summary || '';
+            return;
+        }
+        const rec = {
+            name: cleanName,
+            gender: gender || meta?.gender || '',
+            summary: summary || meta?.summary || note || '',
+            appearance: cleanPrompt,
+            zhAppearance: meta?.zhAppearance || '',
+            zhClothing: meta?.zhClothing || '',
+            nsfwBody: nsfw?.nsfwBody || '',
+            note: String(note || '').trim(),
+            sourceTable: String(sourceTable || meta?.sourceTable || '绘图资产表'),
+        };
+        directCharMap.set(key, rec);
+        directCharacters.push(rec);
+    };
+
+    const addDirectOutfit = ({ name, prompt, characterName = '', note = '', sourceTable = '' }) => {
+        const cleanName = String(name || '').trim();
+        const cleanPrompt = String(prompt || '').trim();
+        if (!cleanName || !cleanPrompt) return;
+        const dedupKey = `${cleanName.toLowerCase()}::${String(characterName || '').trim().toLowerCase()}`;
+        if (directOutfitSet.has(dedupKey)) return;
+        directOutfitSet.add(dedupKey);
+        directOutfits.push({
+            name: cleanName,
+            prompt: cleanPrompt,
+            characterName: String(characterName || '').trim(),
+            note: String(note || '').trim(),
+            sourceTable: String(sourceTable || '绘图资产表'),
+        });
+    };
+
+    const addDirectScene = ({ name, prompt, note = '', sourceTable = '' }) => {
+        const cleanName = String(name || '').trim();
+        const cleanPrompt = String(prompt || '').trim();
+        if (!cleanName || !cleanPrompt) return;
+        const dedupKey = cleanName.toLowerCase();
+        if (directSceneSet.has(dedupKey)) return;
+        directSceneSet.add(dedupKey);
+        directScenes.push({
+            name: cleanName,
+            prompt: cleanPrompt,
+            note: String(note || '').trim(),
+            sourceTable: String(sourceTable || '绘图资产表'),
+        });
+    };
+
+    // 3) Scan 绘图资产表 first (highest priority)
+    for (const table of list) {
+        const tName = String(table?.name || '');
+        const tId = String(table?.id || '');
+        if (!DRAW_ASSET_TABLE_RE.test(tName) && !DRAW_ASSET_TABLE_RE.test(tId)) continue;
+        hasDrawAssetTable = true;
+        for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
+            const obj = getRowObject(table, rowIndex);
+            const assetType = normalizeAssetType(pickField(obj, ASSET_TYPE_HEADER_RE));
+            const name = pickField(obj, NAME_HEADER_RE);
+            const owner = pickField(obj, ASSET_OWNER_HEADER_RE);
+            const prompt = pickField(obj, IMAGE_PROMPT_HEADER_RE) || pickField(obj, SCENE_PROMPT_HEADER_RE) || pickField(obj, OUTFIT_PROMPT_HEADER_RE);
+            const note = pickField(obj, ASSET_NOTE_HEADER_RE);
+            if (!name || !prompt) continue;
+            if (assetType === 'character') {
+                addDirectChar({ name, prompt, note, sourceTable: tName });
+            } else if (assetType === 'outfit') {
+                addDirectOutfit({ name, prompt, characterName: owner, note, sourceTable: tName });
+            } else if (assetType === 'scene') {
+                addDirectScene({ name, prompt, note, sourceTable: tName });
+            }
+        }
+    }
+
+    // 4) Scan character tables with English 绘图提示词 column, 在场角色表 (穿搭绘图词), and 世界地图点 (场景绘图词)
+    for (const meta of charMetaOrder) {
+        if (meta.imagePrompt && hasEnglishPromptSignal(meta.imagePrompt)) {
+            addDirectChar({
+                name: meta.name,
+                prompt: meta.imagePrompt,
+                gender: meta.gender,
+                summary: meta.summary,
+                sourceTable: meta.sourceTable,
+            });
+        }
+    }
+    for (const table of list) {
+        const tName = String(table?.name || '');
+        if (PRESENT_CHAR_TABLE_RE.test(tName)) {
+            for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
+                const obj = getRowObject(table, rowIndex);
+                const charName = pickField(obj, NAME_HEADER_RE);
+                const outfitPrompt = pickField(obj, OUTFIT_PROMPT_HEADER_RE);
+                const currentOutfitName = pickField(obj, CLOTHING_HEADER_RE) || (charName ? `${charName}当前穿搭` : '');
+                if (outfitPrompt && currentOutfitName) {
+                    addDirectOutfit({ name: currentOutfitName, prompt: outfitPrompt, characterName: charName, sourceTable: tName });
+                }
+            }
+        } else if (WORLD_MAP_TABLE_RE.test(tName)) {
+            for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
+                const obj = getRowObject(table, rowIndex);
+                const locName = pickField(obj, LOCATION_NAME_HEADER_RE);
+                const scenePrompt = pickField(obj, SCENE_PROMPT_HEADER_RE);
+                if (locName && scenePrompt) {
+                    addDirectScene({ name: locName, prompt: scenePrompt, sourceTable: tName });
+                }
+            }
+        }
+    }
+
+    // 5) Third-party Chinese-only fallback: characters in 主角/恋爱对象/重要角色/人物表 without direct English prompts
+    const zhSkeletonCharacters = [];
+    for (const meta of charMetaOrder) {
+        const key = meta.name.toLowerCase();
+        if (directCharMap.has(key)) continue;
+        const nsfw = nsfwByName.get(key);
+        zhSkeletonCharacters.push({
+            name: meta.name,
+            gender: meta.gender,
+            summary: meta.summary,
+            zhAppearance: meta.zhAppearance,
+            zhClothing: meta.zhClothing,
+            nsfwBody: nsfw?.nsfwBody || '',
+            sourceTable: meta.sourceTable,
+        });
+    }
+
+    return {
+        hasDrawAssetTable,
+        directCharacters,
+        directOutfits,
+        directScenes,
+        zhSkeletonCharacters,
+    };
 }

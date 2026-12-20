@@ -5,6 +5,7 @@
  */
 import {
     getTranslationSettings,
+    getDbSyncSettings,
     setUiState,
     normalizeSeedMode,
     normalizeFixedSeed,
@@ -531,10 +532,28 @@ export const wardrobeMethods = {
                     <label class="cps-field"><span>来源名称（可选）</span><input id="cps-char-source-name" class="cps-input" type="text" value="${htmlValue(draft.sourceName)}" placeholder="例如 世界书：雨夜学园 / 手动"></label>
                     <label class="cps-field cps-field-wide"><span>@触发别名（逗号分隔，支持英文带空格名）</span><input id="cps-char-aliases" class="cps-input" type="text" value="${htmlValue((draft.aliases || []).join(', '))}" placeholder="例如 采薇, Gu Caiwei, 大小姐"></label>
                     <label class="cps-field cps-field-wide"><span>一句话介绍</span><input id="cps-char-summary" class="cps-input" type="text" value="${htmlValue(draft.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
-                    <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）</span><textarea id="cps-char-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(draft.appearance)}</textarea></label>
+                    <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）${draft.pendingZhAppearance && !draft.appearance ? ' <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" id="cps-char-gen-from-zh" style="margin-left:8px;">✨ 从数据库中文外貌生成</button>' : ''}</span><textarea id="cps-char-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(draft.appearance)}</textarea>${draft.pendingZhAppearance && !draft.appearance ? `<span class="cps-meta">数据库中文外貌待转译：${htmlValue(draft.pendingZhAppearance.slice(0, 120))}</span>` : ''}</label>
                     <div class="cps-field cps-field-wide"><span>推荐服装（角色自带）</span><div class="cps-char-rec-list">${outfitChecks}</div></div>
                 </div>`,
         });
+        const genZhBtn = modal.body.querySelector('#cps-char-gen-from-zh');
+        if (genZhBtn) {
+            genZhBtn.addEventListener('click', async () => {
+                genZhBtn.disabled = true;
+                genZhBtn.textContent = '生成中…';
+                try {
+                    const eng = await this.translatePendingCharacterAppearance?.(existing?.id || draft.name);
+                    const ta = modal.body.querySelector('#cps-char-appearance');
+                    if (ta && eng) ta.value = eng;
+                    toast('已从数据库中文外貌生成英文提示词，确认后点击保存即可。', 'success');
+                } catch (err) {
+                    toast(err?.message || String(err), 'error');
+                } finally {
+                    genZhBtn.disabled = false;
+                    genZhBtn.textContent = '✨ 从数据库中文外貌生成';
+                }
+            });
+        }
         const actions = document.createElement('div');
         actions.className = 'cps-form-actions';
         const cancel = document.createElement('button');
@@ -578,6 +597,7 @@ export const wardrobeMethods = {
                 sourceName: String(modal.body.querySelector('#cps-char-source-name').value || '').trim(),
                 summary: String(modal.body.querySelector('#cps-char-summary').value || '').trim(),
                 appearance,
+                pendingZhAppearance: appearance ? '' : (existing?.pendingZhAppearance || ''),
                 boundCardKey: boundCard.boundCardKey,
                 boundCardName: boundCard.boundCardName,
                 recommendedOutfitIds: Array.from(modal.body.querySelectorAll('.cps-char-rec:checked')).map((input) => input.dataset.outfitId),
@@ -585,6 +605,9 @@ export const wardrobeMethods = {
                 updatedAt: new Date().toISOString(),
             });
             await saveCharacter(record);
+            if (record.appearance && getDbSyncSettings?.().writeBackToDb) {
+                this.writeBackCharacterToDatabase?.(record.name).catch(() => {});
+            }
             if (!existing) setUiState({ activeCharacterId: record.id });
             await this.reloadWardrobeData();
             this.renderWardrobe();

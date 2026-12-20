@@ -21,7 +21,9 @@ import {
     saveChatIllustrationSettings,
     getAutoStorySyncSettings,
     saveAutoStorySyncSettings,
+    getDbSyncSettings,
     getExtractPrefs,
+    setActiveProfile,
     makeId,
 } from './profileManager.js';
 import {
@@ -36,6 +38,7 @@ import {
     savePosePreset,
     normalizePosePreset,
     addHistory,
+    getHistory,
     getHistoryById,
 } from './db.js';
 import {
@@ -48,7 +51,13 @@ import { enforceBilingualAliases } from './atKeywordEngine.js';
 import {
     inferSceneCategory,
     inferPoseCategory,
+    getExtractStyle,
+    MOSS_EXTRACTION_RULES,
 } from './extractPrompts.js';
+import {
+    DIRECTOR_TWEAKS,
+    normalizeDirectorStyle,
+} from './directorEngine.js';
 import {
     evaluatePresetDuplicate,
     DEFAULT_DEDUP_SWITCHES,
@@ -251,11 +260,14 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
         const connected = Boolean(url && !app?.connectionError && (app?.cacheIsFresh?.() || hasWorkflow));
         const queueStats = app?.queue?.stats?.() || { active: 0, pending: 0, total: 0 };
         const style = typeof app?.directorStyle === 'function' ? app.directorStyle() : String(settings?.ui?.directorStyle || 'moss');
+        const charList = Array.isArray(app?.characters) ? app.characters : [];
         const characters = Array.from(new Set(
-            (Array.isArray(app?.characters) ? app.characters : [])
-                .map((c) => String(c?.name || '').trim())
-                .filter(Boolean),
+            charList.map((c) => String(c?.name || '').trim()).filter(Boolean),
         ));
+        const dbSyncCfg = getDbSyncSettings();
+        const pendingZhCount = typeof app?.getDbSyncPendingZhCharacters === 'function'
+            ? app.getDbSyncPendingZhCharacters().length
+            : charList.filter((c) => c && !String(c.appearance || '').trim() && String(c.pendingZhAppearance || '').trim()).length;
         return {
             ready: Boolean(app?.booted),
             apiVersion: BRIDGE_API_VERSION,
@@ -270,6 +282,12 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
             style,
             profiles,
             characters,
+            dbSync: {
+                enabled: Boolean(dbSyncCfg.enabled),
+                autoTranslateZh: Boolean(dbSyncCfg.autoTranslateZh),
+                pendingZhCount,
+                hasDrawAssetTable: Boolean(app?.dbSyncHasDrawAssetTable),
+            },
             chatIllustrationEnabled: Boolean(getChatIllustrationSettings().enabled),
             autoStorySyncEnabled: Boolean(getAutoStorySyncSettings().enabled),
             autoCoverEnabled: Boolean(getAutoCoverConfig().enabled),
@@ -956,9 +974,12 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                 id: rec.id,
                 name: rec.name,
                 aliases: Array.isArray(rec.aliases) ? [...rec.aliases] : [],
+                primaryAlias: String(rec.aliases?.[0] || rec.name || ''),
                 gender: String(rec.gender || ''),
                 style: String(rec.style || ''),
                 appearance: String(rec.appearance || ''),
+                pendingZhAppearance: String(rec.pendingZhAppearance || ''),
+                pendingZhClothing: String(rec.pendingZhClothing || ''),
                 summary: String(rec.summary || ''),
                 boundLoras: Array.isArray(rec.boundLoras) ? rec.boundLoras.map((l) => ({ ...l })) : [],
                 hasCover: hasCoverBlob(rec),
@@ -996,6 +1017,266 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                 return { ok: true, key, enabled: flag };
             }
             throw new Error(`不支持的功能开关：${key}（仅支持 chatIllustration / autoStorySync）。`);
+        },
+
+        /* 7. Companion UI Integration, Presets By Kind, Gallery, Style Rules & DB Sync */
+
+        async openInWorkbench({
+            tab = 'workbench',
+            characterName = '',
+            positive = '',
+            negative = '',
+            profileId = '',
+            openCharacterEditor = false,
+        } = {}) {
+            const app = await readyApp();
+            if (profileId && getProfiles()?.[profileId]) {
+                if (typeof app.switchProfile === 'function') {
+                    await app.switchProfile(profileId);
+                } else {
+                    setActiveProfile(profileId);
+                    app.renderHeaderStatus?.();
+                }
+            }
+            const targetTab = ['workbench', 'wardrobe', 'settings'].includes(String(tab || ''))
+                ? String(tab)
+                : 'workbench';
+            if (typeof app.open === 'function') {
+                await app.open();
+            }
+            if (typeof app.switchTab === 'function') {
+                app.switchTab(targetTab);
+            }
+            if (typeof positive === 'string' && positive.trim()) {
+                if (typeof app.setEditorText === 'function') {
+                    app.setEditorText(positive);
+                } else {
+                    app.editorText = positive;
+                }
+            }
+            if (typeof negative === 'string' && negative.trim()) {
+                app._externalNegativeHint = negative;
+            }
+            let matchedCharacterId = '';
+            if (characterName) {
+                const cardKey = app.currentStCardKey?.() || '';
+                const charRec = findCharacterRecord(app.characters || [], characterName, cardKey, { cardOnly: false });
+                if (charRec) {
+                    matchedCharacterId = charRec.id;
+                    if (openCharacterEditor && typeof app.openCharacterDialog === 'function') {
+                        app.openCharacterDialog(charRec.id);
+                    } else if (targetTab === 'wardrobe') {
+                        app.activeCharacterId = charRec.id;
+                        app.renderWardrobe?.();
+                    } else if (targetTab === 'workbench') {
+                        const prevIds = Array.isArray(app.pendingClassifyCharacterIds) ? app.pendingClassifyCharacterIds : [];
+                        if (!prevIds.map(String).includes(String(charRec.id))) {
+                            app.pendingClassifyCharacterIds = [...prevIds, charRec.id];
+                        }
+                        app.renderDirectorHeaderControls?.();
+                        app.renderQuickWorkbench?.();
+                    }
+                }
+            }
+            return { ok: true, tab: targetTab, characterId: matchedCharacterId };
+        },
+
+        getPresetsByKind(kind, { characterName = '', cardOnly = false } = {}) {
+            const app = peekApp();
+            if (!app?.booted) {
+                readyApp().catch(() => {});
+                return [];
+            }
+            const k = String(kind || '').trim();
+            const cardKey = app.currentStCardKey?.() || '';
+            const formatBasic = (item, itemKind, promptField = 'prompt') => ({
+                kind: itemKind,
+                id: String(item.id || ''),
+                name: String(item.name || ''),
+                aliases: Array.isArray(item.aliases) ? [...item.aliases] : [],
+                primaryAlias: String(item.aliases?.[0] || item.name || ''),
+                category: String(item.category || ''),
+                style: String(item.style || ''),
+                prompt: String(item[promptField] || item.prompt || ''),
+                hasCover: hasCoverBlob(item),
+            });
+
+            if (k === 'character') {
+                return (app.characters || [])
+                    .filter((c) => !(cardOnly && c?.boundCardKey && cardKey && c.boundCardKey !== cardKey))
+                    .map((c) => ({
+                        ...formatBasic(c, 'character', 'appearance'),
+                        gender: String(c.gender || ''),
+                        summary: String(c.summary || ''),
+                        hasBoundLoras: Array.isArray(c.boundLoras) && c.boundLoras.length > 0,
+                        recommendedOutfitIds: Array.isArray(c.recommendedOutfitIds) ? [...c.recommendedOutfitIds] : [],
+                    }));
+            }
+            if (k === 'recommended_outfit') {
+                const charRec = characterName
+                    ? findCharacterRecord(app.characters || [], characterName, cardKey, { cardOnly: false })
+                    : null;
+                if (!charRec) return [];
+                const recSet = new Set((charRec.recommendedOutfitIds || []).map(String));
+                return (app.outfits || [])
+                    .filter((o) => recSet.has(String(o.id)) || normKey(o.sourceCharacterName) === normKey(charRec.name))
+                    .map((o) => formatBasic(o, 'outfit', 'prompt'));
+            }
+            if (k === 'outfit') {
+                return (app.outfits || []).map((o) => formatBasic(o, 'outfit', 'prompt'));
+            }
+            if (k === 'outfit_combo') {
+                return (app.outfitCombos || []).map((o) => formatBasic(o, 'outfit_combo', 'prompt'));
+            }
+            if (k === 'pose') {
+                return (app.posePresets || []).map((p) => formatBasic(p, 'pose', 'prompt'));
+            }
+            if (k === 'scene') {
+                return (app.scenePresets || []).map((s) => ({
+                    ...formatBasic(s, 'scene', 'prompt'),
+                    prompt: String(s.prompt || s.scene || ''),
+                }));
+            }
+            if (k === 'full_combo') {
+                return (app.fullCombos || []).map((f) => {
+                    const base = formatBasic(f, 'full_combo', 'prompt');
+                    if (!base.prompt) {
+                        base.prompt = [f.outfitSlot?.text, f.poseSlot?.text, f.sceneSlot?.text].filter(Boolean).join(', ');
+                    }
+                    return base;
+                });
+            }
+            return [];
+        },
+
+        async getCharacterGallery(name, { limit = 16 } = {}) {
+            const app = await readyApp();
+            const cardKey = app.currentStCardKey?.() || '';
+            const charRec = findCharacterRecord(app.characters || [], name, cardKey, { cardOnly: false });
+            const maxItems = Math.max(1, Math.min(64, Number(limit) || 16));
+            if (!charRec) return [];
+            const allHistory = await getHistory().catch(() => []);
+            const matched = (allHistory || [])
+                .filter((rec) => Array.isArray(rec?.characterIds) && rec.characterIds.map(String).includes(String(charRec.id)))
+                .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+                .slice(0, maxItems);
+            const items = [];
+            for (const rec of matched) {
+                const firstImg = rec.images?.[0] || null;
+                const thumbBlob = firstImg?.thumbBlob || firstImg?.blob || null;
+                const thumbDataUrl = thumbBlob ? await blobToDataUrl(thumbBlob).catch(() => '') : '';
+                items.push({
+                    historyId: String(rec.id || ''),
+                    createdAt: Number(rec.createdAt || 0),
+                    seed: Number(rec.seed ?? -1),
+                    width: Number(rec.gen?.width || 0),
+                    height: Number(rec.gen?.height || 0),
+                    positive: String(rec.positive || ''),
+                    negative: String(rec.negative || ''),
+                    source: String(rec.source || ''),
+                    taskType: String(rec.taskType || ''),
+                    thumbDataUrl,
+                });
+            }
+            return items;
+        },
+
+        getStyleRules(style = '') {
+            const app = peekApp();
+            const fallbackStyle = typeof app?.directorStyle === 'function' ? app.directorStyle() : 'moss';
+            const resolved = normalizeDirectorStyle(style || fallbackStyle, 'moss');
+            const spec = getExtractStyle(resolved);
+            const framingIds = ['closeup', 'halfbody', 'fullbody', 'lookback'];
+            const framingMap = {};
+            for (const fid of framingIds) {
+                const tweak = DIRECTOR_TWEAKS.find((t) => t.id === fid);
+                if (tweak) framingMap[fid] = String(tweak[resolved] || tweak.moss || '');
+            }
+            framingMap.avatar = framingMap.closeup || (resolved === 'moss' ? 'close-up head and shoulders portrait' : 'portrait, close-up, upper body');
+            framingMap.default = resolved === 'moss' ? 'medium portrait shot' : 'portrait, solo';
+            const emotionMap = resolved === 'moss'
+                ? {
+                    happy: 'warm gentle smile with relaxed bright eyes',
+                    shy: 'faint blush across cheeks with averted shy gaze',
+                    sad: 'downcast glistening eyes with subdued expression',
+                    angry: 'furrowed brows with sharp intense glare',
+                    aroused: 'flushed cheeks, parted lips, hazy half-lidded eyes',
+                    '开心': 'warm joyful smile with bright sparkling eyes',
+                    '害羞': 'soft blush across cheeks with shy averted gaze',
+                    '愤怒': 'knitted brows with fierce angry glare and tense jaw',
+                    '嫉妒': 'narrowed envious eyes with slight pout and guarded expression',
+                    '傲娇': 'flushed cheeks with stubborn averted glance and slight pout',
+                    '心虚': 'guilty darting eyes with awkward nervous sweat and pursed lips',
+                    '紧张': 'wide uneasy eyes with slightly parted lips and stiff posture',
+                    '不屑': 'cool disdainful sidelong glance with subtly raised chin and smirk',
+                    '难过': 'downcast misty eyes with sorrowful subdued expression',
+                    '惊讶': 'wide astonished eyes with slightly open mouth and raised brows',
+                }
+                : resolved === 'anima'
+                    ? {
+                        happy: 'gentle smile, happy expression',
+                        shy: 'light blush, shy gaze, looking away',
+                        sad: 'sad expression, glistening eyes',
+                        angry: 'furrowed brows, angry glare',
+                        aroused: 'blush, parted lips, half-closed eyes',
+                        '开心': 'happy smile, bright eyes, cheerful expression',
+                        '害羞': 'light blush, shy expression, averted eyes',
+                        '愤怒': 'angry expression, furrowed brows, sharp glare',
+                        '嫉妒': 'jealous glare, narrowed eyes, slight pout',
+                        '傲娇': 'blushing pout, tsundere expression, looking away',
+                        '心虚': 'guilty expression, glancing aside, sweatdrop',
+                        '紧张': 'nervous expression, tense gaze, uneasy',
+                        '不屑': 'scornful sidelong glance, cold smirk, disdainful',
+                        '难过': 'sad downcast eyes, misty eyes, melancholic',
+                        '惊讶': 'surprised expression, wide eyes, parted lips',
+                    }
+                    : {
+                        happy: 'smile, gentle_smile, happy',
+                        shy: 'blush, shy, looking_away',
+                        sad: 'sad, glistening_eyes, downcast_eyes',
+                        angry: 'angry, furrowed_brow, glare',
+                        aroused: 'heavy_blush, parted_lips, half-closed_eyes',
+                        '开心': 'happy, smile, bright_eyes',
+                        '害羞': 'shy, blush, looking_away',
+                        '愤怒': 'angry, furrowed_brow, glare',
+                        '嫉妒': 'jealous, narrowed_eyes, pout, glare',
+                        '傲娇': 'tsundere, blush, pout, looking_away',
+                        '心虚': 'nervous, sweatdrop, looking_away, guilty',
+                        '紧张': 'nervous, tense, wide_eyes, sweat',
+                        '不屑': 'disdain, smirk, sidelong_glance, half-closed_eyes',
+                        '难过': 'sad, downcast_eyes, teary_eyes',
+                        '惊讶': 'surprised, wide_eyes, open_mouth, raised_eyebrows',
+                    };
+            return {
+                style: resolved,
+                label: spec.label,
+                description: spec.description,
+                rules: [...spec.rules],
+                mossRules: resolved === 'moss' ? [...MOSS_EXTRACTION_RULES] : [],
+                framingMap,
+                emotionMap,
+            };
+        },
+
+        async syncFromDatabase({ translateMissing = false, characterNames = null } = {}) {
+            const app = await readyApp();
+            if (typeof app.runDbAssetSync !== 'function') {
+                return { ok: false, error: '当前版本未启用数据库资产同步引擎。' };
+            }
+            return app.runDbAssetSync({
+                manual: true,
+                translateMissing: Boolean(translateMissing),
+                targetNames: Array.isArray(characterNames) && characterNames.length ? characterNames : null,
+                silentToast: true,
+            });
+        },
+
+        async writeBackCharacterToDatabase(name) {
+            const app = await readyApp();
+            if (typeof app.writeBackCharacterToDatabase !== 'function') {
+                return { ok: false, reason: 'unavailable' };
+            }
+            return app.writeBackCharacterToDatabase(name);
         },
     };
 }

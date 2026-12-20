@@ -274,6 +274,7 @@ export const settingsMethods = {
         const automationPaneHtml = activeTab !== 'automation' ? '' : `
             ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
             ${this.autoStorySyncSettingsSectionHtml ? this.autoStorySyncSettingsSectionHtml() : ''}
+            ${this.dbSyncSettingsSectionHtml ? this.dbSyncSettingsSectionHtml() : ''}
             ${this.engineRulesSectionHtml()}`;
         const storagePaneHtml = activeTab !== 'storage' ? '' : `
             ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `

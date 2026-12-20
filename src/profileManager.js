@@ -507,6 +507,55 @@ export function saveAutoStorySyncSettings(patch = {}) {
     return next;
 }
 
+/* ---------------- Database Asset Sync (Shujuku / 绘图资产表) ---------------- */
+
+export function defaultDbSyncSettings() {
+    return {
+        enabled: true,
+        autoTranslateZh: false,
+        syncOutfits: true,
+        syncScenes: true,
+        style: 'auto',
+        writeBackToDb: false,
+    };
+}
+
+export function normalizeDbSyncSettings(input) {
+    const def = defaultDbSyncSettings();
+    const src = isPlainObject(input) ? input : {};
+    const allowedStyle = ['auto', 'moss', 'tag', 'anima', 'nai'];
+    return {
+        enabled: src.enabled !== false,
+        autoTranslateZh: src.autoTranslateZh === true,
+        syncOutfits: src.syncOutfits !== false,
+        syncScenes: src.syncScenes !== false,
+        style: allowedStyle.includes(src.style) ? src.style : def.style,
+        writeBackToDb: src.writeBackToDb === true,
+    };
+}
+
+export function getDbSyncSettings() {
+    const settings = getSettings();
+    if (!settings) return normalizeDbSyncSettings(null);
+    if (!isPlainObject(settings.dbSync)) {
+        settings.dbSync = normalizeDbSyncSettings(null);
+    }
+    return settings.dbSync;
+}
+
+export function saveDbSyncSettings(patch = {}) {
+    const settings = getSettings();
+    const current = normalizeDbSyncSettings(settings.dbSync);
+    const next = normalizeDbSyncSettings({
+        ...current,
+        ...(isPlainObject(patch) ? patch : {}),
+    });
+    settings.dbSync = next;
+    saveSettingsSoon();
+    notifySettingsChange('db-sync');
+    return next;
+}
+
 /* ---------------- Seed 3-state & bookmarks (Batch 2) ---------------- */
 
 export function normalizeSeedMode(mode, legacyLockLastSeed = false) {
@@ -889,6 +938,7 @@ function buildDefaultSettings() {
         extractPrefs: normalizeExtractPrefs(null),
         aiAssistantPrefs: normalizeAiAssistantPrefs(null),
         autoStorySync: normalizeAutoStorySync(null),
+        dbSync: normalizeDbSyncSettings(null),
         autoCoverConfig: defaultAutoCoverConfig(),
         engineRules: defaultEngineRules(),
         draft: {
@@ -1020,6 +1070,7 @@ export function initSettings({ force = false } = {}) {
     merged.extractPrefs = normalizeExtractPrefs(current?.extractPrefs ?? merged.extractPrefs);
     merged.aiAssistantPrefs = normalizeAiAssistantPrefs(current?.aiAssistantPrefs ?? merged.aiAssistantPrefs);
     merged.autoStorySync = normalizeAutoStorySync(current?.autoStorySync ?? merged.autoStorySync);
+    merged.dbSync = normalizeDbSyncSettings(current?.dbSync ?? merged.dbSync);
     merged.autoCoverConfig = normalizeAutoCoverConfig(current?.autoCoverConfig ?? merged.autoCoverConfig);
     merged.engineRules = normalizeEngineRules(current?.engineRules ?? merged.engineRules);
     if (isPlainObject(merged.ui)) {
@@ -2073,6 +2124,7 @@ export function replaceSettings(nextSettings) {
     settings.extractPrefs = normalizeExtractPrefs(nextSettings?.extractPrefs ?? settings.extractPrefs);
     settings.aiAssistantPrefs = normalizeAiAssistantPrefs(nextSettings?.aiAssistantPrefs ?? settings.aiAssistantPrefs);
     settings.autoStorySync = normalizeAutoStorySync(nextSettings?.autoStorySync ?? settings.autoStorySync);
+    settings.dbSync = normalizeDbSyncSettings(nextSettings?.dbSync ?? settings.dbSync);
     if (isPlainObject(settings.profiles)) {
         const normalizedProfiles = {};
         for (const [id, profile] of Object.entries(settings.profiles)) {

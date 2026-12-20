@@ -356,6 +356,7 @@ import { imageActionMethods, bindUnifiedImageGestures } from './imageActions.js'
 import { chatIllustrationMethods } from './chatIllustration.js';
 import { aiAssistantMethods } from './ui/aiAssistant.js';
 import { autoStorySyncMethods } from './autoStorySync.js';
+import { dbAssetSyncMethods } from './dbAssetSync.js';
 import { DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT } from './defaultData.js';
 
 let activeApp = null;
@@ -542,6 +543,7 @@ export class PromptStudioApp {
             this.countHistory().catch(() => {});
             this.updateHostIndicators();
             this.initChatIllustrationHost?.();
+            this.initDbAssetSync?.();
             return this;
         })().catch((error) => {
             this.bootPromise = null;
@@ -687,6 +689,7 @@ export class PromptStudioApp {
         this.destroyChatIllustrationHost?.();
         this.destroyAiAssistantDrawer?.();
         this.destroyAutoStorySync?.();
+        this.destroyDbAssetSync?.();
         if (this.onDocumentPointerDown) document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
         if (this.onWindowResize) window.removeEventListener('resize', this.onWindowResize);
         this.queue?.destroy?.();
@@ -2358,6 +2361,14 @@ export class PromptStudioApp {
             }
             return;
         }
+        if (target.matches?.('[data-dbsync-bind]')) {
+            const key = target.dataset.dbsyncBind;
+            if (key) {
+                const val = target.type === 'checkbox' ? Boolean(target.checked) : target.value;
+                this.saveDbSyncField?.(key, val);
+            }
+            return;
+        }
         if (target.matches?.('[data-lora-field]')) {
             this.applyLoraBinding(target);
             return;
@@ -3293,6 +3304,12 @@ export class PromptStudioApp {
                 return this.toggleAutoStorySync?.();
             case 'auto-story-sync-scan':
                 return this.runAutoStorySyncScan?.({ manual: true });
+            case 'dbsync-import-global':
+            case 'dbsync-import-chat':
+            case 'dbsync-download-template':
+            case 'dbsync-run-now':
+            case 'dbsync-translate-pending':
+                return this.handleDbSyncAction?.(action, el);
             case 'quick-seed-toggle':
                 return this.openSeedPopover?.(el);
             case 'result-bookmark-seed': {
@@ -6534,6 +6551,7 @@ Object.assign(
     chatIllustrationMethods,
     aiAssistantMethods,
     autoStorySyncMethods,
+    dbAssetSyncMethods,
 );
 
 export function createStudio() {
