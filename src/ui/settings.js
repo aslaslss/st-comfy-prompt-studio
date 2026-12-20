@@ -99,9 +99,11 @@ export const settingsMethods = {
             { id: 'storage', icon: 'fa-database', full: '数据与备份', short: '数据备份' },
         ];
         const tabsBarHtml = `
-            <nav class="cps-settings-tabs" role="tablist" aria-label="出图设置分类">
-                ${tabDefs.map((t) => `<button type="button" role="tab" class="cps-settings-tab ${activeTab === t.id ? 'is-active' : ''}" data-action="settings-tab" data-tab="${t.id}" aria-selected="${activeTab === t.id ? 'true' : 'false'}"><i class="fa-solid ${t.icon}" aria-hidden="true"></i><span class="cps-st-full">${t.full}</span><span class="cps-st-short">${t.short}</span></button>`).join('')}
-            </nav>`;
+            <div class="cps-settings-tabs-sticky">
+                <nav class="cps-settings-tabs" role="tablist" aria-label="出图设置分类">
+                    ${tabDefs.map((t) => `<button type="button" role="tab" class="cps-settings-tab ${activeTab === t.id ? 'is-active' : ''}" data-action="settings-tab" data-tab="${t.id}" aria-selected="${activeTab === t.id ? 'true' : 'false'}"><i class="fa-solid ${t.icon}" aria-hidden="true"></i><span class="cps-st-full">${t.full}</span><span class="cps-st-short">${t.short}</span></button>`).join('')}
+                </nav>
+            </div>`;
         const servicesPaneHtml = activeTab !== 'services' ? '' : `
             <div class="cps-global-services-note"><i class="fa-solid fa-globe"></i>以下连接与 AI 路由为全档案共用；切换配置档案不会改变这里的 ComfyUI 地址与全局 AI 服务。</div>
             ${this.connectionSectionHtml()}

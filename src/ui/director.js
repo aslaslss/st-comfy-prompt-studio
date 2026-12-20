@@ -2097,7 +2097,49 @@ export const directorMethods = {
             body: '<div id="cps-at-mgr-root"></div>',
         });
         const root = modal.body.querySelector('#cps-at-mgr-root');
-        const render = () => {
+        root.innerHTML = `
+            <div class="cps-at-kw-manager">
+                <div class="cps-at-mgr-actions">
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-kw-toggle-bulk><i class="fa-solid fa-file-lines"></i>批量导入（每行一条）</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-kw-export-json><i class="fa-solid fa-file-export"></i>导出自定义 JSON</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-kw-import-json><i class="fa-solid fa-file-import"></i>导入自定义 JSON</button>
+                    <span class="cps-meta" id="cps-at-mgr-count"></span>
+                </div>
+                <div class="cps-settings-grid cps-settings-grid-3">
+                    <label class="cps-field"><span>快捷词名称（无需 @）</span><input id="cps-at-new-alias" class="cps-input" type="text" placeholder="例如：胶片感 / Gu Caiwei"></label>
+                    <label class="cps-field"><span>分类</span><select id="cps-at-new-cat" class="cps-input cps-select">${CUSTOM_KEYWORD_CATEGORIES.map((c) => `<option value="${c}">${c}</option>`).join('')}</select></label>
+                    <label class="cps-field"><span>展开提示词</span><input id="cps-at-new-val" class="cps-input" type="text" placeholder="例如：35mm film grain, kodak portra 400"></label>
+                </div>
+                <div class="cps-form-actions cps-form-actions-left" style="margin:8px 0 10px">
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-kw-add><i class="fa-solid fa-plus"></i>添加自定义快捷词</button>
+                </div>
+                <div id="cps-at-bulk-slot"></div>
+                <div class="cps-at-mgr-filters">
+                    <div class="cps-filter-chips">
+                        ${AT_CATEGORY_FILTERS.map((cat) => `<button type="button" class="cps-filter-chip ${filterGroup === cat.id ? 'is-active' : ''}" data-kw-filter="${cat.id}">${htmlValue(cat.label)}</button>`).join('')}
+                    </div>
+                    <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass"></i><input id="cps-at-mgr-search" class="cps-input" type="search" value="${htmlValue(searchQuery)}" placeholder="搜索 @名称 / 分类 / 提示词" autocomplete="off"></div>
+                </div>
+                <div class="cps-at-kw-list"></div>
+                <div id="cps-at-mgr-pager"></div>
+            </div>`;
+        const renderBulk = () => {
+            const toggleBtn = root.querySelector('[data-kw-toggle-bulk]');
+            if (toggleBtn) toggleBtn.innerHTML = `<i class="fa-solid fa-file-lines"></i>${showBulk ? '收起批量导入' : '批量导入（每行一条）'}`;
+            const bulkSlot = root.querySelector('#cps-at-bulk-slot');
+            if (!bulkSlot) return;
+            bulkSlot.innerHTML = showBulk ? `
+                <div class="cps-at-bulk-box">
+                    <label class="cps-field">
+                        <span>批量导入自定义 @ 词条（每行格式：<code>名称|分类|英文提示词</code> 或 <code>名称|英文提示词</code>）</span>
+                        <textarea id="cps-at-bulk-text" class="cps-input" rows="5" spellcheck="false" placeholder="胶片感|画质|35mm film grain, kodak portra 400&#10;仰拍广角|镜头|low angle wide shot, dramatic perspective"></textarea>
+                    </label>
+                    <div class="cps-form-actions cps-form-actions-left">
+                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-kw-bulk-apply><i class="fa-solid fa-check"></i>解析并批量导入</button>
+                    </div>
+                </div>` : '';
+        };
+        const renderList = () => {
             const allEntries = this.getAtEntries();
             const q = searchQuery.trim().toLowerCase();
             const filtered = allEntries.filter((e) => {
@@ -2128,64 +2170,40 @@ export const directorMethods = {
                     </div>`).join('')
                 : '<div class="cps-inline-empty cps-inline-empty-sm">当前筛选下没有匹配的 @ 词条。</div>';
 
-            root.innerHTML = `
-                <div class="cps-at-kw-manager">
-                    <div class="cps-at-mgr-actions">
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-kw-toggle-bulk><i class="fa-solid fa-file-lines"></i>${showBulk ? '收起批量导入' : '批量导入（每行一条）'}</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-kw-export-json><i class="fa-solid fa-file-export"></i>导出自定义 JSON</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-kw-import-json><i class="fa-solid fa-file-import"></i>导入自定义 JSON</button>
-                        <span class="cps-meta">索引总计 ${allEntries.length} 条 · 当前命中 ${filtered.length} 条</span>
-                    </div>
-                    <div class="cps-settings-grid cps-settings-grid-3">
-                        <label class="cps-field"><span>快捷词名称（无需 @）</span><input id="cps-at-new-alias" class="cps-input" type="text" placeholder="例如：胶片感 / Gu Caiwei"></label>
-                        <label class="cps-field"><span>分类</span><select id="cps-at-new-cat" class="cps-input cps-select">${CUSTOM_KEYWORD_CATEGORIES.map((c) => `<option value="${c}">${c}</option>`).join('')}</select></label>
-                        <label class="cps-field"><span>展开提示词</span><input id="cps-at-new-val" class="cps-input" type="text" placeholder="例如：35mm film grain, kodak portra 400"></label>
-                    </div>
-                    <div class="cps-form-actions cps-form-actions-left" style="margin:8px 0 10px">
-                        <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-kw-add><i class="fa-solid fa-plus"></i>添加自定义快捷词</button>
-                    </div>
-                    ${showBulk ? `
-                        <div class="cps-at-bulk-box">
-                            <label class="cps-field">
-                                <span>批量导入自定义 @ 词条（每行格式：<code>名称|分类|英文提示词</code> 或 <code>名称|英文提示词</code>）</span>
-                                <textarea id="cps-at-bulk-text" class="cps-input" rows="5" spellcheck="false" placeholder="胶片感|画质|35mm film grain, kodak portra 400&#10;仰拍广角|镜头|low angle wide shot, dramatic perspective"></textarea>
-                            </label>
-                            <div class="cps-form-actions cps-form-actions-left">
-                                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-kw-bulk-apply><i class="fa-solid fa-check"></i>解析并批量导入</button>
-                            </div>
-                        </div>` : ''}
-                    <div class="cps-at-mgr-filters">
-                        <div class="cps-filter-chips">
-                            ${AT_CATEGORY_FILTERS.map((cat) => `<button type="button" class="cps-filter-chip ${filterGroup === cat.id ? 'is-active' : ''}" data-kw-filter="${cat.id}">${htmlValue(cat.label)}</button>`).join('')}
-                        </div>
-                        <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass"></i><input id="cps-at-mgr-search" class="cps-input" type="search" value="${htmlValue(searchQuery)}" placeholder="搜索 @名称 / 分类 / 提示词" autocomplete="off"></div>
-                    </div>
-                    <div class="cps-at-kw-list">${rowsHtml}</div>
-                    ${totalPages > 1 ? `
-                        <div class="cps-pager">
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-kw-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button>
-                            <span class="cps-meta">第 ${page} / ${totalPages} 页（每页 ${PAGE_SIZE} 条）</span>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-kw-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>下一页</button>
-                        </div>` : ''}
-                </div>`;
+            const countEl = root.querySelector('#cps-at-mgr-count');
+            if (countEl) countEl.textContent = `索引总计 ${allEntries.length} 条 · 当前命中 ${filtered.length} 条`;
+            const listEl = root.querySelector('.cps-at-kw-list');
+            if (listEl) listEl.innerHTML = rowsHtml;
+            const pagerEl = root.querySelector('#cps-at-mgr-pager');
+            if (pagerEl) {
+                pagerEl.innerHTML = totalPages > 1 ? `
+                    <div class="cps-pager">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-kw-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button>
+                        <span class="cps-meta">第 ${page} / ${totalPages} 页（每页 ${PAGE_SIZE} 条）</span>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-kw-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>下一页</button>
+                    </div>` : '';
+            }
         };
         root.addEventListener('click', async (e) => {
             const fBtn = e.target.closest?.('[data-kw-filter]');
             if (fBtn) {
                 filterGroup = fBtn.dataset.kwFilter || 'all';
                 page = 1;
-                render();
+                root.querySelectorAll('[data-kw-filter]').forEach((b) => {
+                    b.classList.toggle('is-active', b.dataset.kwFilter === filterGroup);
+                });
+                renderList();
                 return;
             }
             const pBtn = e.target.closest?.('[data-kw-page]');
             if (pBtn && !pBtn.disabled) {
                 page = Math.max(1, Number(pBtn.dataset.kwPage) || 1);
-                render();
+                renderList();
                 return;
             }
             if (e.target.closest?.('[data-kw-toggle-bulk]')) {
                 showBulk = !showBulk;
-                render();
+                renderBulk();
                 return;
             }
             if (e.target.closest?.('[data-kw-export-json]')) {
@@ -2195,21 +2213,25 @@ export const directorMethods = {
             if (e.target.closest?.('[data-kw-import-json]')) {
                 await this.openModuleImportDialog?.('atKeywords');
                 this.invalidateAtIndex();
-                render();
+                renderList();
                 return;
             }
             if (e.target.closest?.('[data-kw-add]')) {
-                const alias = String(root.querySelector('#cps-at-new-alias')?.value || '').trim();
+                const aliasInput = root.querySelector('#cps-at-new-alias');
+                const valInput = root.querySelector('#cps-at-new-val');
+                const alias = String(aliasInput?.value || '').trim();
                 const category = String(root.querySelector('#cps-at-new-cat')?.value || '其他').trim() || '其他';
-                const replacement = String(root.querySelector('#cps-at-new-val')?.value || '').trim();
+                const replacement = String(valInput?.value || '').trim();
                 if (!alias || !replacement) {
                     toast('请填写快捷词名称与展开内容。', 'warning');
                     return;
                 }
                 const next = [...getCustomKeywords(), { id: makeId('kw'), alias, category, replacement }];
                 saveCustomKeywords(next);
+                if (aliasInput) aliasInput.value = '';
+                if (valInput) valInput.value = '';
                 this.invalidateAtIndex();
-                render();
+                renderList();
                 this.renderAtHitBar();
                 toast(`已添加 @${alias.replace(/^@+/, '')}（${category}）。`, 'success');
                 return;
@@ -2251,7 +2273,8 @@ export const directorMethods = {
                     this.renderAtHitBar();
                 }
                 showBulk = false;
-                render();
+                renderBulk();
+                renderList();
                 toast(`批量导入完成：新增 ${added.length} 条、跳过重复/无效 ${skipped} 条。`, added.length ? 'success' : 'info');
                 return;
             }
@@ -2260,7 +2283,7 @@ export const directorMethods = {
                 const next = getCustomKeywords().filter((k) => k.id !== del.dataset.kwDel);
                 saveCustomKeywords(next);
                 this.invalidateAtIndex();
-                render();
+                renderList();
                 this.renderAtHitBar();
                 toast('已删除自定义快捷词。', 'info');
             }
@@ -2269,15 +2292,11 @@ export const directorMethods = {
             if (e.target?.id === 'cps-at-mgr-search') {
                 searchQuery = e.target.value || '';
                 page = 1;
-                render();
-                const input = root.querySelector('#cps-at-mgr-search');
-                if (input) {
-                    input.focus();
-                    input.setSelectionRange(searchQuery.length, searchQuery.length);
-                }
+                renderList();
             }
         });
-        render();
+        renderBulk();
+        renderList();
     },
 
     /* ---- Save Back to Character / Wardrobe (反哺入库) ---- */
@@ -2837,7 +2856,25 @@ export const directorMethods = {
         const pop = this.openDirectorPopover('pick-char', anchorEl, '<div class="cps-dir-picker"></div>', { wide: true });
         if (!pop) return;
 
-        const render = () => {
+        pop.innerHTML = `
+            <div class="cps-dir-picker-head">
+                <b>选择出场角色</b>
+                <div class="cps-dir-picker-tabs">
+                    <button type="button" class="${scope === 'current' ? 'is-active' : ''}" data-scope="current" ${info?.cardKey ? '' : 'disabled'}>当前卡</button>
+                    <button type="button" class="${scope === 'all' ? 'is-active' : ''}" data-scope="all">全部角色</button>
+                </div>
+            </div>
+            <input type="search" class="cps-input cps-dir-picker-search" placeholder="搜索角色名或外貌…" value="${htmlValue(query)}" autocomplete="off">
+            <div class="cps-dir-picker-list"></div>
+            <div class="cps-dir-picker-foot">
+                <span class="cps-meta cps-dir-pick-count"></span>
+                <div>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-pick-act="cancel">取消</button>
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-pick-act="apply">写入角色槽</button>
+                </div>
+            </div>`;
+
+        const renderList = () => {
             const list = filterCharacters(this.characters || [], {
                 cardKey: scope === 'current' && info?.cardKey ? info.cardKey : '',
                 query,
@@ -2855,43 +2892,28 @@ export const directorMethods = {
                 }).join('')
                 : '<div class="cps-dir-pick-empty">当前筛选下没有角色，可切换「全部角色」或前往角色与衣柜新建。</div>';
 
-            pop.innerHTML = `
-                <div class="cps-dir-picker-head">
-                    <b>选择出场角色</b>
-                    <div class="cps-dir-picker-tabs">
-                        <button type="button" class="${scope === 'current' ? 'is-active' : ''}" data-scope="current" ${info?.cardKey ? '' : 'disabled'}>当前卡</button>
-                        <button type="button" class="${scope === 'all' ? 'is-active' : ''}" data-scope="all">全部角色</button>
-                    </div>
-                </div>
-                <input type="search" class="cps-input cps-dir-picker-search" placeholder="搜索角色名或外貌…" value="${htmlValue(query)}">
-                <div class="cps-dir-picker-list">${itemsHtml}</div>
-                <div class="cps-dir-picker-foot">
-                    <span class="cps-meta">已选 ${selected.size} 人（支持多人合照）</span>
-                    <div>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-pick-act="cancel">取消</button>
-                        <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-pick-act="apply">写入角色槽</button>
-                    </div>
-                </div>`;
+            pop.querySelectorAll('.cps-dir-picker-tabs button[data-scope]').forEach((btn) => {
+                btn.classList.toggle('is-active', btn.dataset.scope === scope);
+            });
+            const listEl = pop.querySelector('.cps-dir-picker-list');
+            if (listEl) listEl.innerHTML = itemsHtml;
+            const countEl = pop.querySelector('.cps-dir-pick-count');
+            if (countEl) countEl.textContent = `已选 ${selected.size} 人（支持多人合照）`;
             this.repositionDirectorPopover();
         };
 
-        render();
+        renderList();
         pop.addEventListener('input', (e) => {
             if (e.target.classList.contains('cps-dir-picker-search')) {
                 query = e.target.value;
-                render();
-                const inp = pop.querySelector('.cps-dir-picker-search');
-                if (inp) {
-                    inp.focus();
-                    inp.setSelectionRange(query.length, query.length);
-                }
+                renderList();
             }
         });
         pop.addEventListener('click', (e) => {
             const scopeBtn = e.target.closest?.('[data-scope]');
             if (scopeBtn) {
                 scope = scopeBtn.dataset.scope;
-                render();
+                renderList();
                 return;
             }
             const row = e.target.closest?.('[data-pick-id]');
@@ -2899,7 +2921,7 @@ export const directorMethods = {
                 const id = row.dataset.pickId;
                 if (selected.has(id)) selected.delete(id);
                 else selected.add(id);
-                render();
+                renderList();
                 return;
             }
             const act = e.target.closest?.('[data-pick-act]')?.dataset.pickAct;
@@ -2972,12 +2994,38 @@ export const directorMethods = {
         const pop = this.openDirectorPopover('pick-outfit', anchorEl, '<div class="cps-dir-picker"></div>', { wide: true });
         if (!pop) return;
 
-        const render = () => {
+        const partsHtml = `<button type="button" class="${part === 'all' ? 'is-active' : ''}" data-part="all">全部</button>` +
+            OUTFIT_PARTS.map((p) => `<button type="button" class="${part === p.id ? 'is-active' : ''}" data-part="${p.id}">${htmlValue(p.label)}</button>`).join('');
+        const combos = Array.isArray(this.outfitCombos) ? this.outfitCombos : [];
+        const combosHtml = `
+            <div class="cps-dir-combo-strip">
+                <div class="cps-dir-combo-head">
+                    <b>👗 服装搭配预设</b>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-pick-combo-manage>管理搭配</button>
+                </div>
+                ${combos.length
+                    ? `<div class="cps-dir-combo-chips">${combos.map((c) => `<button type="button" class="cps-dir-combo-chip" data-pick-combo-id="${htmlValue(c.id)}" title="${htmlValue(c.prompt || c.name)}"><b>${htmlValue(c.name)}</b><span>${htmlValue(truncateText(c.prompt || '', 36))}</span></button>`).join('')}</div>`
+                    : '<div class="cps-dir-pick-empty cps-dir-pick-empty-sm">还没有服装搭配预设，可在「角色与衣柜 → 服装预设 → 服装搭配」或服装槽「存为 ▾」创建。</div>'}
+            </div>`;
+        pop.innerHTML = `
+            <div class="cps-dir-picker-head">
+                <b>换装 / 搭配${primaryChar ? ` · ${htmlValue(primaryChar.name)}` : ''}</b>
+            </div>
+            ${combosHtml}
+            <div class="cps-dir-picker-parts">${partsHtml}</div>
+            <input type="search" class="cps-input cps-dir-picker-search" placeholder="搜索服装名或描述…" value="${htmlValue(query)}" autocomplete="off">
+            <div class="cps-dir-picker-list"></div>
+            <div class="cps-dir-picker-foot">
+                <span class="cps-meta cps-dir-pick-count"></span>
+                <div>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-pick-act="cancel">取消</button>
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-pick-act="apply">写入服装槽</button>
+                </div>
+            </div>`;
+
+        const renderList = () => {
             const filtered = filterOutfits(this.outfits || [], { category: part, query });
             const sorted = [...filtered].sort((a, b) => (recSet.has(b.id) ? 1 : 0) - (recSet.has(a.id) ? 1 : 0));
-            const partsHtml = `<button type="button" class="${part === 'all' ? 'is-active' : ''}" data-part="all">全部</button>` +
-                OUTFIT_PARTS.map((p) => `<button type="button" class="${part === p.id ? 'is-active' : ''}" data-part="${p.id}">${htmlValue(p.label)}</button>`).join('');
-
             const itemsHtml = sorted.length
                 ? sorted.map((o) => {
                     const isSel = selected.has(o.id);
@@ -2992,45 +3040,21 @@ export const directorMethods = {
                 }).join('')
                 : '<div class="cps-dir-pick-empty">衣柜暂无匹配服装，可前往「角色与衣柜」提取或新建。</div>';
 
-            const combos = Array.isArray(this.outfitCombos) ? this.outfitCombos : [];
-            const combosHtml = `
-                <div class="cps-dir-combo-strip">
-                    <div class="cps-dir-combo-head">
-                        <b>👗 服装搭配预设</b>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-pick-combo-manage>管理搭配</button>
-                    </div>
-                    ${combos.length
-                        ? `<div class="cps-dir-combo-chips">${combos.map((c) => `<button type="button" class="cps-dir-combo-chip" data-pick-combo-id="${htmlValue(c.id)}" title="${htmlValue(c.prompt || c.name)}"><b>${htmlValue(c.name)}</b><span>${htmlValue(truncateText(c.prompt || '', 36))}</span></button>`).join('')}</div>`
-                        : '<div class="cps-dir-pick-empty cps-dir-pick-empty-sm">还没有服装搭配预设，可在「角色与衣柜 → 服装预设 → 服装搭配」或服装槽「存为 ▾」创建。</div>'}
-                </div>`;
-            pop.innerHTML = `
-                <div class="cps-dir-picker-head">
-                    <b>换装 / 搭配${primaryChar ? ` · ${htmlValue(primaryChar.name)}` : ''}</b>
-                </div>
-                ${combosHtml}
-                <div class="cps-dir-picker-parts">${partsHtml}</div>
-                <input type="search" class="cps-input cps-dir-picker-search" placeholder="搜索服装名或描述…" value="${htmlValue(query)}">
-                <div class="cps-dir-picker-list">${itemsHtml}</div>
-                <div class="cps-dir-picker-foot">
-                    <span class="cps-meta">已选 ${selected.size} 件（支持单选套装或多件混搭）</span>
-                    <div>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-pick-act="cancel">取消</button>
-                        <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-pick-act="apply">写入服装槽</button>
-                    </div>
-                </div>`;
+            pop.querySelectorAll('.cps-dir-picker-parts button[data-part]').forEach((btn) => {
+                btn.classList.toggle('is-active', btn.dataset.part === part);
+            });
+            const listEl = pop.querySelector('.cps-dir-picker-list');
+            if (listEl) listEl.innerHTML = itemsHtml;
+            const countEl = pop.querySelector('.cps-dir-pick-count');
+            if (countEl) countEl.textContent = `已选 ${selected.size} 件（支持单选套装或多件混搭）`;
             this.repositionDirectorPopover();
         };
 
-        render();
+        renderList();
         pop.addEventListener('input', (e) => {
             if (e.target.classList.contains('cps-dir-picker-search')) {
                 query = e.target.value;
-                render();
-                const inp = pop.querySelector('.cps-dir-picker-search');
-                if (inp) {
-                    inp.focus();
-                    inp.setSelectionRange(query.length, query.length);
-                }
+                renderList();
             }
         });
         pop.addEventListener('click', (e) => {
@@ -3068,7 +3092,7 @@ export const directorMethods = {
             const partBtn = e.target.closest?.('[data-part]');
             if (partBtn) {
                 part = partBtn.dataset.part;
-                render();
+                renderList();
                 return;
             }
             const row = e.target.closest?.('[data-pick-id]');
@@ -3076,7 +3100,7 @@ export const directorMethods = {
                 const id = row.dataset.pickId;
                 if (selected.has(id)) selected.delete(id);
                 else selected.add(id);
-                render();
+                renderList();
                 return;
             }
             const act = e.target.closest?.('[data-pick-act]')?.dataset.pickAct;

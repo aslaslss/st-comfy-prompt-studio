@@ -1704,23 +1704,22 @@ export const wardrobeMethods = {
 
     bindPresetSearchInputs(rootEl) {
         if (!rootEl) return;
-        const bind = (selector, prop, pageBucket) => {
+        const bind = (selector, prop, pageBucket, wrapSelector, gridMethod) => {
             const el = rootEl.querySelector(selector);
             if (!el) return;
             el.addEventListener('input', () => {
                 this[prop] = el.value || '';
                 if (this.presetPages) this.presetPages[pageBucket] = 1;
-                this.renderWardrobe();
-                const next = this.root?.querySelector(selector);
-                if (next) {
-                    next.focus();
-                    next.setSelectionRange(next.value.length, next.value.length);
+                const gridWrap = rootEl.querySelector(wrapSelector) || this.root?.querySelector(wrapSelector);
+                if (gridWrap && typeof this[gridMethod] === 'function') {
+                    gridWrap.innerHTML = this[gridMethod]();
+                    this.bindPresetVisualCardGestures(gridWrap);
                 }
             });
         };
-        bind('#cps-pose-search', 'poseQuery', 'poses');
-        bind('#cps-scene-search', 'sceneQuery', 'scenes');
-        bind('#cps-fullcombo-search', 'fullComboQuery', 'fullCombos');
+        bind('#cps-pose-search', 'poseQuery', 'poses', '#cps-pose-grid-wrap', 'posePresetsGridHtml');
+        bind('#cps-scene-search', 'sceneQuery', 'scenes', '#cps-scene-grid-wrap', 'scenePresetsGridHtml');
+        bind('#cps-fullcombo-search', 'fullComboQuery', 'fullCombos', '#cps-fullcombo-grid-wrap', 'fullCombosGridHtml');
     },
 
     outfitCombosPageHtml() {
@@ -1750,17 +1749,16 @@ export const wardrobeMethods = {
             ${this.presetPagerHtml('outfitCombos', list.length, page, pageSize)}`;
     },
 
-    posePresetsPageHtml() {
-        const cats = [
-            { id: 'all', label: '全部' },
-            { id: 'expression', label: '表情神态' },
-            { id: 'daily', label: '日常姿势' },
-            { id: 'intimate', label: '亲密互动' },
-            { id: 'nsfw', label: 'NSFW' },
-            { id: 'duo', label: '双人动作' },
-            { id: 'other', label: '其他' },
-        ];
-        const catLabels = Object.fromEntries(cats.map((c) => [c.id, c.label]));
+    posePresetsGridHtml() {
+        const catLabels = {
+            all: '全部',
+            expression: '表情神态',
+            daily: '日常姿势',
+            intimate: '亲密互动',
+            nsfw: 'NSFW',
+            duo: '双人动作',
+            other: '其他',
+        };
         const activeCat = this.poseCategoryFilter || 'all';
         const q = String(this.poseQuery || '').trim().toLowerCase();
         const all = [...(this.posePresets || [])].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
@@ -1786,6 +1784,23 @@ export const wardrobeMethods = {
             })).join('')
             : '<div class="cps-inline-empty">还没有表情动作预设。点击「新建表情动作」创建，或在工作台剧情槽「存为 ▾ → 存为表情动作预设」。</div>';
         return `
+            ${this.presetSelectionTrayHtml('pose', filtered)}
+            <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
+            ${this.presetPagerHtml('poses', filtered.length, page, pageSize)}`;
+    },
+
+    posePresetsPageHtml() {
+        const cats = [
+            { id: 'all', label: '全部' },
+            { id: 'expression', label: '表情神态' },
+            { id: 'daily', label: '日常姿势' },
+            { id: 'intimate', label: '亲密互动' },
+            { id: 'nsfw', label: 'NSFW' },
+            { id: 'duo', label: '双人动作' },
+            { id: 'other', label: '其他' },
+        ];
+        const activeCat = this.poseCategoryFilter || 'all';
+        return `
             <div class="cps-wardrobe-inner">
                 <div class="cps-wardrobe-toolbar">
                     <div class="cps-filter-chips">
@@ -1801,23 +1816,20 @@ export const wardrobeMethods = {
                         </div>
                     </div>
                 </div>
-                ${this.presetSelectionTrayHtml('pose', filtered)}
-                <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
-                ${this.presetPagerHtml('poses', filtered.length, page, pageSize)}
+                <div id="cps-pose-grid-wrap">${this.posePresetsGridHtml()}</div>
             </div>`;
     },
 
-    scenePresetsPageHtml() {
-        const cats = [
-            { id: 'all', label: '全部' },
-            { id: 'indoor', label: '室内场景' },
-            { id: 'outdoor', label: '室外环境' },
-            { id: 'lighting', label: '光影氛围' },
-            { id: 'camera', label: '镜头构图' },
-            { id: 'fantasy', label: '奇幻魔法' },
-            { id: 'other', label: '其他' },
-        ];
-        const catLabels = Object.fromEntries(cats.map((c) => [c.id, c.label]));
+    scenePresetsGridHtml() {
+        const catLabels = {
+            all: '全部',
+            indoor: '室内场景',
+            outdoor: '室外环境',
+            lighting: '光影氛围',
+            camera: '镜头构图',
+            fantasy: '奇幻魔法',
+            other: '其他',
+        };
         const activeCat = this.sceneCategoryFilter || 'all';
         const q = String(this.sceneQuery || '').trim().toLowerCase();
         const all = [...(this.scenePresets || [])].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
@@ -1843,6 +1855,23 @@ export const wardrobeMethods = {
             })).join('')
             : '<div class="cps-inline-empty">还没有场景预设。点击「新建场景预设」，或在工作台剧情槽「存为 ▾ → 存为场景预设」。</div>';
         return `
+            ${this.presetSelectionTrayHtml('scene', filtered)}
+            <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
+            ${this.presetPagerHtml('scenes', filtered.length, page, pageSize)}`;
+    },
+
+    scenePresetsPageHtml() {
+        const cats = [
+            { id: 'all', label: '全部' },
+            { id: 'indoor', label: '室内场景' },
+            { id: 'outdoor', label: '室外环境' },
+            { id: 'lighting', label: '光影氛围' },
+            { id: 'camera', label: '镜头构图' },
+            { id: 'fantasy', label: '奇幻魔法' },
+            { id: 'other', label: '其他' },
+        ];
+        const activeCat = this.sceneCategoryFilter || 'all';
+        return `
             <div class="cps-wardrobe-inner">
                 <div class="cps-wardrobe-toolbar">
                     <div class="cps-filter-chips">
@@ -1858,13 +1887,11 @@ export const wardrobeMethods = {
                         </div>
                     </div>
                 </div>
-                ${this.presetSelectionTrayHtml('scene', filtered)}
-                <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
-                ${this.presetPagerHtml('scenes', filtered.length, page, pageSize)}
+                <div id="cps-scene-grid-wrap">${this.scenePresetsGridHtml()}</div>
             </div>`;
     },
 
-    fullCombosPageHtml() {
+    fullCombosGridHtml() {
         const q = String(this.fullComboQuery || '').trim().toLowerCase();
         const all = [...(this.fullCombos || [])].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
         const filtered = all.filter((c) => {
@@ -1891,9 +1918,17 @@ export const wardrobeMethods = {
             }).join('')
             : '<div class="cps-inline-empty">还没有完整搭配预设。完整搭配仅包含「服装 + 动作 + 场景 + 连接词」（不含角色），可任意套用到不同角色而不覆盖角色槽。</div>';
         return `
+            ${this.presetSelectionTrayHtml('fullCombo', filtered)}
+            <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
+            ${this.presetPagerHtml('fullCombos', filtered.length, page, pageSize)}`;
+    },
+
+    fullCombosPageHtml() {
+        const allCount = (this.fullCombos || []).length;
+        return `
             <div class="cps-wardrobe-inner">
                 <div class="cps-wardrobe-toolbar">
-                    <span class="cps-meta">共 ${all.length} 套通用完整搭配（严禁含角色外貌；套用时不改动角色槽及其锁定状态；支持 @服装/@动作/@场景 嵌套）</span>
+                    <span class="cps-meta">共 ${allCount} 套通用完整搭配（严禁含角色外貌；套用时不改动角色槽及其锁定状态；支持 @服装/@动作/@场景 嵌套）</span>
                     <div class="cps-wardrobe-toolbar-right">
                         <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass"></i><input id="cps-fullcombo-search" class="cps-input" type="search" value="${htmlValue(this.fullComboQuery || '')}" placeholder="搜索搭配名 / 服装 / 动作 / 场景" autocomplete="off"></div>
                         <div class="cps-wardrobe-tool-actions">
@@ -1903,9 +1938,7 @@ export const wardrobeMethods = {
                         </div>
                     </div>
                 </div>
-                ${this.presetSelectionTrayHtml('fullCombo', filtered)}
-                <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
-                ${this.presetPagerHtml('fullCombos', filtered.length, page, pageSize)}
+                <div id="cps-fullcombo-grid-wrap">${this.fullCombosGridHtml()}</div>
             </div>`;
     },
 

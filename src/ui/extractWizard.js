@@ -258,7 +258,12 @@ export const extractWizardMethods = {
             } else if (target.matches?.('[data-xselect]')) {
                 this.handleExtractSelect(target.dataset.xselect, target, state).catch((error) => this.reportError(error, '读取失败'));
             } else if (target.matches?.('[data-xfield]') && target.tagName === 'SELECT') {
-                this.handleExtractFieldInput(target.dataset.xfield, target);
+                this.handleExtractFieldInput(target.dataset.xfield, target, { commit: true });
+            } else if (target.matches?.('[data-xfield]') && target.tagName === 'INPUT') {
+                const field = target.dataset.xfield;
+                if (field === 'target-per-type' || field === 'manual-batches' || field === 'tag-rand-count' || field === 'attach-count') {
+                    this.handleExtractFieldInput(field, target, { commit: true });
+                }
             }
         });
         body.addEventListener('input', (event) => {
@@ -1622,7 +1627,7 @@ export const extractWizardMethods = {
         });
     },
 
-    handleExtractFieldInput(path, target) {
+    handleExtractFieldInput(path, target, { commit = false } = {}) {
         const state = this.extractState || this.extractSession;
         if (path === 'tag-dedup-mode') {
             if (!state) return;
@@ -1636,8 +1641,11 @@ export const extractWizardMethods = {
         if (path === 'manual-batches') {
             if (!state) return;
             const raw = String(target.value ?? '').trim();
+            if (!commit && raw === '') return;
             const parsed = raw === '' ? 0 : Number(raw);
-            state.manualBatches = Number.isFinite(parsed) ? Math.max(0, Math.min(10, Math.round(parsed))) : 0;
+            const clamped = Number.isFinite(parsed) ? Math.max(0, Math.min(10, Math.round(parsed))) : 0;
+            state.manualBatches = clamped;
+            if (commit && target.tagName === 'INPUT') target.value = String(clamped);
             this.persistExtractPrefs(state);
             if (target.tagName === 'SELECT') this.renderExtractModal(state);
             else this.updateExtractBatchHintDom(state);
@@ -1666,9 +1674,12 @@ export const extractWizardMethods = {
         }
         if (path === 'tag-rand-count') {
             if (!state) return;
-            const raw = Number(target.value);
+            const rawStr = String(target.value ?? '').trim();
+            if (!commit && rawStr === '') return;
+            const raw = rawStr === '' ? 50 : Number(rawStr);
             const n = Number.isFinite(raw) ? Math.max(1, Math.min(2000, Math.round(raw))) : 50;
             state.tagRandomCount = n;
+            if (commit && target.tagName === 'INPUT') target.value = String(n);
             const body = state.modal?.body;
             if (body) {
                 const pickRandBtn = body.querySelector('[data-xaction="tag-cat-pick-rand"]');
@@ -1686,17 +1697,33 @@ export const extractWizardMethods = {
         }
         if (path === 'target-per-type') {
             if (!state) return;
-            const raw = Number(target.value);
-            state.tagTargetPerType = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.round(raw))) : 5;
-            this.renderExtractModal(state);
+            const rawStr = String(target.value ?? '').trim();
+            if (!commit && rawStr === '') return;
+            const raw = rawStr === '' ? 5 : Number(rawStr);
+            const n = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.round(raw))) : 5;
+            state.tagTargetPerType = n;
+            if (commit && target.tagName === 'INPUT') target.value = String(n);
+            const body = state.modal?.body;
+            if (body) {
+                body.querySelectorAll('[data-xaction="extract-target-per-type"]').forEach((btn) => {
+                    const active = Number(btn.dataset.value) === n;
+                    btn.classList.toggle('is-active', active);
+                    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                });
+            }
+            this.persistExtractPrefs(state);
+            this.updateExtractBatchHintDom(state);
             return;
         }
         if (path === 'attach-count') {
             if (!state) return;
-            const raw = Number(target.value);
+            const rawStr = String(target.value ?? '').trim();
+            if (!commit && rawStr === '') return;
+            const raw = rawStr === '' ? 0 : Number(rawStr);
             const count = Number.isFinite(raw) ? Math.max(0, Math.min(20, Math.round(raw))) : 0;
             state.attachCount = count;
             state.attachRecent = count > 0;
+            if (commit && target.tagName === 'INPUT') target.value = String(count);
             const modal = state.modal;
             if (modal) {
                 const toggle = modal.body.querySelector('[data-xcheck="attach-recent"]');

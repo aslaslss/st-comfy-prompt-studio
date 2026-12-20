@@ -277,7 +277,9 @@ export const aiAssistantMethods = {
                 if (srcKey === 'autoSafeCreate') {
                     state.autoSafeCreate = Boolean(target.checked);
                 } else if (srcKey === 'recentCount') {
-                    state.sources.recentCount = Math.max(1, Math.min(20, Math.round(Number(target.value) || 6)));
+                    const count = Math.max(1, Math.min(20, Math.round(Number(target.value) || 6)));
+                    state.sources.recentCount = count;
+                    target.value = String(count);
                 } else if (Object.prototype.hasOwnProperty.call(state.sources, srcKey)) {
                     state.sources[srcKey] = Boolean(target.checked);
                 }
@@ -289,7 +291,9 @@ export const aiAssistantMethods = {
                 } catch {
                     // prefs persistence must never break the drawer
                 }
-                this.renderAiAssistantSources(state);
+                if (srcKey !== 'recentCount') {
+                    this.renderAiAssistantSources(state);
+                }
                 return;
             }
             if (target.dataset.aaCheck === 'action') {
