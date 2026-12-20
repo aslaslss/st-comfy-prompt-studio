@@ -84,6 +84,11 @@ import {
     detectBatchDuplicates,
     generateShortAlias,
     matchSourceTagsFromPrompt,
+    POSE_CATEGORY_DEFS,
+    SCENE_CATEGORY_DEFS,
+    inferPoseCategory,
+    inferSceneCategory,
+    normalizeCategoryPlan,
 } from '../extractPrompts.js';
 import {
     collectWorldInfoNames,
@@ -170,6 +175,7 @@ export const extractWizardMethods = {
                 tagHideScanned: prefs.tagHideScanned === true,
                 dedupSwitches: normalizeDedupSwitches(prefs.dedupSwitches),
                 dedupConfig,
+                ...normalizeCategoryPlan(prefs),
                 previewHideDup: Boolean(dedupConfig.hideDupPreview),
                 tagUsageLedger: normalizeTagUsageLedger(null),
                 genderFilter: prefs.genderFilter,
@@ -474,6 +480,7 @@ export const extractWizardMethods = {
             manualTagLimit: Number.isFinite(Number(state.manualTagLimit)) ? Number(state.manualTagLimit) : 0,
             dedupSwitches: normalizeDedupSwitches(state.dedupSwitches),
             dedupConfig: normalizeDedupConfig(state.dedupConfig),
+            ...normalizeCategoryPlan(state),
         };
         if (state.wiEntries.length || state.wiSelectedWorld) {
             prefs.worldbook = {
@@ -1070,7 +1077,8 @@ export const extractWizardMethods = {
         const typeSet = new Set(types);
         const info = this.computeExtractRows(state);
         const catalog = this.extractOutfitCatalog(info.rows.map((row) => row.name), mode, types);
-        const builtPrompt = buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog });
+        const categoryPlan = normalizeCategoryPlan(state);
+        const builtPrompt = buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog, categoryPlan, countTarget: state.source === 'tags' ? (Number(state.tagTargetPerType) || 5) : 0 });
         const promptValue = state.systemPromptOverride || builtPrompt;
         const genderButtons = [['all', '全部'], ['female', '仅女性'], ['male', '仅男性']]
             .map(([id, label]) => `<button type="button" class="cps-filter-chip ${state.genderFilter === id ? 'is-active' : ''}" data-xaction="gender-filter" data-value="${id}" aria-pressed="${state.genderFilter === id ? 'true' : 'false'}">${label}</button>`)
@@ -1160,6 +1168,29 @@ export const extractWizardMethods = {
                     <div class="cps-extract-mode-seg" role="group" aria-label="提取模式">${modeButtons}${extraModeButtons}</div>
                     <span class="cps-meta cps-extract-mode-hint">${htmlValue(modeHint)}</span>
                 </div>
+                ${(() => {
+                    if (!typeSet.has('action') && !typeSet.has('scene')) return '';
+                    const modeDefs = [['auto', '🧠 智能自动'], ['even', '⚖️ 各类平均'], ['custom', '🎯 自选分类']];
+                    const poseRow = typeSet.has('action')
+                        ? `<div class="cps-cat-plan-row">
+                                <span class="cps-cat-plan-tag">动作</span>
+                                <div class="cps-dedup-preset-seg">${modeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.poseCatMode === id ? 'is-active' : ''}" data-xaction="pose-cat-mode" data-value="${id}" aria-pressed="${categoryPlan.poseCatMode === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
+                                ${categoryPlan.poseCatMode !== 'custom' ? `<label class="cps-check cps-check-compact cps-cat-nsfw-check"><input type="checkbox" data-xcheck="pose-cat-nsfw" ${categoryPlan.poseCatIncludeNsfw ? 'checked' : ''}><span>含 NSFW 动作</span></label>` : ''}
+                                ${categoryPlan.poseCatMode === 'custom' ? `<div class="cps-cat-pill-row">${POSE_CATEGORY_DEFS.map((c) => `<button type="button" class="cps-cat-pill ${c.id === 'nsfw' ? 'is-nsfw' : ''} ${categoryPlan.poseCustomCats.includes(c.id) ? 'is-active' : ''}" data-xaction="pose-custom-cat" data-value="${c.id}" aria-pressed="${categoryPlan.poseCustomCats.includes(c.id) ? 'true' : 'false'}">${htmlValue(c.label)}</button>`).join('')}</div>` : ''}
+                            </div>`
+                        : '';
+                    const sceneRow = typeSet.has('scene')
+                        ? `<div class="cps-cat-plan-row">
+                                <span class="cps-cat-plan-tag">场景</span>
+                                <div class="cps-dedup-preset-seg">${modeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.sceneCatMode === id ? 'is-active' : ''}" data-xaction="scene-cat-mode" data-value="${id}" aria-pressed="${categoryPlan.sceneCatMode === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
+                                ${categoryPlan.sceneCatMode === 'custom' ? `<div class="cps-cat-pill-row">${SCENE_CATEGORY_DEFS.map((c) => `<button type="button" class="cps-cat-pill ${categoryPlan.sceneCustomCats.includes(c.id) ? 'is-active' : ''}" data-xaction="scene-custom-cat" data-value="${c.id}" aria-pressed="${categoryPlan.sceneCustomCats.includes(c.id) ? 'true' : 'false'}">${htmlValue(c.label)}</button>`).join('')}</div>` : ''}
+                            </div>`
+                        : '';
+                    return `<div class="cps-extract-config-row cps-cat-plan-box" role="group" aria-label="动作与场景子分类分配">
+                        <span class="cps-extract-config-label">子分类分配</span>
+                        <div class="cps-cat-plan-rows">${poseRow}${sceneRow}</div>
+                    </div>`;
+                })()}
                 ${targetRowHtml}
                 <div class="cps-extract-config-row cps-extract-controls-row">
                     <div class="cps-extract-control-group">
@@ -1535,16 +1566,21 @@ export const extractWizardMethods = {
             const visible = sortDupFirst(list, (item) => item.dupName || item.dupReason);
             return `<div class="cps-extract-group" data-type="${type}">
                 <div class="cps-extract-group-head"><b>${label}（${visible.length}${hideDup ? `/${list.length}` : ''}）</b>${dupCnt ? `<span class="cps-badge cps-badge-dup-count">疑似重复 ${dupCnt} 条</span>` : ''}<span class="cps-meta">${targetHint}</span></div>
-                ${visible.length ? visible.map(({ item, idx: i }) => `<div class="cps-extract-preset-card ${item.checked === false ? 'is-unchecked' : ''} ${(item.dupName || item.dupReason) ? 'is-dup' : ''}">
+                ${visible.length ? visible.map(({ item, idx: i }) => {
+                    const catDefs = type === 'action' ? POSE_CATEGORY_DEFS : SCENE_CATEGORY_DEFS;
+                    const curCat = item.categoryManual && item.category ? item.category : (type === 'action' ? inferPoseCategory(item) : inferSceneCategory(item));
+                    return `<div class="cps-extract-preset-card ${item.checked === false ? 'is-unchecked' : ''} ${(item.dupName || item.dupReason) ? 'is-dup' : ''}">
                     <div class="cps-extract-outfit-head">
                         <label class="cps-check"><input type="checkbox" data-xcheck="${checkKind}" data-index="${i}" ${item.checked === false ? '' : 'checked'}><span>入库</span></label>
                         <input class="cps-input cps-input-sm" data-xfield="${prefix}:${i}:name" value="${htmlValue(item.name)}" aria-label="${label}名">
+                        <select class="cps-input cps-select cps-select-sm" data-xfield="${prefix}:${i}:category" aria-label="${label}子分类">${catDefs.map((c) => `<option value="${c.id}" ${selectedValue(curCat, c.id)}>${htmlValue(c.label)}</option>`).join('')}</select>
                         ${renderDupTag(item)}
                     </div>
                     ${renderAliasesRow(item.aliases)}
                     ${this.extractSourceTagsHtml(item)}
                     <textarea class="cps-input" rows="2" data-xfield="${prefix}:${i}:prompt" aria-label="${label}提示词">${htmlValue(item.prompt)}</textarea>
-                </div>`).join('') : '<div class="cps-inline-empty">该分类下均为重复项，已隐藏。</div>'}
+                </div>`;
+                }).join('') : '<div class="cps-inline-empty">该分类下均为重复项，已隐藏。</div>'}
             </div>`;
         };
         const sceneHtml = presetGroupHtml(scenes, 'scene', 'sc', 'sc', '完整场景', '入库到「完整场景」预设库，自动注册 @快捷词');
@@ -1697,10 +1733,16 @@ export const extractWizardMethods = {
             if (combo) combo[parts[2]] = value;
         } else if (kind === 'sc') {
             const item = preview.scenes?.[Number(parts[1])];
-            if (item) item[parts[2]] = value;
+            if (item) {
+                item[parts[2]] = value;
+                if (parts[2] === 'category') item.categoryManual = true;
+            }
         } else if (kind === 'ac') {
             const item = preview.actions?.[Number(parts[1])];
-            if (item) item[parts[2]] = value;
+            if (item) {
+                item[parts[2]] = value;
+                if (parts[2] === 'category') item.categoryManual = true;
+            }
         } else if (kind === 'fc') {
             const combo = preview.fullCombos?.[Number(parts[1])];
             if (combo) combo[parts[2]] = value;
@@ -1844,6 +1886,13 @@ export const extractWizardMethods = {
         if (kind === 'exclude-long') {
             state.excludeLongText = Boolean(target.checked);
             state.preview = null;
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (kind === 'pose-cat-nsfw') {
+            state.poseCatIncludeNsfw = Boolean(target.checked);
+            state.systemPromptOverride = '';
             this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
@@ -2497,6 +2546,48 @@ export const extractWizardMethods = {
             this.renderExtractPreview(state);
             return;
         }
+        if (action === 'pose-cat-mode') {
+            state.poseCatMode = ['auto', 'even', 'custom'].includes(btn.dataset.value) ? btn.dataset.value : 'auto';
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'scene-cat-mode') {
+            state.sceneCatMode = ['auto', 'even', 'custom'].includes(btn.dataset.value) ? btn.dataset.value : 'auto';
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'pose-custom-cat') {
+            const val = String(btn.dataset.value || '');
+            const cur = new Set(normalizeCategoryPlan(state).poseCustomCats);
+            if (cur.has(val)) {
+                if (cur.size > 1) cur.delete(val);
+            } else if (POSE_CATEGORY_DEFS.some((c) => c.id === val)) {
+                cur.add(val);
+            }
+            state.poseCustomCats = Array.from(cur);
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
+        if (action === 'scene-custom-cat') {
+            const val = String(btn.dataset.value || '');
+            const cur = new Set(normalizeCategoryPlan(state).sceneCustomCats);
+            if (cur.has(val)) {
+                if (cur.size > 1) cur.delete(val);
+            } else if (SCENE_CATEGORY_DEFS.some((c) => c.id === val)) {
+                cur.add(val);
+            }
+            state.sceneCustomCats = Array.from(cur);
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractModal(state);
+            return;
+        }
         if (action === 'dedup-preset') {
             const preset = ['loose', 'balanced', 'strict'].includes(btn.dataset.value) ? btn.dataset.value : 'balanced';
             state.dedupConfig = normalizeDedupConfig({
@@ -2695,6 +2786,7 @@ export const extractWizardMethods = {
                             previousTitles: generatedTitles,
                             dedupSwitches,
                             pairAvoidanceHints,
+                            categoryPlan: normalizeCategoryPlan(state),
                         });
                     const userPrompt = buildTagBatchUserPrompt({
                         batchIndex: b,
@@ -2759,7 +2851,7 @@ export const extractWizardMethods = {
                 }
             } else {
                 const systemPrompt = String(state.systemPromptOverride || '').trim()
-                    || buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog, sourceKind: state.source === 'tags' ? 'tags' : '' });
+                    || buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog, sourceKind: state.source === 'tags' ? 'tags' : '', categoryPlan: normalizeCategoryPlan(state), countTarget: state.source === 'tags' ? (Number(state.tagTargetPerType) || 5) : 0 });
                 const userPrompt = buildExtractUserPrompt({ rows, mode, recentMessages, types, sourceKind: state.source === 'tags' ? 'tags' : '' });
                 const raw = await requestAiCompletion({
                     systemPrompt,
@@ -3065,6 +3157,7 @@ export const extractWizardMethods = {
                 dedupSwitches,
                 pairAvoidanceHints,
                 forbiddenSigs,
+                categoryPlan: normalizeCategoryPlan(state),
             });
             const userPrompt = buildTagBatchUserPrompt({
                 batchIndex: 1,
@@ -3457,6 +3550,8 @@ export const extractWizardMethods = {
                 await saveScenePreset({
                     name: String(item.name || '').trim() || promptText.slice(0, 24) || '未命名场景',
                     type: 'scene',
+                    category: item.categoryManual && item.category ? item.category : inferSceneCategory(item),
+                    style: state.style || 'moss',
                     scene: promptText,
                     prompt: promptText,
                     aliases: resolveAliases(item),
@@ -3470,6 +3565,8 @@ export const extractWizardMethods = {
                 const sig = normalizeDedupSig('action', item.dedupSig) || extractHeuristicDedupSig('action', item);
                 await savePosePreset({
                     name: String(item.name || '').trim() || promptText.slice(0, 24) || '未命名表情动作',
+                    category: item.categoryManual && item.category ? item.category : inferPoseCategory(item),
+                    style: state.style || 'moss',
                     pose: promptText,
                     prompt: promptText,
                     aliases: resolveAliases(item),

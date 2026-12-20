@@ -271,6 +271,16 @@ export function normalizeExtractPrefs(input) {
         if (rawManualTagLimit < 0) manualTagLimit = -1;
         else manualTagLimit = Math.max(40, Math.min(200, Math.round(rawManualTagLimit)));
     }
+    const allowedCatModes = ['auto', 'even', 'custom'];
+    const allowedPoseCats = ['expression', 'daily', 'intimate', 'nsfw', 'duo', 'other'];
+    const allowedSceneCats = ['indoor', 'outdoor', 'lighting', 'camera', 'fantasy', 'other'];
+    const poseCatMode = allowedCatModes.includes(source.poseCatMode) ? source.poseCatMode : 'auto';
+    const poseCatIncludeNsfw = source.poseCatIncludeNsfw === true;
+    const rawPoseCustom = cleanList(source.poseCustomCats).filter((c) => allowedPoseCats.includes(c));
+    const poseCustomCats = rawPoseCustom.length ? rawPoseCustom : ['expression', 'daily', 'intimate'];
+    const sceneCatMode = allowedCatModes.includes(source.sceneCatMode) ? source.sceneCatMode : 'auto';
+    const rawSceneCustom = cleanList(source.sceneCustomCats).filter((c) => allowedSceneCats.includes(c));
+    const sceneCustomCats = rawSceneCustom.length ? rawSceneCustom : ['indoor', 'outdoor', 'lighting', 'fantasy'];
     return {
         source: allowedSource.includes(source.source) ? source.source : 'worldbook',
         shujuku: {
@@ -299,6 +309,11 @@ export function normalizeExtractPrefs(input) {
         manualTagLimit,
         dedupSwitches,
         dedupConfig,
+        poseCatMode,
+        poseCatIncludeNsfw,
+        poseCustomCats,
+        sceneCatMode,
+        sceneCustomCats,
     };
 }
 
@@ -857,7 +872,7 @@ function buildDefaultSettings() {
             activeOutfitPart: 'all',
             globalServiceCollapsed: false,
             globalServiceTab: 'ai',
-            wardrobeQuickCollapsed: false,
+            settingsTab: 'services',
             historyCharacterFilter: 'all',
             activeCharacterTab: 'profile',
             atReplaceEnabled: true,

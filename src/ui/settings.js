@@ -90,24 +90,25 @@ export const settingsMethods = {
         const fixedList = Object.values(getFixedPresets());
         const sizes = getSizePresets();
         const tr = this.settings.translation;
-        if (this.uiState().globalServiceCollapsed) this.collapsedSections.add('global-services');
-        else this.collapsedSections.delete('global-services');
-        root.innerHTML = `
-            <div class="cps-settings-head">
-                <div>
-                    <b>出图设置</b>
-                    <span class="cps-meta">当前档案：${htmlValue(profile.name)} · 所有改动自动保存在酒馆设置中</span>
-                </div>
-                <span class="cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}" id="cps-settings-status-line">${htmlValue(this.connectionStatusShort())}</span>
-            </div>
-            ${this.globalServicesSectionHtml(tr)}
-            ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
-            ${this.autoStorySyncSettingsSectionHtml ? this.autoStorySyncSettingsSectionHtml() : ''}
+        const rawTab = String(this.uiState().settingsTab || 'services');
+        const activeTab = ['services', 'pipeline', 'automation', 'storage'].includes(rawTab) ? rawTab : 'services';
+        const tabDefs = [
+            { id: 'services', icon: 'fa-plug', full: '连接与 API', short: '连接API' },
+            { id: 'pipeline', icon: 'fa-sliders', full: '出图与档案', short: '出图档案' },
+            { id: 'automation', icon: 'fa-wand-magic-sparkles', full: '剧情与规则', short: '剧情规则' },
+            { id: 'storage', icon: 'fa-database', full: '数据与备份', short: '数据备份' },
+        ];
+        const tabsBarHtml = `
+            <nav class="cps-settings-tabs" role="tablist" aria-label="出图设置分类">
+                ${tabDefs.map((t) => `<button type="button" role="tab" class="cps-settings-tab ${activeTab === t.id ? 'is-active' : ''}" data-action="settings-tab" data-tab="${t.id}" aria-selected="${activeTab === t.id ? 'true' : 'false'}"><i class="fa-solid ${t.icon}" aria-hidden="true"></i><span class="cps-st-full">${t.full}</span><span class="cps-st-short">${t.short}</span></button>`).join('')}
+            </nav>`;
+        const servicesPaneHtml = activeTab !== 'services' ? '' : `
+            <div class="cps-global-services-note"><i class="fa-solid fa-globe"></i>以下连接与 AI 路由为全档案共用；切换配置档案不会改变这里的 ComfyUI 地址与全局 AI 服务。</div>
+            ${this.connectionSectionHtml()}
+            ${this.aiSettingsSectionHtml(tr)}`;
+        const pipelinePaneHtml = activeTab !== 'pipeline' ? '' : `
             ${this.profileSectionHtml(profile, profileList, workflow, fixed)}
-            <div class="cps-profile-group-note"><i class="fa-solid fa-layer-group"></i><span>以下模块均随当前配置档案独立保存与切换</span></div>
-
-
-
+            <div class="cps-profile-group-note"><i class="fa-solid fa-layer-group"></i><span>以下模块随当前档案独立切换与保存</span></div>
             ${this.settingsSection('models', '模型与采样覆盖', '这些是与工作流占位符对应的一套生成方案；切换档案会整套切换。', `
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
@@ -267,8 +268,12 @@ export const settingsMethods = {
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-visualize"><i class="fa-solid fa-diagram-project"></i>可视化</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-format"><i class="fa-solid fa-align-left"></i>格式化</button>
                 </div>
-                <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}
-
+                <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}`;
+        const automationPaneHtml = activeTab !== 'automation' ? '' : `
+            ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
+            ${this.autoStorySyncSettingsSectionHtml ? this.autoStorySyncSettingsSectionHtml() : ''}
+            ${this.engineRulesSectionHtml()}`;
+        const storagePaneHtml = activeTab !== 'storage' ? '' : `
             ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
                 <div class="cps-storage-summary">
                     <span class="cps-pill">分类 <b id="cps-storage-category-count">${this.categories.length}</b></span>
@@ -294,11 +299,30 @@ export const settingsMethods = {
                         </div>
                     </div>
                 </div>
+                <div class="cps-storage-maintenance" id="cps-storage-maintenance-row">
+                    <div class="cps-storage-maintenance-title"><i class="fa-solid fa-screwdriver-wrench"></i>快捷清理维护</div>
+                    <div class="cps-btn-row cps-btn-row-wrap">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-er-act="sanitize-aliases"><i class="fa-solid fa-wand-sparkles"></i>清洗历史冗余中文别名</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-er-act="reset-ledger"><i class="fa-solid fa-rotate-left"></i>重置已扫标签账本</button>
+                        <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-er-act="clear-seed-bookmarks"><i class="fa-solid fa-trash-can"></i>清空种子收藏夹</button>
+                    </div>
+                </div>
                 <div class="cps-note-block">
                     <b>存储边界</b>
                     <p>导出的全量 JSON 可跨浏览器恢复；设置中的翻译 API Key 也会包含在备份里，请妥善保管。卸载扩展不会自动删除 IndexedDB，除非在扩展管理器里执行「Clean extension data」。</p>
-                </div>`)}
-            ${this.engineRulesSectionHtml()}
+                </div>`)}`;
+        root.innerHTML = `
+            <div class="cps-settings-head">
+                <div>
+                    <b>出图设置</b>
+                    <span class="cps-meta">当前档案：${htmlValue(profile.name)} · 所有改动自动保存在酒馆设置中</span>
+                </div>
+                <span class="cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}" id="cps-settings-status-line">${htmlValue(this.connectionStatusShort())}</span>
+            </div>
+            ${tabsBarHtml}
+            <div class="cps-settings-pane" data-settings-pane="${activeTab}">
+                ${servicesPaneHtml}${pipelinePaneHtml}${automationPaneHtml}${storagePaneHtml}
+            </div>
         `;
         if (previousWorkflow !== null && previousWorkflow !== undefined) {
             const textarea = root.querySelector('#cps-workflow-json');
@@ -308,16 +332,25 @@ export const settingsMethods = {
             }
         }
         root.scrollTop = previousScroll;
-        this.updateWorkflowValidationUI();
-        this.updateConnectionStatusUI();
-        this.updateFixedTriggerBadge();
-        this.updateTranslationFieldsVisibility();
-        this.updateAspectNote();
-        this.updateSeedHint();
-        this.updateStorageCountsUI();
+        if (activeTab === 'pipeline') {
+            this.updateWorkflowValidationUI();
+            this.updateFixedTriggerBadge();
+            this.updateAspectNote();
+            this.updateSeedHint();
+        }
+        if (activeTab === 'services') {
+            this.updateConnectionStatusUI();
+            this.updateTranslationFieldsVisibility();
+            this.bindAiRoutingPanelEvents(root);
+        }
+        if (activeTab === 'storage') {
+            this.updateStorageCountsUI();
+            this.bindStorageMaintenanceEvents(root);
+        }
+        if (activeTab === 'automation') {
+            this.bindEngineRulesEvents(root);
+        }
         this.renderLibraryControls();
-        this.bindAiRoutingPanelEvents(root);
-        this.bindEngineRulesEvents(root);
     },
 
     connectionSectionHtml() {
@@ -1294,47 +1327,8 @@ export const settingsMethods = {
             const actBtn = ev.target?.closest?.('[data-er-act]');
             if (!actBtn) return;
             const act = actBtn.dataset.erAct;
-            if (act === 'sanitize-aliases') {
-                actBtn.disabled = true;
-                try {
-                    const res = await sanitizeAllPresetAliases();
-                    await this.reloadWardrobeData?.();
-                    await this.reloadComboPresets?.();
-                    this.invalidateAtIndex?.();
-                    toast(`已完成历史别名规范化，共清理 ${res?.updated || 0} 条预设的冗余别名。`, 'success');
-                } catch (err) {
-                    toast(`别名清洗失败：${err?.message || err}`, 'error');
-                } finally {
-                    actBtn.disabled = false;
-                }
-                return;
-            }
-            if (act === 'reset-ledger') {
-                const ok = await confirmDialog({
-                    title: '重置全部已扫账本',
-                    message: '将清空本地记录的已扫标签轨迹（不影响已入库预设），后续随机抽词将重新覆盖全部标签。继续？',
-                    confirmText: '确认重置',
-                });
-                if (!ok) return;
-                const raw = await getMeta('tagUsageLedger', null);
-                const next = clearScannedTags(normalizeTagUsageLedger(raw), null);
-                await setMeta('tagUsageLedger', next);
-                await refreshLedgerStat();
-                toast('已重置全部已扫账本。', 'success');
-                return;
-            }
-            if (act === 'clear-seed-bookmarks') {
-                const ok = await confirmDialog({
-                    title: '清空种子收藏夹',
-                    message: '将删除所有已收藏的种子记录，无法撤销。继续？',
-                    confirmText: '确认清空',
-                    danger: true,
-                });
-                if (!ok) return;
-                clearSeedBookmarks();
-                this.renderQuickParamsBar?.();
-                this.renderSettings({ preserveScroll: true });
-                toast('已清空种子收藏夹。', 'success');
+            if (['sanitize-aliases', 'reset-ledger', 'clear-seed-bookmarks'].includes(act)) {
+                await this.runEngineMaintenanceAction(act, actBtn, { onLedgerChanged: refreshLedgerStat });
                 return;
             }
             if (act === 'reset-all-engine-rules') {
@@ -1355,6 +1349,61 @@ export const settingsMethods = {
                 this.renderSettings({ preserveScroll: true });
                 toast('已恢复全部引擎规则为默认值。', 'success');
             }
+        });
+    },
+
+    async runEngineMaintenanceAction(act, actBtn, { onLedgerChanged = null } = {}) {
+        if (act === 'sanitize-aliases') {
+            if (actBtn) actBtn.disabled = true;
+            try {
+                const res = await sanitizeAllPresetAliases();
+                await this.reloadWardrobeData?.();
+                await this.reloadComboPresets?.();
+                this.invalidateAtIndex?.();
+                toast(`已完成历史别名规范化，共清理 ${res?.updated || 0} 条预设的冗余别名。`, 'success');
+            } catch (err) {
+                toast(`别名清洗失败：${err?.message || err}`, 'error');
+            } finally {
+                if (actBtn) actBtn.disabled = false;
+            }
+            return;
+        }
+        if (act === 'reset-ledger') {
+            const ok = await confirmDialog({
+                title: '重置全部已扫账本',
+                message: '将清空本地记录的已扫标签轨迹（不影响已入库预设），后续随机抽词将重新覆盖全部标签。继续？',
+                confirmText: '确认重置',
+            });
+            if (!ok) return;
+            const raw = await getMeta('tagUsageLedger', null);
+            const next = clearScannedTags(normalizeTagUsageLedger(raw), null);
+            await setMeta('tagUsageLedger', next);
+            if (typeof onLedgerChanged === 'function') await onLedgerChanged();
+            toast('已重置全部已扫账本。', 'success');
+            return;
+        }
+        if (act === 'clear-seed-bookmarks') {
+            const ok = await confirmDialog({
+                title: '清空种子收藏夹',
+                message: '将删除所有已收藏的种子记录，无法撤销。继续？',
+                confirmText: '确认清空',
+                danger: true,
+            });
+            if (!ok) return;
+            clearSeedBookmarks();
+            this.renderQuickParamsBar?.();
+            this.renderSettings({ preserveScroll: true });
+            toast('已清空种子收藏夹。', 'success');
+        }
+    },
+
+    bindStorageMaintenanceEvents(root) {
+        const row = root?.querySelector?.('#cps-storage-maintenance-row');
+        if (!row) return;
+        row.addEventListener('click', async (ev) => {
+            const actBtn = ev.target?.closest?.('[data-er-act]');
+            if (!actBtn) return;
+            await this.runEngineMaintenanceAction(actBtn.dataset.erAct, actBtn);
         });
     },
 };

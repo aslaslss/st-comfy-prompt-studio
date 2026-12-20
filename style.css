@@ -19168,3 +19168,480 @@ body.cps-light-theme .cps-seed-bm-item,
         gap: 6px;
     }
 }
+
+/* ============================================================================
+   Batch 1 UI & IA Refresh (Settings 4-Tab Nav, Wardrobe De-nesting, 3:4 Cards)
+   ============================================================================ */
+
+/* Module 1: Settings Sticky 4-Tab Navigation */
+.cps-settings-tabs {
+    position: sticky;
+    top: 0;
+    z-index: 12;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    padding: 8px 10px 0;
+    margin: 0 0 12px;
+    background: var(--cps-bg, #111827);
+    border-bottom: 1px solid var(--cps-line-soft, rgba(148, 163, 184, 0.2));
+}
+.cps-settings-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 9px 10px 10px;
+    border: 1px solid transparent;
+    border-bottom: 2.5px solid transparent;
+    border-radius: 10px 10px 0 0;
+    background: transparent;
+    color: var(--cps-muted, #94a3b8);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.25;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
+}
+.cps-settings-tab:hover {
+    color: var(--cps-ink, #f8fafc);
+    background: rgba(148, 163, 184, 0.1);
+}
+.cps-settings-tab.is-active {
+    color: var(--cps-accent, #60a5fa);
+    background: rgba(59, 130, 246, 0.12);
+    border-color: rgba(59, 130, 246, 0.28);
+    border-bottom-color: var(--cps-accent, #3b82f6);
+}
+.cps-settings-tab .cps-st-short {
+    display: none;
+}
+#cps-root.cps-theme-light .cps-settings-tabs,
+.cps-overlay.cps-theme-light .cps-settings-tabs {
+    background: #ffffff;
+    border-bottom-color: rgba(15, 23, 42, 0.1);
+}
+#cps-root.cps-theme-light .cps-settings-tab,
+.cps-overlay.cps-theme-light .cps-settings-tab {
+    color: #475569;
+}
+#cps-root.cps-theme-light .cps-settings-tab:hover,
+.cps-overlay.cps-theme-light .cps-settings-tab:hover {
+    color: #0f172a;
+    background: rgba(15, 23, 42, 0.04);
+}
+#cps-root.cps-theme-light .cps-settings-tab.is-active,
+.cps-overlay.cps-theme-light .cps-settings-tab.is-active {
+    color: #1d4ed8;
+    background: rgba(37, 99, 235, 0.08);
+    border-color: rgba(37, 99, 235, 0.24);
+    border-bottom-color: #2563eb;
+}
+
+.cps-storage-maintenance {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--cps-line-soft, rgba(148, 163, 184, 0.2));
+    background: rgba(148, 163, 184, 0.06);
+}
+.cps-storage-maintenance-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+/* Module 2: Wardrobe De-nesting, Extract Button Move, Unified 4-in-1 Filter, Story Sync Flat */
+.cps-wardrobe-panel-head-ops {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.cps-wardrobe-inner {
+    border: 0;
+    border-top: 1px solid var(--cps-line-soft, rgba(148, 163, 184, 0.18));
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+    padding: 10px 12px 12px;
+}
+.cps-story-sync-bar {
+    border: 0 !important;
+    border-top: 1px solid var(--cps-line-soft, rgba(148, 163, 184, 0.16)) !important;
+    border-bottom: 1px solid var(--cps-line-soft, rgba(148, 163, 184, 0.16)) !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    padding: 8px 12px !important;
+    background: rgba(59, 130, 246, 0.04) !important;
+}
+#cps-root.cps-theme-light .cps-story-sync-bar,
+.cps-overlay.cps-theme-light .cps-story-sync-bar {
+    background: rgba(37, 99, 235, 0.035) !important;
+}
+.cps-story-sync-dot {
+    flex-shrink: 0;
+    margin-left: 2px;
+}
+
+.cps-char-view-seg .cps-scope-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+}
+.cps-char-view-seg .cps-scope-btn .cps-scope-card-name {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: inline-block;
+    vertical-align: bottom;
+}
+.cps-char-view-seg .cps-scope-btn .cps-scope-count {
+    flex-shrink: 0;
+    opacity: 0.9;
+}
+
+.cps-character-toolbar .cps-wardrobe-filters {
+    flex-wrap: wrap !important;
+    overflow: visible !important;
+    gap: 8px 10px;
+}
+.cps-character-toolbar .cps-char-desktop-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    overflow: visible;
+}
+.cps-char-mobile-selects {
+    display: none;
+}
+.cps-char-tool-actions .cps-btn-short {
+    display: none;
+}
+
+@media (min-width: 769px) and (max-width: 1023px) {
+    .cps-quick-workbench .cps-quick-progress {
+        flex: 0 0 auto !important;
+        width: 100%;
+        min-width: 0;
+        height: 24px;
+    }
+}
+
+@media (max-width: 768px) {
+    .cps-settings-tabs {
+        gap: 4px;
+        padding: 6px 6px 0;
+    }
+    .cps-settings-tab {
+        padding: 8px 4px 9px;
+        font-size: 12px;
+        gap: 4px;
+    }
+    .cps-settings-tab .cps-st-full {
+        display: none;
+    }
+    .cps-settings-tab .cps-st-short {
+        display: inline;
+    }
+    .cps-wardrobe-inner {
+        padding: 8px 8px 10px;
+    }
+    .cps-character-toolbar .cps-wardrobe-filters {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+    .cps-char-view-seg {
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        max-width: 100%;
+    }
+    .cps-char-view-seg::-webkit-scrollbar {
+        display: none;
+    }
+    .cps-char-view-seg .cps-scope-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+    .cps-character-toolbar .cps-char-desktop-chips {
+        display: none !important;
+    }
+    .cps-char-mobile-selects {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        width: 100%;
+    }
+    .cps-char-mobile-select {
+        width: 100%;
+        min-width: 0;
+        height: 34px;
+        font-size: 12px;
+        padding: 0 8px;
+    }
+    .cps-char-tool-actions {
+        display: grid !important;
+        grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+        gap: 6px !important;
+        width: 100%;
+    }
+    .cps-char-tool-actions .cps-btn {
+        min-width: 0;
+        padding: 6px 4px;
+        justify-content: center;
+        font-size: 12px;
+        gap: 4px;
+    }
+    .cps-char-tool-actions .cps-btn-full {
+        display: none !important;
+    }
+    .cps-char-tool-actions .cps-btn-short {
+        display: inline !important;
+    }
+}
+
+/* Module 3: 3:4 Visual Cards Aesthetic Upgrade (All 6 Preset Types) */
+.cps-character-card .cps-gallery-overlay,
+.cps-outfit-card .cps-gallery-overlay.cps-outfit-overlay,
+.cps-preset-visual-card .cps-gallery-overlay.cps-outfit-overlay {
+    height: auto !important;
+    min-height: 28px;
+    padding: 16px 8px 6px !important;
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0) 0%, rgba(15, 23, 42, 0.68) 46%, rgba(15, 23, 42, 0.88) 100%) !important;
+    color: #f8fafc;
+}
+.cps-preset-visual-card .cps-gallery-overlay.cps-outfit-overlay {
+    min-height: 38px;
+}
+
+.cps-card-owner.cps-card-bottom-badge,
+.cps-card-source-tag.cps-card-bottom-badge {
+    position: absolute !important;
+    left: 6px !important;
+    right: auto !important;
+    top: auto !important;
+    bottom: 32px !important;
+    max-width: calc(100% - 12px) !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    z-index: 3;
+    pointer-events: none;
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.66);
+    color: #f8fafc;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+}
+.cps-preset-visual-card .cps-card-owner.cps-card-bottom-badge {
+    bottom: 44px !important;
+}
+
+.cps-gallery-card .cps-outfit-select,
+.cps-gallery-card .cps-card-select-box,
+.cps-gallery-card .cps-outfit-cover-btn {
+    background: rgba(18, 24, 38, 0.64) !important;
+    color: #e2e8f0 !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.16s ease;
+}
+#cps-root.cps-theme-light .cps-gallery-card .cps-outfit-select,
+#cps-root.cps-theme-light .cps-gallery-card .cps-card-select-box,
+#cps-root.cps-theme-light .cps-gallery-card .cps-outfit-cover-btn,
+.cps-overlay.cps-theme-light .cps-gallery-card .cps-outfit-select,
+.cps-overlay.cps-theme-light .cps-gallery-card .cps-card-select-box,
+.cps-overlay.cps-theme-light .cps-gallery-card .cps-outfit-cover-btn {
+    background: rgba(255, 255, 255, 0.86) !important;
+    color: #475569 !important;
+    border: 1px solid rgba(15, 23, 42, 0.12) !important;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
+}
+.cps-gallery-card .cps-outfit-cover-btn[data-action*="edit"]:hover {
+    color: #60a5fa !important;
+    border-color: rgba(96, 165, 250, 0.5) !important;
+}
+#cps-root.cps-theme-light .cps-gallery-card .cps-outfit-cover-btn[data-action*="edit"]:hover,
+.cps-overlay.cps-theme-light .cps-gallery-card .cps-outfit-cover-btn[data-action*="edit"]:hover {
+    color: #2563eb !important;
+    background: #ffffff !important;
+    border-color: rgba(37, 99, 235, 0.35) !important;
+}
+.cps-gallery-card .cps-outfit-cover-btn[data-action*="delete"]:hover {
+    color: #f87171 !important;
+    border-color: rgba(248, 113, 113, 0.5) !important;
+}
+#cps-root.cps-theme-light .cps-gallery-card .cps-outfit-cover-btn[data-action*="delete"]:hover,
+.cps-overlay.cps-theme-light .cps-gallery-card .cps-outfit-cover-btn[data-action*="delete"]:hover {
+    color: #dc2626 !important;
+    background: #ffffff !important;
+    border-color: rgba(220, 38, 38, 0.35) !important;
+}
+.cps-gallery-card.is-selected .cps-outfit-select,
+.cps-gallery-card.is-selected .cps-card-select-box,
+#cps-root.cps-theme-light .cps-gallery-card.is-selected .cps-outfit-select,
+#cps-root.cps-theme-light .cps-gallery-card.is-selected .cps-card-select-box,
+.cps-overlay.cps-theme-light .cps-gallery-card.is-selected .cps-outfit-select,
+.cps-overlay.cps-theme-light .cps-gallery-card.is-selected .cps-card-select-box {
+    background: var(--cps-accent, #2563eb) !important;
+    color: #ffffff !important;
+    border-color: var(--cps-accent, #2563eb) !important;
+    opacity: 1 !important;
+}
+@media (hover: hover) {
+    .cps-gallery-card .cps-outfit-cover-actions {
+        opacity: 0.72;
+        transition: opacity 0.16s ease;
+    }
+    .cps-gallery-card:hover .cps-outfit-cover-actions,
+    .cps-gallery-card:focus-within .cps-outfit-cover-actions,
+    .cps-gallery-card.is-selected .cps-outfit-cover-actions {
+        opacity: 1;
+    }
+}
+
+/* Batch 2: Category Plan UI, Import Category Strategy & Batch Recategorize */
+.cps-cat-plan-box {
+    align-items: flex-start !important;
+}
+.cps-cat-plan-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.cps-cat-plan-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+}
+.cps-cat-plan-tag {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(59, 130, 246, 0.14);
+    color: var(--cps-accent, #60a5fa);
+    flex-shrink: 0;
+}
+.cps-cat-pill-row,
+.cps-import-cat-even {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+    margin-top: 4px;
+}
+.cps-import-cat-even[hidden],
+.cps-import-cat-single[hidden] {
+    display: none !important;
+}
+.cps-cat-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--cps-line-soft, rgba(148, 163, 184, 0.28));
+    background: rgba(148, 163, 184, 0.08);
+    color: var(--cps-muted, #94a3b8);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.cps-cat-pill input[type="checkbox"] {
+    display: none;
+}
+.cps-cat-pill.is-active {
+    background: rgba(59, 130, 246, 0.18);
+    border-color: var(--cps-accent, #3b82f6);
+    color: var(--cps-ink, #f8fafc);
+    font-weight: 600;
+}
+.cps-cat-pill.is-nsfw {
+    border-color: rgba(244, 63, 94, 0.42);
+    color: #fda4af;
+}
+.cps-cat-pill.is-nsfw.is-active {
+    background: rgba(244, 63, 94, 0.22);
+    border-color: #f43f5e;
+    color: #fff1f2;
+}
+#cps-root.cps-theme-light .cps-cat-pill,
+.cps-overlay.cps-theme-light .cps-cat-pill,
+.cps-dialog-overlay.is-light .cps-cat-pill {
+    background: #f8fafc;
+    border-color: rgba(15, 23, 42, 0.14);
+    color: #475569;
+}
+#cps-root.cps-theme-light .cps-cat-pill.is-active,
+.cps-overlay.cps-theme-light .cps-cat-pill.is-active,
+.cps-dialog-overlay.is-light .cps-cat-pill.is-active {
+    background: rgba(37, 99, 235, 0.1);
+    border-color: #2563eb;
+    color: #1d4ed8;
+}
+#cps-root.cps-theme-light .cps-cat-pill.is-nsfw,
+.cps-overlay.cps-theme-light .cps-cat-pill.is-nsfw,
+.cps-dialog-overlay.is-light .cps-cat-pill.is-nsfw {
+    border-color: rgba(225, 29, 72, 0.35);
+    color: #be123c;
+}
+#cps-root.cps-theme-light .cps-cat-pill.is-nsfw.is-active,
+.cps-overlay.cps-theme-light .cps-cat-pill.is-nsfw.is-active,
+.cps-dialog-overlay.is-light .cps-cat-pill.is-nsfw.is-active {
+    background: rgba(225, 29, 72, 0.12);
+    border-color: #e11d48;
+    color: #9f1239;
+}
+.cps-import-cat-box {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--cps-line-soft, rgba(148, 163, 184, 0.2));
+}
+.cps-import-cat-title {
+    font-size: 13px;
+    margin-bottom: 6px;
+}
+.cps-import-cat-single {
+    margin-top: 8px;
+}
+.cps-batch-recat-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.cps-batch-cat-select {
+    width: auto !important;
+    min-width: 96px;
+    max-width: 130px;
+    height: 30px;
+    padding: 0 8px;
+    font-size: 12px;
+}
+.cps-btn[hidden] {
+    display: none !important;
+}

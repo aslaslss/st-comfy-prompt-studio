@@ -58,6 +58,7 @@ export function uiDefaults() {
         scenePresetTab: 'all',
         outfitComboSubtab: 'closet',
         atReplaceEnabled: true,
+        settingsTab: 'services',
     };
 }
 

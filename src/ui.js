@@ -572,6 +572,7 @@ export class PromptStudioApp {
             this.switchTab(tab || this.uiState().activeTab || 'workbench', { persist: Boolean(tab) });
             this.applyTheme();
             this.applyShellState();
+            this.ensureTopLayer();
             requestAnimationFrame(() => {
                 if (this.root && (this.root.parentNode !== document.body || document.body.lastElementChild !== this.root)) {
                     document.body.appendChild(this.root);
@@ -653,6 +654,7 @@ export class PromptStudioApp {
                 danger: true,
             });
             if (!close) {
+                setUiState({ settingsTab: 'pipeline' });
                 this.switchTab('settings');
                 return;
             }
@@ -2280,6 +2282,16 @@ export class PromptStudioApp {
 
     onRootChange(event) {
         const target = event.target;
+        if (target.matches?.('[data-select-action="character-gender-select"]')) {
+            setUiState({ characterGenderFilter: target.value || 'all' });
+            this.renderWardrobe();
+            return;
+        }
+        if (target.matches?.('[data-select-action="character-style-select"]')) {
+            setUiState({ characterStyleFilter: target.value || 'all' });
+            this.renderWardrobe();
+            return;
+        }
         if (target.id === 'cps-export-include-history') {
             this.exportIncludeHistory = Boolean(target.checked);
             return;
@@ -2871,6 +2883,16 @@ export class PromptStudioApp {
                 return this.presetBatchWriteFlow(el.dataset.kind || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
             case 'preset-batch-delete':
                 return this.presetBatchDeleteFlow(el.dataset.kind || '');
+            case 'preset-batch-recat': {
+                const kind = el.dataset.kind || '';
+                const select = el.closest('.cps-batch-recat-group')?.querySelector('.cps-batch-cat-select');
+                if (select?.value) return this.presetBatchRecatFlow(kind, select.value);
+                return;
+            }
+            case 'pose-smart-classify':
+                return this.smartClassifyPresetsFlow('pose');
+            case 'scene-smart-classify':
+                return this.smartClassifyPresetsFlow('scene');
             case 'outfit-combo-new':
                 this.openOutfitComboDialog('');
                 return;
@@ -2938,6 +2960,20 @@ export class PromptStudioApp {
             }
             case 'character-style-filter': {
                 setUiState({ characterStyleFilter: el.dataset.value || 'all' });
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-view-filter': {
+                const view = String(el.dataset.view || 'all');
+                if (view === 'current') {
+                    setUiState({ characterCardScope: 'current', characterSourceFilter: 'all' });
+                } else if (view === 'tag') {
+                    setUiState({ characterCardScope: 'all', characterSourceFilter: 'tag' });
+                } else if (view === 'story_wb') {
+                    setUiState({ characterCardScope: 'all', characterSourceFilter: 'story_wb' });
+                } else {
+                    setUiState({ characterCardScope: 'all', characterSourceFilter: 'all' });
+                }
                 this.renderWardrobe();
                 return;
             }
@@ -3177,7 +3213,15 @@ export class PromptStudioApp {
                 this.root?.querySelector('#cps-editor-text')?.focus();
                 return;
             }
+            case 'settings-tab': {
+                const raw = String(el.dataset.tab || 'services');
+                const tab = ['services', 'pipeline', 'automation', 'storage'].includes(raw) ? raw : 'services';
+                setUiState({ settingsTab: tab });
+                this.renderSettings({ preserveScroll: false });
+                return;
+            }
             case 'quick-open-settings':
+                setUiState({ settingsTab: 'pipeline' });
                 return this.switchTab('settings');
             case 'quick-generate':
             case 'quick-regenerate':
@@ -5610,6 +5654,7 @@ export class PromptStudioApp {
     /* ------------------------------------------------------------------ */
 
     setLiveProgress(stage, percent = null) {
+        if (this.liveProgress?.aborted || !this.queue?.stats?.().total) return;
         this.liveProgress = {
             ...(this.liveProgress || {}),
             stage,
@@ -5661,6 +5706,7 @@ export class PromptStudioApp {
                 settled = true;
                 resolve(false);
                 modal.close();
+                setUiState({ settingsTab: 'pipeline' });
                 this.switchTab('settings');
                 setTimeout(() => this.openSimpleMappingDialog(), 50);
             });
@@ -6207,6 +6253,16 @@ export class PromptStudioApp {
         const active = this.queue.getActiveMeta();
         const promptIds = active.map((entry) => entry.meta?.promptId).filter(Boolean);
         const pendingCount = this.queue.cancelAllPending();
+        if (active.length) this.queue.cancelActive();
+        this.liveProgress = {
+            stage: '已中止',
+            percent: this.liveProgress?.percent || 0,
+            active: false,
+            error: false,
+            aborted: true,
+        };
+        this.updateProgressUI();
+        this.updateQueueBadgeOnly();
         let interruptError = '';
         if (active.length) {
             const client = this.ensureClient({ silent: true });
@@ -6218,17 +6274,7 @@ export class PromptStudioApp {
                     interruptError = describeError(error).message;
                 }
             }
-            this.queue.cancelActive();
         }
-        this.liveProgress = {
-            stage: '已中止',
-            percent: this.liveProgress?.percent || 0,
-            active: false,
-            error: false,
-            aborted: true,
-        };
-        this.updateProgressUI();
-        this.updateQueueBadgeOnly();
         toast(`已中止 ${active.length} 个执行中任务，清空 ${pendingCount} 个前端排队任务。`, interruptError ? 'warning' : 'success', {
             hint: interruptError ? `中止接口调用失败：${interruptError}` : '',
         });

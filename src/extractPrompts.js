@@ -152,7 +152,177 @@ export function extractModeRule(mode) {
  * Builds the bundled character + wardrobe extraction system prompt.
  * @param {{style?: string, splitSetParts?: boolean, mode?: string, existingOutfits?: Array<{id?:string,name?:string,category?:string,sourceCharacterName?:string,prompt?:string}>}} options
  */
-export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false, mode = 'both', types = null, existingOutfits = [], sourceKind = '' } = {}) {
+export const POSE_CATEGORY_DEFS = Object.freeze([
+    { id: 'expression', label: '表情神态' },
+    { id: 'daily', label: '日常姿势' },
+    { id: 'intimate', label: '亲密互动' },
+    { id: 'nsfw', label: 'NSFW 动作' },
+    { id: 'duo', label: '双人动作' },
+    { id: 'other', label: '其他' },
+]);
+
+export const SCENE_CATEGORY_DEFS = Object.freeze([
+    { id: 'indoor', label: '室内场景' },
+    { id: 'outdoor', label: '室外环境' },
+    { id: 'lighting', label: '光影氛围' },
+    { id: 'camera', label: '镜头构图' },
+    { id: 'fantasy', label: '奇幻魔法' },
+    { id: 'other', label: '其他' },
+]);
+
+const POSE_CAT_IDS = POSE_CATEGORY_DEFS.map((c) => c.id);
+const SCENE_CAT_IDS = SCENE_CATEGORY_DEFS.map((c) => c.id);
+
+const POSE_CAT_ALIAS_MAP = {
+    expression: 'expression', expr: 'expression', face: 'expression', emotion: 'expression', '表情': 'expression', '表情神态': 'expression', '神态': 'expression',
+    daily: 'daily', pose: 'daily', posture: 'daily', casual: 'daily', combat: 'daily', action: 'daily', dynamic: 'daily', sport: 'daily', '日常': 'daily', '日常姿势': 'daily', '姿势': 'daily', '战斗': 'daily', '动态': 'daily',
+    intimate: 'intimate', romance: 'intimate', romantic: 'intimate', affection: 'intimate', hug: 'intimate', kiss: 'intimate', '亲密': 'intimate', '亲密互动': 'intimate', '互动': 'intimate', '恋爱': 'intimate',
+    nsfw: 'nsfw', erotic: 'nsfw', adult: 'nsfw', sex: 'nsfw', r18: 'nsfw', '18+': 'nsfw', hentai: 'nsfw', lewd: 'nsfw', 'nsfw动作': 'nsfw', 'nsfw 动作': 'nsfw', '成人': 'nsfw', '色情': 'nsfw', '工口': 'nsfw',
+    duo: 'duo', pair: 'duo', couple: 'duo', multi: 'duo', group: 'duo', '双人': 'duo', '双人动作': 'duo', '多人': 'duo', '情侣': 'duo',
+    other: 'other', misc: 'other', '其他': 'other',
+};
+
+const SCENE_CAT_ALIAS_MAP = {
+    indoor: 'indoor', interior: 'indoor', room: 'indoor', '室内': 'indoor', '室内场景': 'indoor',
+    outdoor: 'outdoor', exterior: 'outdoor', nature: 'outdoor', street: 'outdoor', city: 'outdoor', '室外': 'outdoor', '室外环境': 'outdoor', '户外': 'outdoor',
+    lighting: 'lighting', light: 'lighting', atmosphere: 'lighting', mood: 'lighting', weather: 'lighting', '光影': 'lighting', '光影氛围': 'lighting', '氛围': 'lighting',
+    camera: 'camera', framing: 'camera', composition: 'camera', angle: 'camera', shot: 'camera', '镜头': 'camera', '镜头构图': 'camera', '构图': 'camera',
+    fantasy: 'fantasy', magic: 'fantasy', magical: 'fantasy', scifi: 'fantasy', 'sci-fi': 'fantasy', cyberpunk: 'fantasy', surreal: 'fantasy', '奇幻': 'fantasy', '奇幻魔法': 'fantasy', '魔法': 'fantasy', '科幻': 'fantasy',
+    other: 'other', misc: 'other', '其他': 'other',
+};
+
+export function inferPoseCategory(item = {}) {
+    const rawCat = String(item?.category || '').trim().toLowerCase();
+    const mapped = POSE_CAT_ALIAS_MAP[rawCat] || '';
+    const text = [
+        item?.name,
+        item?.prompt,
+        item?.pose,
+        item?.scene,
+        ...(Array.isArray(item?.aliases) ? item.aliases : []),
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (mapped && mapped !== 'other' && mapped !== 'daily') return mapped;
+    if (/\b(nude|naked|sex|straddling|spread legs|fellatio|blowjob|groping|bound|bondage|bdsm|orgasm|ahegao|nipple|nipples|pussy|penis|cock|cum|masturbat\w*|paizuri|cowgirl|doggystyle|missionary|erotic|hentai|uncensored|topless|bottomless|panties aside|clothes lift|handjob|footjob|titfuck|creampie|gangbang|r18)\b|裸体|全裸|色情|高潮|阿黑颜|口交|骑乘|捆绑|工口|后入|自慰|露点|揉胸|乳交|性交|做爱/.test(text)) {
+        return 'nsfw';
+    }
+    if (/\b(hug|hugging|kiss|kissing|cuddle|cuddling|sitting on lap|on lap|embrace|embracing|caress|caressing|kabedon|princess carry|bridal carry|leaning on shoulder|forehead kiss|holding waist|neck kiss)\b|拥抱|亲吻|接吻|依偎|壁咚|公主抱|膝枕|亲密|抚摸|贴贴|搂腰/.test(text)) {
+        return 'intimate';
+    }
+    if (/\b(2girls|2boys|1boy\s*1girl|couple|back-to-back|back to back|holding hands|two girls|two people|together|paired|linked arms|side by side)\b|双人|情侣|牵手|背靠背|合照|合影|挽手|并肩/.test(text)) {
+        return 'duo';
+    }
+    if (/\b(smile|smiling|blush|blushing|crying|tears|wink|winking|pout|pouting|gaze|staring|smirk|grin|shy|embarrassed|angry|surprised|close-up face|looking at viewer|expression|seductive look|gentle smile|laughing|frown)\b|微笑|脸红|哭泣|眨眼|嘟嘴|凝视|娇羞|害羞|傲娇|表情|神态|笑靥|魅惑眼神/.test(text)) {
+        return 'expression';
+    }
+    if (mapped) return mapped;
+    if (/\b(sit|sitting|stand|standing|walk|walking|run|running|lie|lying|lean|leaning|stretch|reading|drinking|eating|sleep|sleeping|combat|fight|fighting|sword|jump|jumping|dance|dancing|kneel|kneeling|squat|crouch|posing)\b|坐|站|走|跑|躺|靠|伸懒腰|看书|喝茶|日常|战斗|挥剑|跳舞|跪|蹲/.test(text)) {
+        return 'daily';
+    }
+    return rawCat === 'other' ? 'other' : 'daily';
+}
+
+export function inferSceneCategory(item = {}) {
+    const rawCat = String(item?.category || '').trim().toLowerCase();
+    const mapped = SCENE_CAT_ALIAS_MAP[rawCat] || '';
+    const text = [
+        item?.name,
+        item?.prompt,
+        item?.scene,
+        ...(Array.isArray(item?.aliases) ? item.aliases : []),
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (mapped && mapped !== 'other' && mapped !== 'indoor') return mapped;
+    if (/\b(magic|magical|fantasy|castle|dragon|floating island|crystal|ruins|enchanted|nebula|cosmos|cyberpunk|sci-fi|scifi|futuristic|spaceship|ethereal|spell|portal|dungeon|temple|shrine|alchemy|wizard|fairy|elf|mystical)\b|奇幻|魔法|城堡|遗迹|浮空|赛博|科幻|神殿|异世界|秘境|星空宫殿|结界/.test(text)) {
+        return 'fantasy';
+    }
+    if (/\b(close-up|closeup|dutch angle|from above|from below|bird'?s-eye|worm'?s-eye|fisheye|wide shot|cowboy shot|portrait shot|depth of field|bokeh|cinematic framing|over the shoulder|pov|first-person|low angle|high angle|telephoto|panoramic|symmetry composition)\b|镜头|构图|俯拍|仰拍|特写|景别|虚化|第一人称|鱼眼|广角|对称构图/.test(text)) {
+        return 'camera';
+    }
+    if (/\b(sunset|sunrise|golden hour|moonlight|sunlight|volumetric|god rays|backlighting|backlit|rim light|neon light|candlelight|lantern|chiaroscuro|lens flare|dramatic lighting|warm glow|twilight|dusk|dawn|tyndall|ray tracing|glowing)\b|光影|逆光|夕阳|黄昏|月光|霓虹|烛光|氛围|丁达尔|晨光|暮色|柔光/.test(text)) {
+        return 'lighting';
+    }
+    if (/\b(outdoor|outdoors|street|city|park|forest|woods|beach|ocean|sea|mountain|garden|sky|clouds|rain|snow|meadow|field|lake|river|bridge|rooftop|alley|balcony|courtyard|cliff|waterfall|desert|village|town|campus|sakura)\b|室外|户外|街道|森林|海滩|海边|花园|高山|天台|雨夜|雪景|草原|公园|庭院|阳台|湖畔|樱花/.test(text)) {
+        return 'outdoor';
+    }
+    if (mapped) return mapped;
+    if (/\b(indoor|indoors|room|bedroom|living room|kitchen|bathroom|classroom|library|cafe|coffee shop|bar|office|hallway|hotel|bed|sofa|desk|window|curtain|wooden floor|study room|dorm|salon|boudoir)\b|室内|房间|卧室|客厅|教室|图书馆|咖啡厅|办公室|浴室|走廊|书房|酒吧|酒店/.test(text)) {
+        return 'indoor';
+    }
+    return rawCat === 'other' ? 'other' : 'indoor';
+}
+
+export function normalizeCategoryPlan(plan = null) {
+    const src = plan && typeof plan === 'object' ? plan : {};
+    const allowedModes = ['auto', 'even', 'custom'];
+    const poseMode = allowedModes.includes(src.poseCatMode) ? src.poseCatMode : 'auto';
+    const sceneMode = allowedModes.includes(src.sceneCatMode) ? src.sceneCatMode : 'auto';
+    const poseIncludeNsfw = src.poseCatIncludeNsfw === true;
+    const poseCustomRaw = Array.isArray(src.poseCustomCats) ? src.poseCustomCats.filter((c) => POSE_CAT_IDS.includes(c)) : [];
+    const poseCustom = poseCustomRaw.length ? Array.from(new Set(poseCustomRaw)) : ['expression', 'daily', 'intimate'];
+    const sceneCustomRaw = Array.isArray(src.sceneCustomCats) ? src.sceneCustomCats.filter((c) => SCENE_CAT_IDS.includes(c)) : [];
+    const sceneCustom = sceneCustomRaw.length ? Array.from(new Set(sceneCustomRaw)) : ['indoor', 'outdoor', 'lighting', 'fantasy'];
+    return {
+        poseCatMode: poseMode,
+        poseCatIncludeNsfw: poseIncludeNsfw,
+        poseCustomCats: poseCustom,
+        sceneCatMode: sceneMode,
+        sceneCustomCats: sceneCustom,
+    };
+}
+
+function distributeQuota(cats, total) {
+    const n = Math.max(1, Number(total) || cats.length);
+    const base = Math.floor(n / cats.length);
+    const rem = n % cats.length;
+    return cats.map((id, idx) => ({ id, count: base + (idx < rem ? 1 : 0) })).filter((entry) => entry.count > 0);
+}
+
+export function buildCategoryPlanPromptLines(categoryPlan, { types = [], countTarget = 0 } = {}) {
+    if (!categoryPlan || typeof categoryPlan !== 'object') return [];
+    const plan = normalizeCategoryPlan(categoryPlan);
+    const typeSet = new Set(Array.isArray(types) ? types : []);
+    const poseLabel = (id) => POSE_CATEGORY_DEFS.find((c) => c.id === id)?.label || id;
+    const sceneLabel = (id) => SCENE_CATEGORY_DEFS.find((c) => c.id === id)?.label || id;
+    const out = [];
+    if (typeSet.has('action')) {
+        if (plan.poseCatMode === 'custom') {
+            const cats = plan.poseCustomCats;
+            const desc = cats.map((id) => `${id}（${poseLabel(id)}）`).join('、');
+            const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}×${q.count}`).join('，') : '';
+            out.push(`- 【动作子分类·自选限定】actions 只能输出以下勾选子分类：${desc}，并尽量在这些分类间平均分配${quota ? `（建议配额：${quota}）` : ''}；严禁输出未勾选的分类。`);
+            if (cats.includes('nsfw')) {
+                out.push('- 【NSFW 动作允许】用户已明确勾选 nsfw（NSFW 动作），请按需生成高质量成人向/亲密体位与互动动作描述，并准确标注 "category":"nsfw"。');
+            }
+        } else if (plan.poseCatMode === 'even') {
+            const cats = plan.poseCatIncludeNsfw ? POSE_CAT_IDS.filter((id) => id !== 'other') : POSE_CAT_IDS.filter((id) => id !== 'nsfw' && id !== 'other');
+            const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}(${poseLabel(q.id)})×${q.count}`).join('，') : cats.map((id) => `${id}(${poseLabel(id)})`).join('、');
+            out.push(`- 【动作子分类·各类平均】actions 必须在 ${cats.join(' / ')} 之间均匀分配产出${countTarget > 0 ? `（本批建议配额：${quota}）` : ''}，严禁全部挤在 daily。`);
+            if (plan.poseCatIncludeNsfw) {
+                out.push('- 【含 NSFW 动作】已启用 NSFW 动作配额，属于成人向/亲密体位的动作请准确标注 "category":"nsfw"。');
+            } else {
+                out.push('- 未启用 NSFW 动作时，请避免生成露骨成人动作或强行归入 "category":"nsfw"。');
+            }
+        } else {
+            out.push(`- 【动作子分类·智能归类】每条 actions 必须按实际内容如实填写 category（expression|daily|intimate|nsfw|duo|other），禁止全部默认填 daily。${plan.poseCatIncludeNsfw ? '已允许按内容如实输出 nsfw 动作并标为 "nsfw"。' : '未勾选「含 NSFW 动作」时请避免强行归入 "nsfw"。'}`);
+        }
+    }
+    if (typeSet.has('scene')) {
+        if (plan.sceneCatMode === 'custom') {
+            const cats = plan.sceneCustomCats;
+            const desc = cats.map((id) => `${id}（${sceneLabel(id)}）`).join('、');
+            const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}×${q.count}`).join('，') : '';
+            out.push(`- 【场景子分类·自选限定】scenes 只能输出以下勾选子分类：${desc}，并尽量在这些分类间平均分配${quota ? `（建议配额：${quota}）` : ''}；严禁输出未勾选的分类。`);
+        } else if (plan.sceneCatMode === 'even') {
+            const cats = SCENE_CAT_IDS.filter((id) => id !== 'other');
+            const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}(${sceneLabel(q.id)})×${q.count}`).join('，') : cats.map((id) => `${id}(${sceneLabel(id)})`).join('、');
+            out.push(`- 【场景子分类·各类平均】scenes 必须在 ${cats.join(' / ')} 之间均匀分配产出${countTarget > 0 ? `（本批建议配额：${quota}）` : ''}，严禁全部挤在 indoor。`);
+        } else {
+            out.push('- 【场景子分类·智能归类】每条 scenes 必须按实际内容如实填写 category（indoor|outdoor|lighting|camera|fantasy|other），禁止全部默认填 indoor。');
+        }
+    }
+    return out;
+}
+
+export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false, mode = 'both', types = null, existingOutfits = [], sourceKind = '', categoryPlan = null, countTarget = 0 } = {}) {
     const spec = getExtractStyle(style);
     const extractMode = normalizeExtractMode(mode);
     const explicitTypes = Array.isArray(types) && types.length > 0;
@@ -243,7 +413,7 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
                 wantOutfit ? '"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfits":[]',
                 wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","aliases":["简短别名"],"prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
                 wantScene ? '"scenes":[{"name":"场景名","category":"indoor|outdoor|lighting|camera|fantasy|other","aliases":["简短别名"],"prompt":"完整场景英文提示词"}]' : '"scenes":[]',
-                wantAction ? '"actions":[{"name":"动作名","category":"expression|daily|combat|intimate|dynamic|other","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
+                wantAction ? '"actions":[{"name":"动作名","category":"expression|daily|intimate|nsfw|duo|other","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
                 wantFullCombo ? '"fullCombos":[{"name":"完整搭配名","style":"moss","aliases":["简短别名"],"outfit":"纯服装英文","pose":"表情动作英文","scene":"场景环境光影英文","connectorOutfit":", wearing ","connectorScene":", "}]' : '"fullCombos":[]',
             ].join(',')}}`
             : '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
@@ -252,6 +422,10 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
             ? `如果没有任何可提取内容，返回 ${JSON.stringify(Object.fromEntries(['characters', 'outfits', 'outfitCombos', 'scenes', 'actions', 'fullCombos'].map((key) => [key, []])))}。`
             : '如果没有任何可提取内容，返回 {"characters":[],"outfits":[]}。',
     ];
+    const catPlanLines = buildCategoryPlanPromptLines(categoryPlan, { types: typeList, countTarget });
+    if (catPlanLines.length) {
+        lines.push('', '## 动作 / 场景子分类分配策略', ...catPlanLines);
+    }
     if (sourceKind === 'tags') {
         lines.push(
             '',
@@ -544,7 +718,10 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
     const normalizePresetEntries = (list, type) => (Array.isArray(list) ? list : []).map((raw) => {
         if (typeof raw === 'string') {
             const text = cleanText(raw);
-            return text ? { name: text.slice(0, 24), prompt: text, type, category: '', aliases: [] } : null;
+            if (!text) return null;
+            const base = { name: text.slice(0, 24), prompt: text, type, category: '', aliases: [] };
+            base.category = type === 'action' ? inferPoseCategory(base) : inferSceneCategory(base);
+            return base;
         }
         if (!raw || typeof raw !== 'object') return null;
         const prompt = cleanText(raw.prompt || raw.scene || raw.description || raw.content || '');
@@ -555,11 +732,15 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         const dedupSig = normalizeDedupSig(type, raw.dedupSig || raw.dedup_sig);
         const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
         const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
+        const rawCategory = cleanText(raw.category || '');
+        const inferredCategory = type === 'action'
+            ? inferPoseCategory({ name: finalName, prompt: prompt || finalName, category: rawCategory, aliases: raw.aliases })
+            : inferSceneCategory({ name: finalName, prompt: prompt || finalName, category: rawCategory, aliases: raw.aliases });
         return {
             name: finalName,
             prompt: prompt || finalName,
             type,
-            category: cleanText(raw.category || ''),
+            category: inferredCategory,
             aliases: parseAliases(raw.aliases, finalName),
             ...(closestExistingId ? { closestExistingId } : {}),
             ...(dedupSig ? { dedupSig } : {}),
@@ -1536,10 +1717,11 @@ export function buildTagBatchSystemPrompt({
     dedupSwitches = DEFAULT_DEDUP_SWITCHES,
     pairAvoidanceHints = [],
     forbiddenSigs = [],
+    categoryPlan = null,
 } = {}) {
     const countTarget = Math.max(1, Math.round(Number(perBatch ?? batchPlanCount) || 3));
     const switches = normalizeDedupSwitches(dedupSwitches);
-    const base = buildExtractSystemPrompt({ style, splitSetParts, mode: 'both', types, existingOutfits });
+    const base = buildExtractSystemPrompt({ style, splitSetParts, mode: 'both', types, existingOutfits, categoryPlan, countTarget });
     const batchHeader = totalBatches && totalBatches > 1 && batchIndex
         ? `## ${TAG_SYNTHESIS_MARKER} 大规模 Tag 创意搭配规则（第 ${batchIndex} / ${totalBatches} 批）`
         : `## ${TAG_SYNTHESIS_MARKER} 大规模 Tag 创意搭配规则`;

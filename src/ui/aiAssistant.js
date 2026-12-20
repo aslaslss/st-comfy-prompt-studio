@@ -445,14 +445,12 @@ export const aiAssistantMethods = {
     jumpAiAssistantRoutingSettings() {
         try {
             this.closeAiAssistantDrawer?.();
-            if (this.uiState?.().globalServiceCollapsed) {
-                this.collapsedSections?.delete?.('global-services');
-                this.saveUi?.({ globalServiceCollapsed: false });
-            }
+            this.collapsedSections?.delete?.('global-services');
+            this.saveUi?.({ settingsTab: 'services', globalServiceCollapsed: false });
             if (this.uiState?.().activeTab !== 'settings') {
                 this.switchTab?.('settings');
             } else {
-                this.renderSettings?.({ preserveScroll: true });
+                this.renderSettings?.({ preserveScroll: false });
             }
             setTimeout(() => {
                 try {

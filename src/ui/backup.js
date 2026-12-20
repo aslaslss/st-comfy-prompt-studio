@@ -41,6 +41,12 @@ import {
     saveFullCombo,
     clearHistory,
 } from '../db.js';
+import {
+    POSE_CATEGORY_DEFS,
+    SCENE_CATEGORY_DEFS,
+    inferPoseCategory,
+    inferSceneCategory,
+} from '../extractPrompts.js';
 import { normalizeCharacter, normalizeOutfit } from '../wardrobe.js';
 import { parsePrompt } from '../promptParser.js';
 import { toast, confirmDialog, downloadBlob, pickFile, createImageThumbnail } from '../uiKit.js';
@@ -338,17 +344,56 @@ export const backupMethods = {
         }
 
         let strategy = 'skip';
+        const isCatModule = moduleKey === 'poses' || moduleKey === 'scenes';
+        const catDefs = moduleKey === 'poses' ? POSE_CATEGORY_DEFS : (moduleKey === 'scenes' ? SCENE_CATEGORY_DEFS : []);
+        let catStrategy = 'keep';
+        const evenSelectedCats = new Set(moduleKey === 'poses' ? ['expression', 'daily', 'intimate', 'duo'] : ['indoor', 'outdoor', 'lighting', 'camera', 'fantasy']);
+        let singleCat = catDefs[0]?.id || 'daily';
+        const catSectionHtml = isCatModule
+            ? `<div class="cps-import-cat-box" id="cps-imp-cat-box">
+                    <div class="cps-import-cat-title"><b>分类分配策略</b></div>
+                    <div class="cps-export-options">
+                        <label class="cps-check"><input type="radio" name="cps-mod-imp-cat-mode" value="keep" checked><span>保留原分类（缺失时自动智能识别）</span></label>
+                        <label class="cps-check"><input type="radio" name="cps-mod-imp-cat-mode" value="even"><span>平均分配到所选分类（轮询均匀分配）</span></label>
+                        <label class="cps-check"><input type="radio" name="cps-mod-imp-cat-mode" value="single"><span>全部归入指定分类</span></label>
+                    </div>
+                    <div class="cps-import-cat-even" id="cps-imp-cat-even" hidden>
+                        ${catDefs.map((c) => `<label class="cps-cat-pill ${c.id === 'nsfw' ? 'is-nsfw' : ''} ${evenSelectedCats.has(c.id) ? 'is-active' : ''}"><input type="checkbox" name="cps-mod-imp-even-cat" value="${c.id}" ${evenSelectedCats.has(c.id) ? 'checked' : ''}><span>${c.label}</span></label>`).join('')}
+                    </div>
+                    <div class="cps-import-cat-single" id="cps-imp-cat-single" hidden>
+                        <select class="cps-input cps-select cps-select-sm" id="cps-imp-cat-single-sel" aria-label="指定目标分类">
+                            ${catDefs.map((c) => `<option value="${c.id}" ${c.id === singleCat ? 'selected' : ''}>${c.label}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>`
+            : '';
         const modal = this.openAppDialog({
             title: `导入 ${meta.label} JSON`,
-            subtitle: `已识别 ${incomingCount} 条记录${parsed.includeImages ? '（含封面图）' : '（纯文本）'}，请选择同名冲突处理策略：`,
+            subtitle: `已识别 ${incomingCount} 条记录${parsed.includeImages ? '（含封面图）' : '（纯文本）'}，请选择导入策略：`,
             body: `
                 <div class="cps-export-options">
                     <label class="cps-check"><input type="radio" name="cps-mod-imp-strategy" value="skip" checked><span>跳过同名重复（默认 · 保护已有数据）</span></label>
                     <label class="cps-check"><input type="radio" name="cps-mod-imp-strategy" value="overwrite"><span>同名覆盖更新（以导入文件替换同名条目）</span></label>
-                </div>`,
+                </div>
+                ${catSectionHtml}`,
         });
         modal.body.addEventListener('change', (e) => {
             if (e.target?.name === 'cps-mod-imp-strategy') strategy = e.target.value;
+            if (e.target?.name === 'cps-mod-imp-cat-mode') {
+                catStrategy = e.target.value;
+                const evenBox = modal.body.querySelector('#cps-imp-cat-even');
+                const singleBox = modal.body.querySelector('#cps-imp-cat-single');
+                if (evenBox) evenBox.hidden = catStrategy !== 'even';
+                if (singleBox) singleBox.hidden = catStrategy !== 'single';
+            }
+            if (e.target?.name === 'cps-mod-imp-even-cat') {
+                const val = e.target.value;
+                if (e.target.checked) evenSelectedCats.add(val);
+                else if (evenSelectedCats.size > 1) evenSelectedCats.delete(val);
+                else e.target.checked = true;
+                e.target.closest('.cps-cat-pill')?.classList.toggle('is-active', e.target.checked);
+            }
+            if (e.target?.id === 'cps-imp-cat-single-sel') singleCat = e.target.value;
         });
         const footer = document.createElement('div');
         footer.className = 'cps-form-actions';
@@ -405,8 +450,13 @@ export const backupMethods = {
                     this.outfitCombos = await getOutfitCombos();
                 } else if (moduleKey === 'poses') {
                     const restored = [];
-                    for (const raw of validated.items) {
+                    const evenList = Array.from(evenSelectedCats);
+                    for (let idx = 0; idx < validated.items.length; idx += 1) {
+                        const raw = validated.items[idx];
                         const rec = normalizePosePreset(await restoreBlobFields(raw, COMBO_BLOB_FIELDS));
+                        if (catStrategy === 'single') rec.category = singleCat;
+                        else if (catStrategy === 'even' && evenList.length) rec.category = evenList[idx % evenList.length];
+                        else if (!raw?.category) rec.category = inferPoseCategory(rec);
                         await ensureThumbBlob(rec, 'coverBlob', 'coverThumbBlob');
                         restored.push(rec);
                     }
@@ -416,8 +466,13 @@ export const backupMethods = {
                     this.posePresets = await getPosePresets();
                 } else if (moduleKey === 'scenes') {
                     const restored = [];
-                    for (const raw of validated.items) {
+                    const evenList = Array.from(evenSelectedCats);
+                    for (let idx = 0; idx < validated.items.length; idx += 1) {
+                        const raw = validated.items[idx];
                         const rec = normalizeScenePreset(await restoreBlobFields(raw, COMBO_BLOB_FIELDS));
+                        if (catStrategy === 'single') rec.category = singleCat;
+                        else if (catStrategy === 'even' && evenList.length) rec.category = evenList[idx % evenList.length];
+                        else if (!raw?.category) rec.category = inferSceneCategory(rec);
                         await ensureThumbBlob(rec, 'coverBlob', 'coverThumbBlob');
                         restored.push(rec);
                     }

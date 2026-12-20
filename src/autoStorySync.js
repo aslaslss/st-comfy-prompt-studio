@@ -33,6 +33,7 @@ import {
     buildOutfitCatalog,
     generateShortAlias,
 } from './extractPrompts.js';
+import { enforceBilingualAliases } from './atKeywordEngine.js';
 import {
     makeWardrobeId,
     normalizeCharacter,
@@ -244,9 +245,13 @@ export const autoStorySyncMethods = {
                 const list = Array.isArray(rawAliases)
                     ? rawAliases.map((item) => String(item || '').trim().replace(/^@+/, '')).filter(Boolean)
                     : [];
-                if (list.length) return list;
-                const alias = generateShortAlias(name);
-                return alias ? [alias] : [];
+                if (list.length) return enforceBilingualAliases(list, name);
+                const cleanName = String(name || '').trim();
+                if (cleanName.length > 6) {
+                    const short = generateShortAlias(cleanName);
+                    if (short) return enforceBilingualAliases([short], cleanName);
+                }
+                return enforceBilingualAliases([], cleanName);
             };
 
             const persistOutfits = (list, defaultSourceChar = '', defaultSourceCharId = '') => {
@@ -457,7 +462,7 @@ export const autoStorySyncMethods = {
     autoStorySyncWardrobeBarHtml() {
         const cfg = getAutoStorySyncSettings();
         const busy = Boolean(this.autoStorySyncBusy);
-        return `<section class="cps-card cps-story-sync-bar ${cfg.enabled ? 'is-on' : ''}" data-story-sync-bar>
+        return `<div class="cps-story-sync-bar ${cfg.enabled ? 'is-on' : ''}" data-story-sync-bar>
             <div class="cps-story-sync-main">
                 <span class="cps-story-sync-dot" aria-hidden="true"></span>
                 <div class="cps-story-sync-copy">
@@ -471,7 +476,7 @@ export const autoStorySyncMethods = {
                 <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="auto-story-sync-toggle"><i class="fa-solid fa-${cfg.enabled ? 'toggle-on' : 'toggle-off'}" aria-hidden="true"></i>${cfg.enabled ? '关闭同步' : '开启同步'}</button>
                 <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="auto-story-sync-scan" ${busy ? 'disabled' : ''}><i class="fa-solid fa-rotate" aria-hidden="true"></i>${busy ? '扫描中…' : '立即扫描最近剧情'}</button>
             </div>
-        </section>`;
+        </div>`;
     },
 
     autoStorySyncSettingsSectionHtml() {
