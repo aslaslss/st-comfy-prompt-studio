@@ -392,14 +392,12 @@ export const wardrobeMethods = {
                 this.directorSlots.characterNames = mode === 'replace'
                     ? [character.name]
                     : Array.from(new Set([...(this.directorSlots.characterNames || []), character.name]));
+                this.directorSlots.primaryCharacterId = character.id;
                 this.directorSlots.actors = [];
                 this.directorSlots.activeActorIndex = 0;
             }
             if (hasOutfit) {
-                this.directorSlots.outfit = nextOutfit;
-                this.directorSlots.outfitNames = mode === 'replace'
-                    ? recommended.map((o) => o.name)
-                    : Array.from(new Set([...(this.directorSlots.outfitNames || []), ...recommended.map((o) => o.name)]));
+                this.writeOutfitTextToDirectorSlot(outfitStr, recommended.map((o) => o.name), mode);
             }
             this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
             this.syncAutoClassifyFromPrompt?.();
@@ -432,6 +430,32 @@ export const wardrobeMethods = {
         else this.writeWardrobePrompt(text, mode, label);
     },
 
+    writeOutfitTextToDirectorSlot(text, names = [], mode = 'append') {
+        const cleanText = String(text || '').trim();
+        if (!cleanText || !this.directorSlots) return { multiActor: false, actorName: '' };
+        const nameList = Array.isArray(names) ? names.filter(Boolean) : (names ? [names] : []);
+        const s = this.directorSlots;
+        if (Array.isArray(s.actors) && s.actors.length >= 2) {
+            const idx = Math.max(0, Math.min(s.actors.length - 1, Number(s.activeActorIndex) || 0));
+            const actor = s.actors[idx];
+            const curActorOutfit = String(actor.outfit || '').trim();
+            actor.outfit = (mode === 'replace' || !curActorOutfit)
+                ? cleanText
+                : joinPromptFragments([curActorOutfit, cleanText]);
+            s.outfit = actor.outfit;
+            s.outfitNames = mode === 'replace'
+                ? Array.from(new Set(nameList))
+                : Array.from(new Set([...(s.outfitNames || []), ...nameList]));
+            return { multiActor: true, actorName: actor.name || `角色${idx + 1}` };
+        }
+        const cur = String(s.outfit || '').trim();
+        s.outfit = (mode === 'replace' || !cur) ? cleanText : joinPromptFragments([cur, cleanText]);
+        s.outfitNames = mode === 'replace'
+            ? Array.from(new Set(nameList))
+            : Array.from(new Set([...(s.outfitNames || []), ...nameList]));
+        return { multiActor: false, actorName: '' };
+    },
+
     writeOutfitFlow(id, mode = 'append') {
         const outfit = this.outfits.find((item) => item.id === id);
         if (!outfit) return;
@@ -442,20 +466,14 @@ export const wardrobeMethods = {
             }
             this.pushDirectorUndoSnapshot?.();
             const token = this.presetAtToken(outfit, outfitPromptText(outfit));
-            const cur = String(this.directorSlots.outfit || '').trim();
-            if (mode === 'replace' || !cur) {
-                this.directorSlots.outfit = token;
-                this.directorSlots.outfitNames = [outfit.name];
-            } else {
-                this.directorSlots.outfit = joinPromptFragments([cur, token]);
-                this.directorSlots.outfitNames = Array.from(new Set([...(this.directorSlots.outfitNames || []), outfit.name]));
-            }
+            const target = this.writeOutfitTextToDirectorSlot(token, [outfit.name], mode);
             this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
             this.syncAutoClassifyFromPrompt?.();
             this.renderAtHitBar?.();
             this.renderQuickWorkbench?.();
             this.renderEditor?.();
-            toast(`${mode === 'replace' ? '已替换服装槽' : '已追加到服装槽'}：${token}`, 'success');
+            const actorHint = target.multiActor ? `（分身：${target.actorName}）` : '';
+            toast(`${mode === 'replace' ? '已替换服装槽' : '已追加到服装槽'}${actorHint}：${token}`, 'success');
             return;
         }
         const moss = normalizeOutfitStyle(outfit.style, 'moss') === 'moss';
@@ -504,14 +522,7 @@ export const wardrobeMethods = {
             }
             const tokens = outfits.map((o) => this.presetAtToken(o, outfitPromptText(o))).filter(Boolean);
             const outfitStr = joinPromptFragments(tokens);
-            const curOutfit = String(this.directorSlots.outfit || '').trim();
-            if (mode === 'replace' || !curOutfit) {
-                this.directorSlots.outfit = outfitStr;
-                this.directorSlots.outfitNames = outfits.map((o) => o.name);
-            } else {
-                this.directorSlots.outfit = joinPromptFragments([curOutfit, outfitStr]);
-                this.directorSlots.outfitNames = Array.from(new Set([...(this.directorSlots.outfitNames || []), ...outfits.map((o) => o.name)]));
-            }
+            const target = this.writeOutfitTextToDirectorSlot(outfitStr, outfits.map((o) => o.name), mode);
             this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
             this.syncAutoClassifyFromPrompt?.();
             this.renderAtHitBar?.();
@@ -520,7 +531,8 @@ export const wardrobeMethods = {
             this.renderQuickWorkbench?.();
             this.renderEditor?.();
             const label = character ? `「${character.name}」+ ${outfits.length} 件混搭服装` : `${outfits.length} 件混搭服装`;
-            toast(`${mode === 'replace' ? '已替换' : '已写入'}${label}（@简写）。`, 'success');
+            const actorHint = target.multiActor ? ` · 分身：${target.actorName}` : '';
+            toast(`${mode === 'replace' ? '已替换' : '已写入'}${label}（@简写${actorHint}）。`, 'success');
             return;
         }
         if (character) this.addPendingClassifyCharacter(character.id);
@@ -787,7 +799,20 @@ export const wardrobeMethods = {
         if (!confirmed) return;
         await deleteCharacter(character.id);
         this.selectedCharacterIds?.delete?.(character.id);
+        this.manualClassifyCharacterIds?.delete?.(character.id);
+        this.autoClassifyCharacterIds?.delete?.(character.id);
+        this.pendingClassifyCharacterIds = (this.pendingClassifyCharacterIds || []).filter((cid) => cid !== character.id);
+        if (this.directorSlots) {
+            if (this.directorSlots.primaryCharacterId === character.id) this.directorSlots.primaryCharacterId = '';
+            if (Array.isArray(this.directorSlots.actors)) {
+                this.directorSlots.actors = this.directorSlots.actors.filter((a) => a?.characterId !== character.id);
+                this.directorSlots.activeActorIndex = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
+            }
+        }
         if (this.uiState().activeCharacterId === character.id) setUiState({ activeCharacterId: '' });
+        this.renderDirectorBlocks?.();
+        this.renderDirectorClassifyBar?.();
+        this.renderQuickClassify?.();
         await this.reloadWardrobeData();
         this.renderWardrobe();
         toast('角色已删除。', 'success');
@@ -1031,9 +1056,23 @@ export const wardrobeMethods = {
         if (!confirmed) return;
         const ids = new Set(targets.map((character) => character.id));
         for (const character of targets) await deleteCharacter(character.id);
-        for (const id of ids) this.selectedCharacterIds?.delete?.(id);
+        for (const id of ids) {
+            this.selectedCharacterIds?.delete?.(id);
+            this.manualClassifyCharacterIds?.delete?.(id);
+            this.autoClassifyCharacterIds?.delete?.(id);
+        }
+        if (this.directorSlots) {
+            if (ids.has(this.directorSlots.primaryCharacterId)) this.directorSlots.primaryCharacterId = '';
+            if (Array.isArray(this.directorSlots.actors)) {
+                this.directorSlots.actors = this.directorSlots.actors.filter((a) => !ids.has(a?.characterId));
+                this.directorSlots.activeActorIndex = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
+            }
+        }
         if (ids.has(this.uiState().activeCharacterId)) setUiState({ activeCharacterId: '' });
         this.pendingClassifyCharacterIds = (this.pendingClassifyCharacterIds || []).filter((id) => !ids.has(id));
+        this.renderDirectorBlocks?.();
+        this.renderDirectorClassifyBar?.();
+        this.renderQuickClassify?.();
         await this.reloadWardrobeData();
         this.renderWardrobe();
         toast(`已清空 ${targets.length} 个角色预设（全局衣柜服装与总图库原图保留）。`, 'success');
@@ -1916,7 +1955,7 @@ export const wardrobeMethods = {
                                 : [];
                 const rec = (pool || []).find((x) => x.id === id);
                 if (!rec || (!rec.coverBlob && !rec.coverThumbBlob)) return;
-                const previewText = this.presetPromptTextByKind?.(kind, id) || '';
+                const previewText = this.presetPromptTextByKind?.(kind, id, { raw: true }) || '';
                 this.openUnifiedLightbox({
                     items: [{
                         blob: rec.coverBlob || rec.coverThumbBlob,
@@ -2339,7 +2378,8 @@ export const wardrobeMethods = {
         save.textContent = existing ? '保存修改' : '保存服装搭配';
         save.addEventListener('click', async () => {
             const name = String(body.querySelector('#cps-ocombo-name')?.value || '').trim();
-            const aliases = String(body.querySelector('#cps-ocombo-aliases')?.value || '').split(/[,，、;\n]+/).map((s) => s.trim()).filter(Boolean);
+            const rawAliases = String(body.querySelector('#cps-ocombo-aliases')?.value || '').split(/[,，、;\n]+/).map((s) => s.trim()).filter(Boolean);
+            const aliases = enforceBilingualAliases(rawAliases, name);
             const prompt = cleanPrompt();
             if (!name) {
                 toast('请填写服装搭配名称。', 'warning');
@@ -2382,20 +2422,14 @@ export const wardrobeMethods = {
         const rawPrompt = String(combo.prompt || '').trim();
         const fallback = this.directorStyle?.() === 'moss' ? normalizeMossOutfitText(stripOutfitWearingText(rawPrompt)) : stripOutfitWearingText(rawPrompt);
         const text = this.useWardrobeAtWrite() ? this.presetAtToken(combo, fallback) : fallback;
-        const cur = String(this.directorSlots.outfit || '').trim();
-        if (mode === 'replace' || !cur) {
-            this.directorSlots.outfit = text;
-            this.directorSlots.outfitNames = [combo.name];
-        } else {
-            this.directorSlots.outfit = joinPromptFragments([cur, text]);
-            this.directorSlots.outfitNames = Array.from(new Set([...(this.directorSlots.outfitNames || []), combo.name]));
-        }
+        const target = this.writeOutfitTextToDirectorSlot(text, [combo.name], mode);
         this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
         this.syncAutoClassifyFromPrompt?.();
         this.renderAtHitBar?.();
         this.renderQuickWorkbench?.();
         this.renderEditor?.();
-        toast(`${mode === 'replace' ? '已替换服装槽' : '已追加到服装槽'}：${text}`, 'success');
+        const actorHint = target.multiActor ? `（分身：${target.actorName}）` : '';
+        toast(`${mode === 'replace' ? '已替换服装槽' : '已追加到服装槽'}${actorHint}：${text}`, 'success');
     },
 
     async deleteOutfitComboFlow(id) {
@@ -3449,6 +3483,28 @@ export const wardrobeMethods = {
         const useAt = this.useWardrobeAtWrite();
         const skipped = [];
 
+        // In replace mode, clear all unlocked slots & metadata upfront so unselected categories leave no stale state
+        if (mode === 'replace') {
+            if (!s.characterLocked) {
+                s.character = '';
+                s.characterNames = [];
+                s.primaryCharacterId = '';
+                s.actors = [];
+                s.activeActorIndex = 0;
+                this.autoClassifyCharacterIds = new Set();
+                this.manualClassifyCharacterIds = new Set();
+                this.pendingClassifyCharacterIds = [];
+            }
+            if (!s.outfitLocked) {
+                s.outfit = '';
+                s.outfitNames = [];
+            }
+            if (!s.sceneLocked) {
+                s.scene = '';
+                s.activeTweaks = [];
+            }
+        }
+
         // 1. Characters -> character slot (auto multi-actor when >= 2)
         if (bundle.characters.length) {
             if (s.characterLocked) {
@@ -3487,15 +3543,17 @@ export const wardrobeMethods = {
                             outfit: prevActorMap.get(x.c.id)?.outfit || '',
                         }));
                         s.activeActorIndex = 0;
+                        s.primaryCharacterId = '';
                     } else {
                         s.actors = [];
                         s.activeActorIndex = 0;
+                        s.primaryCharacterId = !useAt ? charEntries[0].c.id : '';
                     }
                 }
             }
         }
 
-        // 2. Outfits + OutfitCombos -> outfit slot
+        // 2. Outfits + OutfitCombos -> outfit slot (routes to active actor when multi-actor)
         const outfitTokens = [];
         const outfitNames = [];
         for (const o of bundle.outfits) {
@@ -3513,11 +3571,7 @@ export const wardrobeMethods = {
                 skipped.push('服装槽已锁定');
             } else {
                 const combined = joinPromptFragments(outfitTokens);
-                const cur = String(s.outfit || '').trim();
-                s.outfit = (mode === 'replace' || !cur) ? combined : joinPromptFragments([cur, combined]);
-                s.outfitNames = mode === 'replace'
-                    ? Array.from(new Set(outfitNames))
-                    : Array.from(new Set([...(s.outfitNames || []), ...outfitNames]));
+                this.writeOutfitTextToDirectorSlot(combined, outfitNames, mode);
             }
         }
 
@@ -3549,8 +3603,7 @@ export const wardrobeMethods = {
                 const fcMode = (mode === 'replace' && i === 0 && !outfitTokens.length && !sceneTokens.length) ? 'replace' : 'append';
                 if (!s.outfitLocked && String(fc.outfitSlot?.text || '').trim()) {
                     const oText = String(fc.outfitSlot.text).trim();
-                    const cur = String(s.outfit || '').trim();
-                    s.outfit = (fcMode === 'replace' || !cur) ? oText : joinPromptFragments([cur, oText]);
+                    this.writeOutfitTextToDirectorSlot(oText, [fc.name], fcMode);
                 }
                 if (!s.sceneLocked) {
                     const fcScene = [String(fc.poseSlot?.text || '').trim(), String(fc.sceneSlot?.text || '').trim()].filter(Boolean).join(', ');
@@ -4066,9 +4119,11 @@ export const wardrobeMethods = {
                 outfit: prevActorMap.get(c.id)?.outfit || '',
             }));
             this.directorSlots.activeActorIndex = 0;
+            this.directorSlots.primaryCharacterId = '';
         } else {
             this.directorSlots.actors = [];
             this.directorSlots.activeActorIndex = 0;
+            this.directorSlots.primaryCharacterId = !useAt && merged.length === 1 ? merged[0].id : '';
         }
         this.syncEditorFromDirectorSlots?.({ pushUndo: false, renderBlocks: true });
         this.syncAutoClassifyFromPrompt?.();
@@ -4168,9 +4223,11 @@ export const wardrobeMethods = {
         }
         this.pushDirectorUndoSnapshot?.();
         const combined = joinPromptFragments(texts);
+        let actorHint = '';
         if (kind === 'outfitCombo') {
-            const cur = String(this.directorSlots.outfit || '').trim();
-            this.directorSlots.outfit = (mode === 'replace' || !cur) ? combined : joinPromptFragments([cur, combined]);
+            const names = ids.map((id) => (this.outfitCombos || []).find((x) => x.id === id)?.name).filter(Boolean);
+            const target = this.writeOutfitTextToDirectorSlot(combined, names, mode);
+            if (target.multiActor) actorHint = `（分身：${target.actorName}）`;
         } else {
             const cur = String(this.directorSlots.scene || '').trim();
             this.directorSlots.scene = (mode === 'replace' || !cur) ? combined : joinPromptFragments([cur, combined]);
@@ -4181,7 +4238,7 @@ export const wardrobeMethods = {
         this.renderQuickWorkbench?.();
         this.renderEditor?.();
         const slotLabel = kind === 'outfitCombo' ? '服装槽' : '剧情槽';
-        toast(`已合成${mode === 'replace' ? '替换' : '追加'} ${ids.length} 项到${slotLabel}。`, 'success');
+        toast(`已合成${mode === 'replace' ? '替换' : '追加'} ${ids.length} 项到${slotLabel}${actorHint}。`, 'success');
     },
 
     async presetBatchDeleteFlow(kind) {

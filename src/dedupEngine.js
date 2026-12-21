@@ -1032,7 +1032,7 @@ export function buildPairAvoidanceHints(ledger, selectedTags = [], maxPairs = 12
         const optLimit = Number(selectedTags.limit || selectedTags.maxPairs);
         if (optLimit > 0) limit = optLimit;
     }
-    const selSet = new Set(tagsArr.map((t) => String(t?.en || t || '').trim().toLowerCase()).filter(Boolean));
+    const selSet = new Set(tagsArr.map((t) => tagLedgerKey(t)).filter(Boolean));
     const hits = [];
     for (const [pairKey, cnt] of Object.entries(normLedger.pairs)) {
         if (cnt < 1) continue;

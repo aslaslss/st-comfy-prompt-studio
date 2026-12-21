@@ -175,11 +175,14 @@ export const directorMethods = {
                 connectorScene: String(this.directorSlots.connectorScene || ', '),
                 characterNames: [...(this.directorSlots.characterNames || [])],
                 outfitNames: [...(this.directorSlots.outfitNames || [])],
+                primaryCharacterId: String(this.directorSlots.primaryCharacterId || ''),
                 activeTweaks: [...(this.directorSlots.activeTweaks || [])],
                 actors: (this.directorSlots.actors || []).map((a) => ({ ...a })),
                 activeActorIndex: Number(this.directorSlots.activeActorIndex) || 0,
             },
             classifyIds: [...(this.pendingClassifyCharacterIds || [])],
+            manualClassifyIds: Array.from(this.manualClassifyCharacterIds || []),
+            autoClassifyIds: Array.from(this.autoClassifyCharacterIds || []),
             scratch: [...(this.uiState().tagScratch || [])],
         };
     },
@@ -203,11 +206,14 @@ export const directorMethods = {
             connectorScene: String(snapshot.slots?.connectorScene || ', '),
             characterNames: [...(snapshot.slots?.characterNames || [])],
             outfitNames: [...(snapshot.slots?.outfitNames || [])],
+            primaryCharacterId: String(snapshot.slots?.primaryCharacterId || ''),
             activeTweaks: [...(snapshot.slots?.activeTweaks || [])],
             actors: (snapshot.slots?.actors || []).map((a) => ({ ...a })),
             activeActorIndex: Number(snapshot.slots?.activeActorIndex) || 0,
         };
         this.pendingClassifyCharacterIds = [...(snapshot.classifyIds || [])];
+        this.manualClassifyCharacterIds = new Set(Array.isArray(snapshot.manualClassifyIds) ? snapshot.manualClassifyIds : []);
+        this.autoClassifyCharacterIds = new Set(Array.isArray(snapshot.autoClassifyIds) ? snapshot.autoClassifyIds : []);
         if (Array.isArray(snapshot.scratch)) this.saveUi({ tagScratch: snapshot.scratch });
         this._directorSyncing = true;
         try {
@@ -460,6 +466,16 @@ export const directorMethods = {
                 }
             }
         }
+        if (s.primaryCharacterId && String(s.character || '').trim()) {
+            nextAuto.add(String(s.primaryCharacterId));
+        }
+        // 手动归类（+ 添加 / 批量写入 / 归类到）只清理已从角色库删除的无效 ID；
+        // 是否出现在正文里由 autoClassifyCharacterIds 负责，避免用户主动添加的芯片被打字误删。
+        for (const id of Array.from(this.manualClassifyCharacterIds)) {
+            const key = String(id || '').trim();
+            const alive = key && (typeof this.activeCharacter !== 'function' || Boolean(this.activeCharacter(key)));
+            if (!alive) this.manualClassifyCharacterIds.delete(id);
+        }
         this.autoClassifyCharacterIds = nextAuto;
         return this.mergeClassifyCharacterIds();
     },
@@ -470,6 +486,7 @@ export const directorMethods = {
         if (slot === 'character' || slot === 'all') {
             s.character = '';
             s.characterNames = [];
+            s.primaryCharacterId = '';
             s.actors = [];
             s.activeActorIndex = 0;
         }
@@ -497,6 +514,7 @@ export const directorMethods = {
             if (!this.directorSlots.characterLocked || force) {
                 this.directorSlots.character = '';
                 this.directorSlots.characterNames = [];
+                this.directorSlots.primaryCharacterId = '';
                 this.directorSlots.actors = [];
                 this.directorSlots.activeActorIndex = 0;
             }
@@ -512,6 +530,41 @@ export const directorMethods = {
         const split = splitPromptToDirectorSlots(text, { style: this.directorStyle() });
         if (!this.directorSlots.characterLocked || force) {
             this.directorSlots.character = split.character;
+            if (!String(split.character || '').trim()) {
+                this.directorSlots.primaryCharacterId = '';
+                this.directorSlots.characterNames = [];
+            }
+            if (Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2) {
+                const lowerRaw = raw.toLowerCase();
+                const remaining = this.directorSlots.actors.filter((actor) => {
+                    const charText = String(actor?.character || '').trim();
+                    if (charText && lowerRaw.includes(charText.toLowerCase())) return true;
+                    const aName = String(actor?.name || '').trim();
+                    if (aName && (lowerRaw.includes(`@${aName.toLowerCase()}`) || lowerRaw.includes(aName.toLowerCase()))) return true;
+                    const rec = actor?.characterId ? (this.characters || []).find((c) => c.id === actor.characterId) : null;
+                    if (rec && Array.isArray(rec.aliases)) {
+                        return rec.aliases.some((al) => { const k = String(al || '').trim().toLowerCase(); return k && lowerRaw.includes(`@${k}`); });
+                    }
+                    return false;
+                });
+                if (remaining.length < this.directorSlots.actors.length) {
+                    if (remaining.length >= 2) {
+                        this.directorSlots.actors = remaining;
+                        this.directorSlots.activeActorIndex = Math.min(this.directorSlots.activeActorIndex || 0, remaining.length - 1);
+                        this.directorSlots.characterNames = remaining.map((a) => a.name).filter(Boolean);
+                    } else if (remaining.length === 1) {
+                        this.directorSlots.actors = [];
+                        this.directorSlots.activeActorIndex = 0;
+                        this.directorSlots.characterNames = remaining[0].name ? [remaining[0].name] : [];
+                        this.directorSlots.primaryCharacterId = remaining[0].characterId || '';
+                    } else {
+                        this.directorSlots.actors = [];
+                        this.directorSlots.activeActorIndex = 0;
+                        this.directorSlots.characterNames = [];
+                        this.directorSlots.primaryCharacterId = '';
+                    }
+                }
+            }
         }
         this.directorSlots.outfit = split.outfit;
         this.directorSlots.scene = split.scene;
@@ -832,12 +885,16 @@ export const directorMethods = {
                 this.directorSlots.character = '';
                 this.directorSlots.outfit = '';
                 this.directorSlots.characterNames = [];
+                this.directorSlots.primaryCharacterId = '';
                 this.directorSlots.outfitNames = [];
                 collapsedAllActors = true;
             }
         } else {
             this.directorSlots[slot] = value;
-            if (slot === 'character' && !trimmed) this.directorSlots.characterNames = [];
+            if (slot === 'character' && !trimmed) {
+                this.directorSlots.characterNames = [];
+                this.directorSlots.primaryCharacterId = '';
+            }
             if (slot === 'outfit' && !trimmed) this.directorSlots.outfitNames = [];
         }
         if (!trimmed || collapsedAllActors) {
@@ -3227,15 +3284,27 @@ export const directorMethods = {
                     return;
                 }
                 this.pushDirectorUndoSnapshot();
-                this.directorSlots.character = joinPromptFragments(pickedChars.map((c) => c.appearance).filter(Boolean));
+                // v1.12+: 换人默认写入 @主别名（与衣柜写入同一引擎规则），
+                // 这样删掉 @角色名 就能同步撤销归类，而不是留下一段无法追踪的纯外貌文本。
+                const useAt = typeof this.useWardrobeAtWrite === 'function' ? this.useWardrobeAtWrite() : false;
+                const charToken = (c) => {
+                    const base = String(c.appearance || '').trim();
+                    if (!base) return '';
+                    return useAt ? (this.presetAtToken?.(c, base) || base) : base;
+                };
+                this.directorSlots.character = joinPromptFragments(pickedChars.map(charToken).filter(Boolean));
                 this.directorSlots.characterNames = pickedChars.map((c) => c.name);
+                this.directorSlots.primaryCharacterId = (!useAt && pickedChars.length === 1) ? pickedChars[0].id : '';
                 this.pendingClassifyCharacterIds = pickedChars.map((c) => c.id);
+                // 换人写入的角色记入 autoClassify（随 @角色 文本增删自动出现/消失），
+                // 不再占用 manualClassify，避免「删掉 @角色 后归类芯片仍残留」或反向误删手动添加项。
+                this.autoClassifyCharacterIds = new Set(pickedChars.map((c) => c.id));
                 if (pickedChars.length >= 2) {
                     const prevMap = new Map((this.directorSlots.actors || []).map((a) => [a.characterId, a]));
                     this.directorSlots.actors = pickedChars.map((c) => ({
                         characterId: c.id,
                         name: c.name,
-                        character: c.appearance || '',
+                        character: charToken(c),
                         outfit: prevMap.get(c.id)?.outfit || '',
                     }));
                     this.directorSlots.activeActorIndex = 0;
@@ -3243,17 +3312,21 @@ export const directorMethods = {
                     this.directorSlots.actors = [];
                     this.directorSlots.activeActorIndex = 0;
                 }
-                // Append bound LoRA trigger words if enabled
-                const triggers = [];
-                for (const c of pickedChars) {
-                    if (c.autoApplyBoundLoras) {
-                        for (const lora of c.boundLoras || []) {
-                            if (lora?.triggerWords) triggers.push(lora.triggerWords);
+                // Append bound LoRA trigger words if enabled.
+                // When writing @主别名 tokens, generate() already auto-mounts the character's bound LoRAs
+                // and their trigger words, so skip the plain-text duplication (keeps single / multi-actor consistent).
+                if (!useAt) {
+                    const triggers = [];
+                    for (const c of pickedChars) {
+                        if (c.autoApplyBoundLoras) {
+                            for (const lora of c.boundLoras || []) {
+                                if (lora?.triggerWords) triggers.push(lora.triggerWords);
+                            }
                         }
                     }
-                }
-                if (triggers.length) {
-                    this.directorSlots.character = joinPromptFragments([this.directorSlots.character, ...triggers]);
+                    if (triggers.length) {
+                        this.directorSlots.character = joinPromptFragments([this.directorSlots.character, ...triggers]);
+                    }
                 }
                 this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
                 this.renderDirectorClassifyBar();
@@ -3362,11 +3435,13 @@ export const directorMethods = {
                     ? normalizeMossOutfitText(stripOutfitWearingText(rawPrompt))
                     : stripOutfitWearingText(rawPrompt);
                 const multiActor = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2;
+                const useAt = typeof this.useWardrobeAtWrite === 'function' ? this.useWardrobeAtWrite() : false;
+                const comboWrite = useAt ? (this.presetAtToken(combo, composed) || composed) : composed;
                 if (multiActor) {
                     const idx = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
-                    this.directorSlots.actors[idx].outfit = composed;
+                    this.directorSlots.actors[idx].outfit = comboWrite;
                 } else {
-                    this.directorSlots.outfit = composed;
+                    this.directorSlots.outfit = comboWrite;
                 }
                 this.directorSlots.outfitNames = [combo.name];
                 this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
@@ -3408,12 +3483,17 @@ export const directorMethods = {
                 this.pushDirectorUndoSnapshot();
                 const moss = this.directorStyle() === 'moss';
                 const composed = stripOutfitWearingText(composePureOutfitPrompt(picked, { moss }));
+                const useAt = typeof this.useWardrobeAtWrite === 'function' ? this.useWardrobeAtWrite() : false;
+                const pickedWrite = useAt
+                    ? joinPromptFragments(picked.map((o) => this.presetAtToken(o, outfitPromptText(o))).filter(Boolean))
+                    : '';
+                const finalComposed = pickedWrite || composed;
                 const multiActor = Array.isArray(this.directorSlots.actors) && this.directorSlots.actors.length >= 2;
                 if (multiActor) {
                     const idx = Math.max(0, Math.min(this.directorSlots.actors.length - 1, Number(this.directorSlots.activeActorIndex) || 0));
-                    this.directorSlots.actors[idx].outfit = composed;
+                    this.directorSlots.actors[idx].outfit = finalComposed;
                 } else {
-                    this.directorSlots.outfit = composed;
+                    this.directorSlots.outfit = finalComposed;
                 }
                 this.directorSlots.outfitNames = picked.map((o) => o.name);
                 this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });

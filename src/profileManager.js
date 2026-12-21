@@ -269,7 +269,7 @@ export function normalizeExtractPrefs(input) {
     let manualTagLimit = 0;
     if (Number.isFinite(rawManualTagLimit) && rawManualTagLimit !== 0) {
         if (rawManualTagLimit < 0) manualTagLimit = -1;
-        else manualTagLimit = Math.max(40, Math.min(200, Math.round(rawManualTagLimit)));
+        else manualTagLimit = Math.max(40, Math.min(300, Math.round(rawManualTagLimit)));
     }
     const allowedCatModes = ['auto', 'even', 'custom'];
     const allowedPoseCats = ['expression', 'daily', 'intimate', 'nsfw', 'duo', 'other'];
@@ -283,6 +283,11 @@ export function normalizeExtractPrefs(input) {
     const sceneCatMode = allowedCatModes.includes(source.sceneCatMode) ? source.sceneCatMode : 'auto';
     const rawSceneCustom = cleanList(source.sceneCustomCats).filter((c) => allowedSceneCats.includes(c));
     const sceneCustomCats = rawSceneCustom.length ? rawSceneCustom : ['indoor', 'outdoor', 'lighting', 'fantasy'];
+    const allowedJailbreakPresets = ['standard_nsfw', 'strong_override', 'custom'];
+    const jailbreakEnabled = source.jailbreakEnabled !== false;
+    const jailbreakPresetId = allowedJailbreakPresets.includes(source.jailbreakPresetId) ? source.jailbreakPresetId : 'standard_nsfw';
+    const jailbreakCustomPrompt = String(source.jailbreakCustomPrompt ?? '');
+    const sendGeminiSafetyNone = source.sendGeminiSafetyNone !== false;
     return {
         source: allowedSource.includes(source.source) ? source.source : 'worldbook',
         shujuku: {
@@ -317,6 +322,10 @@ export function normalizeExtractPrefs(input) {
         poseActorScopeFilter,
         sceneCatMode,
         sceneCustomCats,
+        jailbreakEnabled,
+        jailbreakPresetId,
+        jailbreakCustomPrompt,
+        sendGeminiSafetyNone,
     };
 }
 
@@ -1554,9 +1563,9 @@ export function normalizeTranslationSettings(input) {
         pathMode: ['auto', 'none', 'v1'].includes(raw.pathMode) ? raw.pathMode : 'auto',
         apiPathStyle: ['none', 'v1'].includes(raw.apiPathStyle) ? raw.apiPathStyle : '',
         fallbackToLLM: raw.fallbackToLLM === true,
-        maxTokens: clampNumber(raw.maxTokens, 64, 8192, Number(defaults.maxTokens) || 2048),
+        maxTokens: clampNumber(raw.maxTokens, 64, 32768, Number(defaults.maxTokens) || 2048),
         temperature: clampNumber(raw.temperature, 0, 2, Number.isFinite(Number(defaults.temperature)) ? Number(defaults.temperature) : 0.3),
-        timeoutSec: clampNumber(raw.timeoutSec, 5, 600, Number(defaults.timeoutSec) || 60),
+        timeoutSec: clampNumber(raw.timeoutSec, 5, 600, Number(defaults.timeoutSec) || 180),
         models,
         modelsFetchedAt: Number.isFinite(Number(raw.modelsFetchedAt)) ? Number(raw.modelsFetchedAt) : 0,
     };
@@ -1601,9 +1610,9 @@ export function normalizeApiProfile(input, fallbackName = '默认 API 配置') {
         apiKey: String(raw.apiKey ?? ''),
         model: String(raw.model ?? ''),
         cachedModels,
-        maxTokens: clampNumber(raw.maxTokens, 64, 8192, Number(defaults.maxTokens) || 2048),
+        maxTokens: clampNumber(raw.maxTokens, 64, 32768, Number(defaults.maxTokens) || 2048),
         temperature: clampNumber(raw.temperature, 0, 2, Number.isFinite(Number(defaults.temperature)) ? Number(defaults.temperature) : 0.3),
-        timeoutSec: clampNumber(raw.timeoutSec, 5, 600, Number(defaults.timeoutSec) || 60),
+        timeoutSec: clampNumber(raw.timeoutSec, 5, 600, Number(defaults.timeoutSec) || 180),
         recentChatCount: clampNumber(recentRaw, 1, 30, Number(defaults.recentChatCount) || 6),
         systemPrompt: String(raw.systemPrompt ?? defaults.systemPrompt ?? ''),
         fallbackToStLlm: fallbackRaw === true,
@@ -2130,6 +2139,15 @@ export function replaceSettings(nextSettings) {
     settings.aiAssistantPrefs = normalizeAiAssistantPrefs(nextSettings?.aiAssistantPrefs ?? settings.aiAssistantPrefs);
     settings.autoStorySync = normalizeAutoStorySync(nextSettings?.autoStorySync ?? settings.autoStorySync);
     settings.dbSync = normalizeDbSyncSettings(nextSettings?.dbSync ?? settings.dbSync);
+    settings.engineRules = normalizeEngineRules(nextSettings?.engineRules ?? settings.engineRules);
+    settings.autoCoverConfig = normalizeAutoCoverConfig(nextSettings?.autoCoverConfig ?? settings.autoCoverConfig);
+    if (isPlainObject(settings.ui)) {
+        const srcUi = isPlainObject(nextSettings?.ui) ? nextSettings.ui : settings.ui;
+        settings.ui.seedMode = normalizeSeedMode(srcUi.seedMode ?? settings.ui.seedMode, Boolean(srcUi.lockLastSeed ?? settings.ui.lockLastSeed));
+        settings.ui.lockLastSeed = settings.ui.seedMode === 'lock_last';
+        settings.ui.fixedSeed = normalizeFixedSeed(srcUi.fixedSeed ?? settings.ui.fixedSeed);
+        settings.ui.seedBookmarks = normalizeSeedBookmarks(srcUi.seedBookmarks ?? settings.ui.seedBookmarks);
+    }
     if (isPlainObject(settings.profiles)) {
         const normalizedProfiles = {};
         for (const [id, profile] of Object.entries(settings.profiles)) {

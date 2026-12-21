@@ -659,7 +659,7 @@ export const settingsMethods = {
                     <div class="cps-ai-advanced-row">
                         <div class="cps-field">
                             <label for="cps-translation-max-tokens">最大输出 Token (max_tokens)</label>
-                            <input id="cps-translation-max-tokens" class="cps-input" type="number" min="64" max="8192" step="64" data-bind="translation.maxTokens" data-bind-type="number" value="${htmlValue(tr.maxTokens)}">
+                            <input id="cps-translation-max-tokens" class="cps-input" type="number" min="64" max="32768" step="64" data-bind="translation.maxTokens" data-bind-type="number" value="${htmlValue(tr.maxTokens)}">
                         </div>
                         <div class="cps-field">
                             <label for="cps-translation-temperature">温度 (Temperature)</label>
@@ -970,7 +970,7 @@ export const settingsMethods = {
                 apiKey: latest.apiKey,
                 pathMode: latest.pathMode,
                 preferredStyle: latest.apiPathStyle,
-                timeoutMs: Math.max(5000, (Number(latest.timeoutSec) || 60) * 1000),
+                timeoutMs: Math.max(5000, (Number(latest.timeoutSec) || 180) * 1000),
             });
             const patch = { models: result.models, modelsFetchedAt: Date.now() };
             if (result.autoResolved && ['none', 'v1'].includes(result.style)) patch.apiPathStyle = result.style;
@@ -1159,10 +1159,10 @@ export const settingsMethods = {
                         <label class="cps-engine-slider"><span>相似度阈值 <b data-er-th-label>${Math.round((Number(dedup.threshold) || 0.68) * 100)}%</b></span><input type="range" min="0.5" max="0.9" step="0.01" data-er-dedup-th value="${htmlValue(dedup.threshold ?? 0.68)}"></label>
                     </div>
                     <div class="cps-engine-grid">
-                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="promptOverlap" ${checkbox(sw.promptOverlap !== false)}><span>词面实词重合反换皮</span></label>
-                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="charSignature" ${checkbox(sw.charSignature !== false)}><span>角色外貌特征指纹反换皮</span></label>
-                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="outfitComboSubset" ${checkbox(sw.outfitComboSubset !== false)}><span>服装搭配子集包含校验</span></label>
-                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="sceneAtmosphere" ${checkbox(sw.sceneAtmosphere !== false)}><span>场景氛围同义反换皮</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="sceneWeatherTime" ${checkbox(sw.sceneWeatherTime !== false)}><span>场景天气时段反换皮</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="actionExprFraming" ${checkbox(sw.actionExprFraming !== false)}><span>动作表情景别反换皮</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="outfitColorMaterial" ${checkbox(sw.outfitColorMaterial !== false)}><span>服装配色材质反换皮</span></label>
+                        <label class="cps-check"><input type="checkbox" data-er-dedup-sw="characterExprMakeup" ${checkbox(sw.characterExprMakeup !== false)}><span>角色表情妆容反换皮</span></label>
                         <label class="cps-check"><input type="checkbox" data-er-dedup-cfg="strictOutfitPartIsolation" ${checkbox(dedup.strictOutfitPartIsolation !== false)}><span>服装跨部位严格隔离</span></label>
                         <label class="cps-check"><input type="checkbox" data-er-dedup-cfg="verifyAiDupHit" ${checkbox(dedup.verifyAiDupHit !== false)}><span>AI 重复标记本地复核阀</span></label>
                         <label class="cps-check"><input type="checkbox" data-er-dedup-cfg="useNameSimilarity" ${checkbox(dedup.useNameSimilarity !== false)}><span>启用名称相似度辅助判定</span></label>
@@ -1191,10 +1191,10 @@ export const settingsMethods = {
                         <div class="cps-field">
                             <label>默认 Tag 避重模式</label>
                             <select class="cps-input cps-select cps-input-sm" data-er-dedup-mode>
-                                <option value="soft" ${selectedValue(prefs.dedupMode, 'soft')}>软降权优先新词</option>
-                                <option value="skip_used" ${selectedValue(prefs.dedupMode, 'skip_used')}>严格跳过已入库</option>
-                                <option value="skip_scanned" ${selectedValue(prefs.dedupMode, 'skip_scanned')}>严格跳过已扫过</option>
-                                <option value="off" ${selectedValue(prefs.dedupMode, 'off')}>关闭避重</option>
+                                <option value="soft" ${selectedValue(prefs.tagDedupMode, 'soft')}>软降权优先新词</option>
+                                <option value="skip_used" ${selectedValue(prefs.tagDedupMode, 'skip_used')}>严格跳过已入库</option>
+                                <option value="skip_scanned" ${selectedValue(prefs.tagDedupMode, 'skip_scanned')}>严格跳过已扫过</option>
+                                <option value="off" ${selectedValue(prefs.tagDedupMode, 'off')}>关闭避重</option>
                             </select>
                         </div>
                         <div class="cps-field">
@@ -1305,7 +1305,7 @@ export const settingsMethods = {
                 return;
             }
             if (el.hasAttribute('data-er-dedup-mode')) {
-                saveExtractPrefs({ dedupMode: el.value });
+                saveExtractPrefs({ tagDedupMode: el.value, tagAvoidOverused: el.value !== 'off' });
                 return;
             }
         });
@@ -1382,7 +1382,11 @@ export const settingsMethods = {
             if (!ok) return;
             const raw = await getMeta('tagUsageLedger', null);
             const next = clearScannedTags(normalizeTagUsageLedger(raw), null);
+            next.scanned = {};
+            next.counts = {};
+            next.pairs = {};
             await setMeta('tagUsageLedger', next);
+            if (this.extractSession) this.extractSession.tagUsageLedger = next;
             if (typeof onLedgerChanged === 'function') await onLedgerChanged();
             toast('已重置全部已扫账本。', 'success');
             return;

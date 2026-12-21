@@ -92,7 +92,7 @@ export const DEFAULT_TRANSLATION = {
     fallbackToLLM: false,
     maxTokens: 2048,
     temperature: 0.3,
-    timeoutSec: 60,
+    timeoutSec: 180,
     models: [],
     modelsFetchedAt: 0,
 };
@@ -114,7 +114,7 @@ export const DEFAULT_API_PROFILE = {
     cachedModels: [],
     maxTokens: 2048,
     temperature: 0.3,
-    timeoutSec: 60,
+    timeoutSec: 180,
     recentChatCount: 6,
     systemPrompt: 'Return only comma-separated Danbooru tags in English. No explanations, no quotes, no markdown.',
     fallbackToStLlm: false,

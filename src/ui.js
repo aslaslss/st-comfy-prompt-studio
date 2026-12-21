@@ -1549,6 +1549,7 @@ export class PromptStudioApp {
         this.editorText = value;
         this.editorTags = parsePrompt(value);
         this.syncDirectorSlotsFromText?.(value);
+        this.renderAtHitBar?.();
         this.syncQuickEditorText();
         this.updateEditorMeta();
         this.saveDraftDebounced(value);
@@ -3653,6 +3654,7 @@ export class PromptStudioApp {
         if (textarea) textarea.value = this.editorText;
         this.syncQuickEditorText();
         if (!skipSlotSync) this.renderDirectorBlocks?.();
+        this.renderAtHitBar?.();
         this.renderCapsules();
         this.updateEditorMeta();
         this.refreshLibrarySelection();
@@ -6285,7 +6287,13 @@ export class PromptStudioApp {
                 }
             }
             if (!isOutfitOnly) {
-                this.pendingClassifyCharacterIds = [];
+                // 正常出图成功后只清空手动归类；仍留在编辑区里的 @角色 由 syncAutoClassifyFromPrompt 重新归类，
+                // 不再让「归类到」突然变空；聊天自然插图（silentExternal）不会走到这里。
+                this.manualClassifyCharacterIds = new Set();
+                this.syncAutoClassifyFromPrompt?.();
+                this.renderDirectorClassifyBar?.();
+                this.renderQuickClassify?.();
+                this.renderAtHitBar?.();
                 await this.refreshHistoryCache().catch(() => {});
                 if (this.uiState().activeTab === 'wardrobe') {
                     await this.reloadWardrobeData().catch(() => {});

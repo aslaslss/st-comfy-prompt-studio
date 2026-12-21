@@ -23,12 +23,18 @@ import {
 } from './extractPrompts.js';
 
 export class IntegrationError extends Error {
-    constructor(message, { code = 'integration', hint = '', cause = null } = {}) {
+    constructor(message, options = {}) {
+        const { code = 'integration', hint = '', cause = null, ...rest } = options && typeof options === 'object' ? options : {};
         super(message);
         this.name = 'IntegrationError';
         this.code = code;
         this.hint = hint;
         if (cause) this.cause = cause;
+        // Preserve structured metadata (status / url / details / ...) so retry
+        // classification and UI diagnostics can inspect HTTP status codes.
+        for (const [key, value] of Object.entries(rest)) {
+            if (value !== undefined) this[key] = value;
+        }
     }
 }
 
@@ -708,17 +714,178 @@ function clampTemperature(value, fallback) {
 function resolveMaxTokens(value, fallback = 2048) {
     const num = Number(value);
     if (!Number.isFinite(num) || num <= 0) return fallback;
-    return Math.min(8192, Math.max(16, Math.round(num)));
+    return Math.min(32768, Math.max(16, Math.round(num)));
 }
 
-function extractChatCompletionText(payload) {
-    const choice = payload?.choices?.[0];
-    const content = choice?.message?.content ?? choice?.text ?? '';
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) {
-        return content.map((part) => (typeof part === 'string' ? part : part?.text || '')).join(' ');
+const GEMINI_SAFETY_SETTINGS_BLOCK_NONE = [
+    { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+    { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+    { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+    { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+    { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'BLOCK_NONE' },
+];
+
+function extractTextFromContentParts(parts) {
+    if (typeof parts === 'string') return parts;
+    if (!Array.isArray(parts)) return '';
+    const out = [];
+    for (const part of parts) {
+        if (typeof part === 'string') {
+            out.push(part);
+            continue;
+        }
+        if (!part || typeof part !== 'object') continue;
+        const pType = String(part.type || '').toLowerCase();
+        if (pType === 'thinking' || pType === 'reasoning' || pType === 'reasoning_content' || part.thought === true) {
+            continue;
+        }
+        if (typeof part.text === 'string') out.push(part.text);
+        else if (typeof part.content === 'string') out.push(part.content);
+    }
+    return out.join('');
+}
+
+function extractReasoningFromChoice(choice) {
+    if (!choice || typeof choice !== 'object') return '';
+    const msg = choice.message || choice.delta || {};
+    const direct = msg.reasoning_content || msg.reasoning || choice.reasoning_content || choice.reasoning || '';
+    if (typeof direct === 'string' && direct.trim()) return direct;
+    if (Array.isArray(msg.content)) {
+        const thoughts = [];
+        for (const part of msg.content) {
+            if (!part || typeof part !== 'object') continue;
+            const pType = String(part.type || '').toLowerCase();
+            if (pType === 'thinking' || pType === 'reasoning' || pType === 'reasoning_content' || part.thought === true) {
+                if (typeof part.text === 'string') thoughts.push(part.text);
+                else if (typeof part.thinking === 'string') thoughts.push(part.thinking);
+                else if (typeof part.content === 'string') thoughts.push(part.content);
+            }
+        }
+        if (thoughts.length) return thoughts.join('');
     }
     return '';
+}
+
+function tryExtractJsonFromReasoning(reasoningText) {
+    const raw = String(reasoningText || '').trim();
+    if (!raw) return '';
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return '';
+    const candidate = raw.slice(start, end + 1);
+    try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object') return candidate;
+    } catch {
+        // ignore invalid json
+    }
+    return '';
+}
+
+/**
+ * Parses a "fake streaming" SSE chat completion payload (`data: {...}\n`)
+ * returned by proxies that ignore `stream: false`.
+ */
+export function parseSseChatCompletionText(rawText) {
+    const raw = String(rawText ?? '');
+    if (!raw.includes('data:')) return { text: '', reasoning: '', finishReason: '', isSse: false };
+    const lines = raw.split(/\r?\n/);
+    let sawData = false;
+    let text = '';
+    let reasoning = '';
+    let finishReason = '';
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        sawData = true;
+        const dataStr = trimmed.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') continue;
+        let obj = null;
+        try {
+            obj = JSON.parse(dataStr);
+        } catch {
+            continue;
+        }
+        const choice = obj?.choices?.[0];
+        if (choice) {
+            if (choice.finish_reason) finishReason = String(choice.finish_reason);
+            const deltaContent = choice.delta?.content;
+            const msgContent = choice.message?.content;
+            const piece = deltaContent !== undefined
+                ? extractTextFromContentParts(deltaContent)
+                : msgContent !== undefined
+                    ? extractTextFromContentParts(msgContent)
+                    : typeof choice.text === 'string'
+                        ? choice.text
+                        : '';
+            if (piece) text += piece;
+            const rPiece = extractReasoningFromChoice(choice);
+            if (rPiece) reasoning += rPiece;
+        } else if (Array.isArray(obj?.candidates)) {
+            const cand = obj.candidates[0];
+            if (cand?.finishReason) finishReason = String(cand.finishReason);
+            const parts = cand?.content?.parts;
+            if (Array.isArray(parts)) {
+                text += extractTextFromContentParts(parts);
+            }
+        }
+    }
+    return { text, reasoning, finishReason, isSse: sawData };
+}
+
+export function extractChatCompletionText(payload) {
+    const choice = payload?.choices?.[0];
+    if (choice) {
+        const rawContent = choice.message?.content ?? choice.delta?.content ?? choice.text ?? '';
+        const text = extractTextFromContentParts(rawContent);
+        if (String(text || '').trim()) return text;
+        const reasoning = extractReasoningFromChoice(choice);
+        const fallbackJson = tryExtractJsonFromReasoning(reasoning);
+        if (fallbackJson) return fallbackJson;
+        return '';
+    }
+    const candidate = payload?.candidates?.[0];
+    if (candidate?.content?.parts) {
+        return extractTextFromContentParts(candidate.content.parts);
+    }
+    return '';
+}
+
+function diagnoseEmptyCompletion({ payload = null, reasoning = '', finishReason = '', url = '', rawText = '' } = {}) {
+    const choice = payload?.choices?.[0];
+    const candidate = payload?.candidates?.[0];
+    const effectiveFinish = String(
+        finishReason
+        || choice?.finish_reason
+        || candidate?.finishReason
+        || payload?.promptFeedback?.blockReason
+        || '',
+    ).trim();
+    const effectiveReasoning = String(reasoning || (choice ? extractReasoningFromChoice(choice) : '') || '').trim();
+    const upperFinish = effectiveFinish.toUpperCase();
+    if (upperFinish === 'LENGTH' && effectiveReasoning) {
+        return new IntegrationError(
+            '思考链耗尽了 max_tokens 导致正文为空，请调大最大输出 Token（建议 ≥ 8192）或关闭思考。',
+            { code: 'empty-response', url, details: rawText.slice(0, 300) },
+        );
+    }
+    if (/CONTENT_FILTER|SAFETY|PROHIBITED_CONTENT|RECITATION|BLOCKLIST|SPII|OTHER_SAFETY/.test(upperFinish)) {
+        return new IntegrationError(
+            `触发了模型安全审查被空回（${effectiveFinish}），建议开启提取弹窗里的「内置破限模块」后重试。`,
+            { code: 'empty-response', url, details: rawText.slice(0, 300) },
+        );
+    }
+    if (effectiveFinish) {
+        return new IntegrationError(
+            `副 API 返回内容为空（finish_reason: ${effectiveFinish}）。`,
+            { code: 'empty-response', url, details: rawText.slice(0, 300) },
+        );
+    }
+    return new IntegrationError('副 API 返回内容为空。', {
+        code: 'empty-response',
+        url,
+        details: rawText.slice(0, 300),
+    });
 }
 
 /**
@@ -734,6 +901,7 @@ async function callSecondaryApi({
     config = null,
     hooks = null,
     taskName = 'AI',
+    sendSafetySettings = false,
 } = {}) {
     const cfg = config || getTranslationSettings();
     const resolved = resolveApiEndpoints({
@@ -751,10 +919,11 @@ async function callSecondaryApi({
             hint: '请在「全局 AI / 副 API 设置」里填写模型名，或点击「拉取模型」选择。',
         });
     }
-    const seconds = Math.max(5, Math.min(600, Number(cfg.timeoutSec) || 60));
+    const seconds = Math.max(5, Math.min(600, Number(cfg.timeoutSec) || 180));
     const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : seconds * 1000;
-    const body = {
+    const baseBody = {
         model,
+        stream: false,
         messages: [
             ...(String(systemPrompt || '').trim() ? [{ role: 'system', content: String(systemPrompt).trim() }] : []),
             { role: 'user', content: String(userPrompt ?? '') },
@@ -762,79 +931,110 @@ async function callSecondaryApi({
         temperature: clampTemperature(temperature ?? cfg.temperature, 0.3),
         max_tokens: resolveMaxTokens(maxTokens ?? cfg.maxTokens, 2048),
     };
+    const buildBody = (withSafety) => (withSafety ? { ...baseBody, safety_settings: GEMINI_SAFETY_SETTINGS_BLOCK_NONE } : { ...baseBody });
     let lastError = null;
     for (let index = 0; index < resolved.candidates.length; index += 1) {
         const candidate = resolved.candidates[index];
         const hasNext = index < resolved.candidates.length - 1;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), effectiveTimeout);
-        try {
-            const response = await fetch(candidate.chatUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
-                },
-                body: JSON.stringify(body),
-                signal: controller.signal,
-                credentials: 'omit',
-            });
-            const text = await response.text();
-            if (!response.ok) {
-                const error = classifySecondaryApiHttpError(response.status, text, candidate.chatUrl);
-                if (error.code === 'path-not-found' && hasNext) {
-                    lastError = error;
-                    continue;
-                }
-                throw error;
-            }
-            let payload;
+        let useSafety = Boolean(sendSafetySettings);
+        let retriedWithoutSafety = false;
+        while (true) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), effectiveTimeout);
             try {
-                payload = JSON.parse(text);
-            } catch {
-                throw new IntegrationError('副 API 返回的不是 JSON。', {
-                    code: 'api-http',
-                    url: candidate.chatUrl,
-                    details: text.slice(0, 300),
+                const response = await fetch(candidate.chatUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Accept: 'application/json',
+                        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+                    },
+                    body: JSON.stringify(buildBody(useSafety)),
+                    signal: controller.signal,
+                    credentials: 'omit',
                 });
-            }
-            const content = extractChatCompletionText(payload);
-            if (!String(content || '').trim()) {
-                throw new IntegrationError('副 API 返回内容为空。', {
-                    code: 'empty-response',
-                    url: candidate.chatUrl,
-                    details: text.slice(0, 300),
-                });
-            }
-            if (hooks?.onPathResolved && resolved.mode === 'auto' && resolved.candidates.length > 1 && candidate.style !== cfg.apiPathStyle) {
+                const text = await response.text();
+                if (!response.ok) {
+                    // Auto-strip Gemini `safety_settings` once if a strict OpenAI proxy rejects unknown fields with HTTP 400
+                    if (response.status === 400 && useSafety && !retriedWithoutSafety) {
+                        useSafety = false;
+                        retriedWithoutSafety = true;
+                        continue;
+                    }
+                    const error = classifySecondaryApiHttpError(response.status, text, candidate.chatUrl);
+                    if (error.code === 'path-not-found' && hasNext) {
+                        lastError = error;
+                        break;
+                    }
+                    throw error;
+                }
+                let payload = null;
+                let content = '';
+                let sseReasoning = '';
+                let sseFinish = '';
                 try {
-                    hooks.onPathResolved(candidate.style);
+                    payload = JSON.parse(text);
+                    content = extractChatCompletionText(payload);
                 } catch {
-                    // persistence failure must not break the AI response
+                    if (text.includes('data:')) {
+                        const sse = parseSseChatCompletionText(text);
+                        if (sse.isSse) {
+                            content = sse.text || tryExtractJsonFromReasoning(sse.reasoning);
+                            sseReasoning = sse.reasoning;
+                            sseFinish = sse.finishReason;
+                        } else {
+                            throw new IntegrationError('副 API 返回的不是 JSON。', {
+                                code: 'api-http',
+                                url: candidate.chatUrl,
+                                details: text.slice(0, 300),
+                            });
+                        }
+                    } else {
+                        throw new IntegrationError('副 API 返回的不是 JSON。', {
+                            code: 'api-http',
+                            url: candidate.chatUrl,
+                            details: text.slice(0, 300),
+                        });
+                    }
                 }
-            }
-            return content;
-        } catch (error) {
-            if (error instanceof IntegrationError) {
-                if (error.code === 'path-not-found' && hasNext) {
-                    lastError = error;
-                    continue;
+                if (!String(content || '').trim()) {
+                    throw diagnoseEmptyCompletion({
+                        payload,
+                        reasoning: sseReasoning,
+                        finishReason: sseFinish,
+                        url: candidate.chatUrl,
+                        rawText: text,
+                    });
                 }
-                throw error;
+                if (hooks?.onPathResolved && resolved.mode === 'auto' && resolved.candidates.length > 1 && candidate.style !== cfg.apiPathStyle) {
+                    try {
+                        hooks.onPathResolved(candidate.style);
+                    } catch {
+                        // persistence failure must not break the AI response
+                    }
+                }
+                return content;
+            } catch (error) {
+                if (error instanceof IntegrationError) {
+                    if (error.code === 'path-not-found' && hasNext) {
+                        lastError = error;
+                        break;
+                    }
+                    throw error;
+                }
+                const wrapped = classifySecondaryApiNetworkError(error, candidate.chatUrl, '副 API 请求');
+                if (wrapped.code === 'timeout') {
+                    throw new IntegrationError(`副 API 请求超时（${Math.round(effectiveTimeout / 1000)} 秒）。`, {
+                        code: 'timeout',
+                        url: candidate.chatUrl,
+                        cause: error,
+                        hint: '可在「全局 AI / 副 API 设置」中调大「请求超时（秒）」。',
+                    });
+                }
+                throw wrapped;
+            } finally {
+                clearTimeout(timer);
             }
-            const wrapped = classifySecondaryApiNetworkError(error, candidate.chatUrl, '副 API 请求');
-            if (wrapped.code === 'timeout') {
-                throw new IntegrationError(`副 API 请求超时（${Math.round(effectiveTimeout / 1000)} 秒）。`, {
-                    code: 'timeout',
-                    url: candidate.chatUrl,
-                    cause: error,
-                    hint: '可在「全局 AI / 副 API 设置」中调大「请求超时（秒）」。',
-                });
-            }
-            throw wrapped;
-        } finally {
-            clearTimeout(timer);
         }
     }
     throw lastError || new IntegrationError('副 API 请求失败：没有可用接口路径。', { code: 'not-found' });
@@ -889,6 +1089,7 @@ export async function requestAiCompletion({
     allowFallback = true,
     retryOverride = null,
     retryDelayMs = 600,
+    sendSafetySettings = false,
     hooks = null,
 } = {}) {
     const route = resolveFeatureAiRoute(featureKey, { config });
@@ -901,7 +1102,7 @@ export async function requestAiCompletion({
 
     const executeOnce = async () => {
         if (provider === 'api') {
-            return callSecondaryApi({ systemPrompt: system, userPrompt: user, temperature, maxTokens, timeoutMs, config: cfg, hooks, taskName });
+            return callSecondaryApi({ systemPrompt: system, userPrompt: user, temperature, maxTokens, timeoutMs, config: cfg, hooks, taskName, sendSafetySettings });
         }
         return generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
     };

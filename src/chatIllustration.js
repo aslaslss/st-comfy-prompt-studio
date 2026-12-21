@@ -29,7 +29,7 @@ import {
 } from './stIntegration.js';
 import { extractJsonObject } from './extractPrompts.js';
 import { composeDirectorPrompt, applySoloShield } from './directorEngine.js';
-import { collectAtEntries, expandAtKeywords } from './atKeywordEngine.js';
+import { collectAtEntries, expandAtKeywords, enforceBilingualAliases } from './atKeywordEngine.js';
 import { normalizeCharacter, outfitPromptText } from './wardrobe.js';
 import { saveCharacter, getHistoryById } from './db.js';
 import { bindUnifiedImageGestures, openUnifiedLightbox } from './imageActions.js';
@@ -606,13 +606,16 @@ export const chatIllustrationMethods = {
                         if (!nc?.name || !nc?.appearance) continue;
                         const exists = (this.characters || []).some((c) => c.name.toLowerCase() === String(nc.name).trim().toLowerCase());
                         if (!exists) {
+                            const activeCard = this.activeStCard || {};
                             await saveCharacter(normalizeCharacter({
                                 name: nc.name,
+                                aliases: enforceBilingualAliases([], nc.name),
                                 gender: nc.gender || 'other',
                                 appearance: nc.appearance,
                                 style: this.directorStyle?.() || 'moss',
                                 sourceType: 'story',
                                 boundCardKey: this.currentStCardKey?.() || '',
+                                boundCardName: activeCard.cardName || activeCard.name || '',
                             })).catch(() => {});
                         }
                     }
@@ -651,6 +654,7 @@ export const chatIllustrationMethods = {
                         characterIds: entry.characterIds,
                         outfitIds: entry.outfitIds,
                         silentPreview: true,
+                        silentExternal: true,
                         onSuccess: (res) => {
                             const target = msg.extra.cpsImages.find((x) => x.id === ph.id);
                             if (!target) return;

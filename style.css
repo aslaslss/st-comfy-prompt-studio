@@ -19781,3 +19781,38 @@ body.cps-light-theme .cps-seed-bm-item,
         justify-content: flex-end;
     }
 }
+.cps-jailbreak-card {
+    border-color: color-mix(in srgb, var(--cps-accent, #2563eb) 32%, var(--cps-line, #cbd5e1));
+}
+.cps-jailbreak-head {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.cps-jailbreak-head .cps-extract-prompt-entry-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.cps-jailbreak-select {
+    width: auto !important;
+    min-width: 180px;
+    max-width: 260px;
+}
+.cps-batch-partial-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 8px 10px;
+}
+.cps-batch-partial-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 240px;
+    min-width: 0;
+    word-break: break-word;
+}
