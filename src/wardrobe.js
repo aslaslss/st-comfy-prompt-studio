@@ -369,6 +369,7 @@ export function normalizeCharacter(raw = {}) {
         appearance: String(source.appearance || '').trim(),
         pendingZhAppearance: String(source.pendingZhAppearance || '').trim(),
         pendingZhClothing: String(source.pendingZhClothing || '').trim(),
+        dbZhAppearance: String(source.dbZhAppearance || '').trim(),
         summary: String(source.summary || '').trim(),
         sourceType: normalizeCharacterSourceType(source.sourceType),
         sourceName: String(source.sourceName || '').trim(),

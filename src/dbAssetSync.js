@@ -79,6 +79,28 @@ function normNameKey(value) {
     return String(value || '').trim().replace(/^@+/, '').toLowerCase();
 }
 
+/**
+ * Pure merge helper for database Chinese appearance reference:
+ *  - never overrides an existing non-empty English `appearance`;
+ *  - updates `dbZhAppearance` only when the database provides non-empty Chinese text;
+ *  - keeps `pendingZhAppearance` non-empty only while `appearance` is empty.
+ */
+export function mergeDbZhAppearance(existing, zhRefCombined, fallbackAppearance = '') {
+    const cur = existing && typeof existing === 'object' ? existing : {};
+    const hasEngAppearance = Boolean(String(cur.appearance || '').trim());
+    const nextAppearance = hasEngAppearance
+        ? cur.appearance
+        : String(fallbackAppearance || cur.appearance || '').trim();
+    const zh = String(zhRefCombined || '').trim();
+    return {
+        appearance: nextAppearance,
+        dbZhAppearance: zh || String(cur.dbZhAppearance || '').trim(),
+        pendingZhAppearance: nextAppearance
+            ? ''
+            : (String(cur.pendingZhAppearance || '').trim() || zh),
+    };
+}
+
 function collectNameKeys(rec) {
     const keys = new Set();
     const n = normNameKey(rec?.name);
@@ -309,10 +331,11 @@ export const dbAssetSyncMethods = {
             // 1) 0-AI Direct Characters (from 绘图资产表 & English 绘图提示词 columns)
             for (const item of extracted.directCharacters) {
                 if (targetFilter && !targetFilter.has(normNameKey(item.name))) continue;
+                const zhRefCombined = [item.zhAppearance, item.nsfwBody].filter(Boolean).join('；');
                 const existing = findCharByName(chars, item.name, cardKey);
                 if (existing) {
-                    const hasEngAppearance = Boolean(String(existing.appearance || '').trim());
-                    const nextAppearance = hasEngAppearance ? existing.appearance : item.appearance;
+                    const mergedZh = mergeDbZhAppearance(existing, zhRefCombined, item.appearance);
+                    const nextAppearance = mergedZh.appearance;
                     const nextGender = (existing.gender && existing.gender !== 'other')
                         ? existing.gender
                         : (item.gender || existing.gender || 'other');
@@ -323,14 +346,17 @@ export const dbAssetSyncMethods = {
                         || nextGender !== existing.gender
                         || nextSummary !== existing.summary
                         || nextBoundCardKey !== existing.boundCardKey
+                        || mergedZh.dbZhAppearance !== String(existing.dbZhAppearance || '').trim()
+                        || mergedZh.pendingZhAppearance !== String(existing.pendingZhAppearance || '')
                         || (existing.pendingZhAppearance && nextAppearance);
                     if (changed) {
                         const updated = normalizeCharacter({
                             ...existing,
                             gender: nextGender,
                             appearance: nextAppearance,
-                            pendingZhAppearance: nextAppearance ? '' : (existing.pendingZhAppearance || item.zhAppearance || ''),
+                            pendingZhAppearance: mergedZh.pendingZhAppearance,
                             pendingZhClothing: existing.pendingZhClothing || item.zhClothing || '',
+                            dbZhAppearance: mergedZh.dbZhAppearance,
                             summary: nextSummary,
                             boundCardKey: nextBoundCardKey,
                             boundCardName: nextBoundCardName,
@@ -358,6 +384,7 @@ export const dbAssetSyncMethods = {
                         appearance: item.appearance,
                         pendingZhAppearance: '',
                         pendingZhClothing: item.zhClothing || '',
+                        dbZhAppearance: zhRefCombined,
                         summary: item.summary || '',
                         sourceType: 'shujuku',
                         sourceName: item.sourceTable || '绘图资产表',
@@ -378,18 +405,18 @@ export const dbAssetSyncMethods = {
                 const zhAppCombined = [sk.zhAppearance, sk.nsfwBody].filter(Boolean).join('；');
                 const existing = findCharByName(chars, sk.name, cardKey);
                 if (existing) {
-                    const hasEngAppearance = Boolean(String(existing.appearance || '').trim());
-                    const nextPendingZh = hasEngAppearance
-                        ? ''
-                        : (String(existing.pendingZhAppearance || '').trim() || zhAppCombined);
+                    const mergedZh = mergeDbZhAppearance(existing, zhAppCombined, '');
+                    const nextPendingZh = mergedZh.pendingZhAppearance;
                     const nextPendingCloth = String(existing.pendingZhClothing || '').trim() || sk.zhClothing || '';
                     const nextGender = (existing.gender && existing.gender !== 'other')
                         ? existing.gender
                         : (sk.gender || existing.gender || 'other');
                     const nextSummary = String(existing.summary || '').trim() || sk.summary || '';
+                    const nextDbZh = mergedZh.dbZhAppearance;
                     if (
                         nextPendingZh !== (existing.pendingZhAppearance || '')
                         || nextPendingCloth !== (existing.pendingZhClothing || '')
+                        || nextDbZh !== (existing.dbZhAppearance || '')
                         || nextGender !== existing.gender
                         || nextSummary !== existing.summary
                     ) {
@@ -399,6 +426,7 @@ export const dbAssetSyncMethods = {
                             summary: nextSummary,
                             pendingZhAppearance: nextPendingZh,
                             pendingZhClothing: nextPendingCloth,
+                            dbZhAppearance: nextDbZh,
                             boundLoras: existing.boundLoras,
                             autoApplyBoundLoras: existing.autoApplyBoundLoras,
                             recommendedOutfitIds: existing.recommendedOutfitIds,
@@ -421,6 +449,7 @@ export const dbAssetSyncMethods = {
                         appearance: '',
                         pendingZhAppearance: zhAppCombined,
                         pendingZhClothing: sk.zhClothing || '',
+                        dbZhAppearance: zhAppCombined,
                         summary: sk.summary || '',
                         sourceType: 'shujuku',
                         sourceName: sk.sourceTable || '数据库',
@@ -624,12 +653,13 @@ export const dbAssetSyncMethods = {
         const needle = String(charIdOrName || '').trim();
         const target = list.find((c) => c.id === needle || normNameKey(c.name) === normNameKey(needle));
         if (!target) throw new Error('找不到目标角色。');
-        if (!String(target.pendingZhAppearance || '').trim()) {
+        const zhSource = String(target.pendingZhAppearance || target.dbZhAppearance || '').trim();
+        if (!zhSource) {
             throw new Error('该角色没有待转译的数据库中文外貌。');
         }
         const style = this.resolveDbSyncStyle();
         const systemPrompt = buildExtractSystemPrompt({ style, types: ['character'] });
-        const userPrompt = `请将以下角色的中文外貌与身材描述转换为英文绘图外貌提示词（严禁混入服装，严格按系统 JSON Schema 输出 characters 数组）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${target.pendingZhAppearance}\n简介：${target.summary || '无'}`;
+        const userPrompt = `请将以下角色的中文外貌与身材描述转换为英文绘图外貌提示词（严禁混入服装，严格按系统 JSON Schema 输出 characters 数组）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${zhSource}\n简介：${target.summary || '无'}`;
         const rawReply = typeof llmOverride === 'function'
             ? await llmOverride({ systemPrompt, userPrompt, style, target })
             : await requestAiCompletion({

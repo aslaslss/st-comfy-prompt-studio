@@ -615,7 +615,10 @@ export const directorMethods = {
             this._directorSyncing = false;
         }
         this.syncAutoClassifyFromPrompt();
-        if (renderBlocks) this.renderDirectorBlocks();
+        if (renderBlocks) {
+            if (this.uiState?.().activeTab === 'workbench') this.renderDirectorBlocks();
+            else this._workbenchDirty = true;
+        }
         this.renderDirectorClassifyBar?.();
         this.renderQuickClassify?.();
         this.renderAtHitBar();
@@ -2081,6 +2084,37 @@ export const directorMethods = {
         toast(`已保存完整搭配「${saved.name}」（纯通用搭配，不含角色外貌）。`, 'success');
     },
 
+    clearOutfitSlotForFullCombo() {
+        const s = this.directorSlots;
+        if (!s) return;
+        if (Array.isArray(s.actors) && s.actors.length >= 2) {
+            const idx = Math.max(0, Math.min(s.actors.length - 1, Number(s.activeActorIndex) || 0));
+            if (s.actors[idx]) s.actors[idx].outfit = '';
+        }
+        s.outfit = '';
+        s.outfitNames = [];
+    },
+
+    applyFullComboTokenToSlots(combo, fcToken, mode = 'replace') {
+        const s = this.directorSlots;
+        if (!s || !fcToken) return;
+        const isAppend = mode === 'append';
+        const ss = combo?.sceneSlot || {};
+        if (!s.sceneLocked) {
+            if (isAppend) {
+                const cur = String(s.scene || '').trim();
+                s.scene = cur ? joinPromptFragments([cur, fcToken]) : fcToken;
+            } else {
+                s.scene = fcToken;
+            }
+            const mergedTweaks = [...(s.activeTweaks || []), ...(Array.isArray(ss.tweaks) ? ss.tweaks : [])];
+            s.activeTweaks = Array.from(new Set(mergedTweaks.filter(Boolean)));
+        }
+        if (!isAppend && !s.outfitLocked && !s.sceneLocked) {
+            this.clearOutfitSlotForFullCombo();
+        }
+    },
+
     async applyFullCombo(combo, { mode = 'replace' } = {}) {
         if (!combo) return;
         const isAppend = mode === 'append';
@@ -2102,43 +2136,62 @@ export const directorMethods = {
             }
             return trimmed;
         };
-        if (!s.outfitLocked) {
-            const rawOutfit = String(os.text || '').trim();
-            let nextOutfit = resolveRefText(rawOutfit, os.outfitIds, this.outfits);
-            if (nextOutfit === rawOutfit && (os.outfitComboIds?.length || os.outfitComboId)) {
-                const cIds = os.outfitComboIds?.length ? os.outfitComboIds : [os.outfitComboId];
-                nextOutfit = resolveRefText(rawOutfit, cIds, this.outfitCombos);
-            }
-            if (isAppend) {
-                if (nextOutfit) {
-                    const cur = String(s.outfit || '').trim();
-                    s.outfit = cur ? joinPromptFragments([cur, nextOutfit]) : nextOutfit;
+        const fcToken = useAt && typeof this.presetAtToken === 'function' ? this.presetAtToken(combo, '') : '';
+        const hasSplitIds = Boolean(
+            (Array.isArray(os.outfitIds) && os.outfitIds.length)
+            || (Array.isArray(os.outfitComboIds) && os.outfitComboIds.length)
+            || os.outfitComboId
+            || (Array.isArray(ps.posePresetIds) && ps.posePresetIds.length)
+            || (Array.isArray(ss.scenePresetIds) && ss.scenePresetIds.length),
+        );
+        const useAtShortcut = Boolean(useAt && fcToken && fcToken.startsWith('@') && !hasSplitIds);
+        if (useAtShortcut) {
+            // Write the concise @full-combo alias into the scene slot; the outfit
+            // slot must not keep conflicting raw text in replace mode.
+            this.applyFullComboTokenToSlots(combo, fcToken, mode);
+        } else {
+            if (!s.outfitLocked) {
+                const rawOutfit = String(os.text || '').trim();
+                let nextOutfit = resolveRefText(rawOutfit, os.outfitIds, this.outfits);
+                if (nextOutfit === rawOutfit && (os.outfitComboIds?.length || os.outfitComboId)) {
+                    const cIds = os.outfitComboIds?.length ? os.outfitComboIds : [os.outfitComboId];
+                    nextOutfit = resolveRefText(rawOutfit, cIds, this.outfitCombos);
                 }
-                const mergedNames = [...(s.outfitNames || []), ...(Array.isArray(os.names) ? os.names : [])];
-                s.outfitNames = Array.from(new Set(mergedNames.filter(Boolean)));
-                if (!s.connectorOutfit) s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
-            } else {
-                s.outfit = nextOutfit;
-                s.outfitNames = Array.isArray(os.names) ? [...os.names] : [];
-                s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
-            }
-        }
-        if (!s.sceneLocked) {
-            const posePart = resolveRefText(ps.text, ps.posePresetIds, this.posePresets);
-            const scenePart = resolveRefText(ss.text, ss.scenePresetIds, this.scenePresets);
-            const combinedScene = [posePart, scenePart].filter(Boolean).join(', ');
-            if (isAppend) {
-                if (combinedScene) {
-                    const cur = String(s.scene || '').trim();
-                    s.scene = cur ? joinPromptFragments([cur, combinedScene]) : combinedScene;
+                const osNames = Array.isArray(os.names) ? os.names.filter(Boolean) : [];
+                if (isAppend) {
+                    if (nextOutfit) {
+                        this.writeOutfitTextToDirectorSlot(nextOutfit, osNames, 'append');
+                    } else if (osNames.length) {
+                        const mergedNames = [...(s.outfitNames || []), ...osNames];
+                        s.outfitNames = Array.from(new Set(mergedNames.filter(Boolean)));
+                    }
+                    if (!s.connectorOutfit) s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
+                } else {
+                    if (nextOutfit) {
+                        this.writeOutfitTextToDirectorSlot(nextOutfit, osNames, 'replace');
+                    } else {
+                        this.clearOutfitSlotForFullCombo();
+                    }
+                    s.connectorOutfit = combo.connectors?.outfit || ', wearing ';
                 }
-                const mergedTweaks = [...(s.activeTweaks || []), ...(Array.isArray(ss.tweaks) ? ss.tweaks : [])];
-                s.activeTweaks = Array.from(new Set(mergedTweaks.filter(Boolean)));
-                if (!s.connectorScene) s.connectorScene = combo.connectors?.scene || ', ';
-            } else {
-                s.scene = combinedScene;
-                s.activeTweaks = Array.isArray(ss.tweaks) ? [...ss.tweaks] : [];
-                s.connectorScene = combo.connectors?.scene || ', ';
+            }
+            if (!s.sceneLocked) {
+                const posePart = resolveRefText(ps.text, ps.posePresetIds, this.posePresets);
+                const scenePart = resolveRefText(ss.text, ss.scenePresetIds, this.scenePresets);
+                const combinedScene = [posePart, scenePart].filter(Boolean).join(', ');
+                if (isAppend) {
+                    if (combinedScene) {
+                        const cur = String(s.scene || '').trim();
+                        s.scene = cur ? joinPromptFragments([cur, combinedScene]) : combinedScene;
+                    }
+                    const mergedTweaks = [...(s.activeTweaks || []), ...(Array.isArray(ss.tweaks) ? ss.tweaks : [])];
+                    s.activeTweaks = Array.from(new Set(mergedTweaks.filter(Boolean)));
+                    if (!s.connectorScene) s.connectorScene = combo.connectors?.scene || ', ';
+                } else {
+                    s.scene = combinedScene;
+                    s.activeTweaks = Array.isArray(ss.tweaks) ? [...ss.tweaks] : [];
+                    s.connectorScene = combo.connectors?.scene || ', ';
+                }
             }
         }
         this._directorSyncing = true;
@@ -2251,15 +2304,7 @@ export const directorMethods = {
         });
     },
 
-    renderAtHitBar() {
-        const bar = this.root?.querySelector('#cps-at-hit-bar');
-        if (!bar) return;
-        const enabled = this.uiState().atReplaceEnabled !== false;
-        const toggleBtn = this.root?.querySelector('#cps-at-replace-toggle');
-        if (toggleBtn) {
-            toggleBtn.classList.toggle('is-active', enabled);
-            toggleBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-        }
+    getAtHitMatches() {
         const combinedAtSource = [
             this.editorText,
             this.directorSlots?.character,
@@ -2268,11 +2313,6 @@ export const directorMethods = {
             ...((Array.isArray(this.directorSlots?.actors) ? this.directorSlots.actors : []).flatMap((a) => [a?.character, a?.outfit])),
         ].map((v) => String(v || '').trim()).filter(Boolean).join(', ');
         const matches = findAtMatches(combinedAtSource, this.getAtEntries());
-        if (!matches.length) {
-            bar.hidden = true;
-            bar.innerHTML = '';
-            return;
-        }
         const seen = new Set();
         const unique = [];
         for (const m of matches) {
@@ -2280,22 +2320,69 @@ export const directorMethods = {
             seen.add(m.entry.aliasLower);
             unique.push(m);
         }
+        return unique;
+    },
+
+    renderAtHitBar() {
+        const bar = this.root?.querySelector('#cps-at-hit-bar');
+        const enabled = this.uiState().atReplaceEnabled !== false;
+        const toggleBtn = this.root?.querySelector('#cps-at-replace-toggle');
+        if (toggleBtn) {
+            toggleBtn.classList.toggle('is-active', enabled);
+            toggleBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        }
+        const unique = this.getAtHitMatches();
+        if (bar) {
+            if (!unique.length) {
+                bar.hidden = true;
+                bar.innerHTML = '';
+            } else {
+                bar.hidden = false;
+                bar.innerHTML = `
+                    <span class="cps-meta">${enabled ? '后台自动展开' : '已暂停展开'}：</span>
+                    ${unique.map((m) => {
+                        if (m.entry.missingAppearance && this.atTempOverrides?.[m.entry.aliasLower] === undefined) {
+                            return `<button type="button" class="cps-at-chip is-warning" data-action="at-hit-edit-char" data-char-id="${htmlValue(m.entry.id)}" title="该角色尚无英文外貌，点击编辑补充">
+                                <span>⚠️ @${htmlValue(m.entry.alias)}</span>
+                                <span class="cps-meta">→ 该角色尚无英文外貌，点击编辑补充</span>
+                            </button>`;
+                        }
+                        const ov = this.atTempOverrides?.[m.entry.aliasLower] !== undefined;
+                        return `<button type="button" class="cps-at-chip ${ov ? 'is-overridden' : ''}" data-action="at-hit-popover" data-at-alias="${htmlValue(m.entry.alias)}" title="点击查看或编辑替换内容">
+                            <span>🔗 @${htmlValue(m.entry.alias)}</span>
+                            <span class="cps-meta">→ ${htmlValue(m.entry.categoryLabel)}${ov ? ' (临时覆盖)' : ''}</span>
+                        </button>`;
+                    }).join('')}`;
+            }
+        }
+        this.renderQuickAtBar?.();
+    },
+
+    renderQuickAtBar() {
+        const bar = this.root?.querySelector('#cps-quick-at-bar');
+        if (!bar) return;
+        const matches = this.getAtHitMatches();
+        const tweakLabels = (Array.isArray(this.directorSlots?.activeTweaks) ? this.directorSlots.activeTweaks : [])
+            .map((id) => DIRECTOR_TWEAKS.find((item) => item.id === id)?.label)
+            .filter(Boolean);
+        if (!matches.length && !tweakLabels.length) {
+            bar.hidden = true;
+            bar.innerHTML = '';
+            return;
+        }
+        const enabled = this.uiState().atReplaceEnabled !== false;
+        const chips = matches.map((m) => {
+            if (m.entry.missingAppearance && this.atTempOverrides?.[m.entry.aliasLower] === undefined) {
+                return `<button type="button" class="cps-at-chip is-warning" data-action="at-hit-edit-char" data-char-id="${htmlValue(m.entry.id)}" title="该角色尚无英文外貌，点击编辑补充"><span>⚠️ @${htmlValue(m.entry.alias)}</span></button>`;
+            }
+            const ov = this.atTempOverrides?.[m.entry.aliasLower] !== undefined;
+            return `<button type="button" class="cps-at-chip ${ov ? 'is-overridden' : ''}" data-action="at-hit-popover" data-at-alias="${htmlValue(m.entry.alias)}" title="点击查看或编辑替换内容"><span>🔗 @${htmlValue(m.entry.alias)}</span></button>`;
+        }).join('');
+        const tweakHtml = tweakLabels.length
+            ? `<span class="cps-at-tweak-tag" title="已启用的导演微调胶囊">✨ ${htmlValue(tweakLabels.join(' · '))}</span>`
+            : '';
         bar.hidden = false;
-        bar.innerHTML = `
-            <span class="cps-meta">${enabled ? '后台自动展开' : '已暂停展开'}：</span>
-            ${unique.map((m) => {
-                if (m.entry.missingAppearance && this.atTempOverrides?.[m.entry.aliasLower] === undefined) {
-                    return `<button type="button" class="cps-at-chip is-warning" data-action="at-hit-edit-char" data-char-id="${htmlValue(m.entry.id)}" title="该角色尚无英文外貌，点击编辑补充">
-                        <span>⚠️ @${htmlValue(m.entry.alias)}</span>
-                        <span class="cps-meta">→ 该角色尚无英文外貌，点击编辑补充</span>
-                    </button>`;
-                }
-                const ov = this.atTempOverrides?.[m.entry.aliasLower] !== undefined;
-                return `<button type="button" class="cps-at-chip ${ov ? 'is-overridden' : ''}" data-action="at-hit-popover" data-at-alias="${htmlValue(m.entry.alias)}" title="点击查看或编辑替换内容">
-                    <span>🔗 @${htmlValue(m.entry.alias)}</span>
-                    <span class="cps-meta">→ ${htmlValue(m.entry.categoryLabel)}${ov ? ' (临时覆盖)' : ''}</span>
-                </button>`;
-            }).join('')}`;
+        bar.innerHTML = `${matches.length ? `<span class="cps-meta">${enabled ? '命中' : '已暂停'}：</span>${chips}` : ''}${tweakHtml}`;
     },
 
     openAtHitPopover(alias, anchorEl) {
@@ -2399,7 +2486,7 @@ export const directorMethods = {
             } else if (act === 'expand') {
                 this.pushDirectorUndoSnapshot();
                 const opts = { enabled: true, tempOverrides: { [entry.aliasLower]: val } };
-                if (this.uiState?.().editorMode === 'blocks' && this.directorSlots) {
+                if (this.effectiveEditorMode?.() === 'blocks' && this.directorSlots) {
                     const expandOne = (txt) => expandAtKeywords(String(txt || ''), [entry], opts).text;
                     this.directorSlots.character = expandOne(this.directorSlots.character);
                     this.directorSlots.outfit = expandOne(this.directorSlots.outfit);

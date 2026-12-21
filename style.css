@@ -1661,6 +1661,7 @@ body.cps-body-lock .cps-overlay {
     cursor: pointer;
     transition: border-color 130ms ease, background 130ms ease, transform 130ms ease;
     overflow: hidden;
+    contain: layout style;
 }
 
 .cps-tag-card:hover {
@@ -8019,6 +8020,15 @@ html body.cps-light-theme .cps-dialog-overlay .cps-outfit-preview-actions .cps-b
     box-sizing: border-box;
 }
 
+.cps-gallery-card {
+    contain: layout style;
+}
+
+.cps-gallery-grid > .cps-gallery-card {
+    content-visibility: auto;
+    contain-intrinsic-size: 160px 260px;
+}
+
 /* ---- Wardrobe prompt preview panel + outfit card prompt panel + pure-outfit prompt + extract prompt entry ---- */
 
 .cps-prompt-preview {
@@ -10091,14 +10101,13 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
     box-sizing: border-box;
     border-radius: 8px;
     border: 1px solid rgba(255, 255, 255, 0.26);
-    background: rgba(14, 12, 10, 0.58);
+    background: rgba(18, 24, 38, 0.78);
     color: #fff;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     font-size: 13px;
     line-height: 1;
-    backdrop-filter: blur(4px);
 }
 
 .cps-outfit-card .cps-outfit-cover-actions {
@@ -10113,10 +10122,9 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
     box-sizing: border-box;
     border-radius: 50%;
     border: 1px solid rgba(255, 255, 255, 0.26);
-    background: rgba(14, 12, 10, 0.58);
+    background: rgba(18, 24, 38, 0.78);
     color: #fff;
     font-size: 11px;
-    backdrop-filter: blur(4px);
 }
 
 .cps-outfit-card .cps-outfit-cover-btn:hover {
@@ -12376,9 +12384,7 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
     background:
         radial-gradient(ellipse 55% 40% at 15% 8%, rgba(108, 123, 255, 0.14), transparent 58%),
         radial-gradient(ellipse 48% 40% at 88% 92%, rgba(56, 217, 192, 0.1), transparent 58%),
-        rgba(4, 7, 14, 0.38);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
+        rgba(4, 7, 14, 0.42);
 }
 
 .cps-overlay.cps-theme-light {
@@ -12393,9 +12399,7 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
     height: min(880px, calc(100vh - 44px));
     border: 1px solid var(--cps-glass-border-strong);
     border-radius: var(--cps-radius-lg);
-    background: var(--cps-glass-surface);
-    backdrop-filter: blur(32px) saturate(185%);
-    -webkit-backdrop-filter: blur(32px) saturate(185%);
+    background: rgba(14, 18, 28, 0.96);
     box-shadow:
         0 32px 96px rgba(0, 0, 0, 0.56),
         0 0 0 1px rgba(255, 255, 255, 0.04),
@@ -12413,6 +12417,7 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
 
 .cps-overlay.cps-theme-light .cps-shell {
     border-color: rgba(255, 255, 255, 0.78);
+    background: rgba(244, 247, 252, 0.97);
     box-shadow:
         0 28px 84px rgba(15, 23, 42, 0.22),
         0 1px 3px rgba(15, 23, 42, 0.08),
@@ -12949,15 +12954,13 @@ html body.cps-light-theme .cps-modal-overlay select:focus {
 .cps-dialog {
     border: 1px solid var(--cps-glass-border-strong);
     border-radius: 20px;
-    background: var(--cps-glass-surface);
-    backdrop-filter: blur(32px) saturate(185%);
-    -webkit-backdrop-filter: blur(32px) saturate(185%);
+    background: rgba(14, 18, 28, 0.96);
     box-shadow: 0 28px 80px rgba(0, 0, 0, 0.46), inset 0 1px 0 var(--cps-glass-highlight);
     animation: cps-spring-in 260ms var(--cps-spring) both;
 }
 
 .cps-light-theme .cps-dialog {
-    background: rgba(248, 250, 254, 0.8);
+    background: rgba(244, 247, 252, 0.97);
     box-shadow: 0 24px 72px rgba(15, 23, 42, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.94);
 }
 
@@ -14285,6 +14288,33 @@ html body.cps-light-theme .cps-aa-overlay input:not([type="checkbox"]):not([type
 
 .cps-at-hit-bar[hidden] {
     display: none;
+}
+
+.cps-quick-at-bar {
+    margin-top: 4px;
+    padding: 4px 8px;
+    gap: 4px;
+    font-size: 11px;
+    border-radius: 8px;
+}
+
+.cps-quick-at-bar .cps-at-chip {
+    padding: 2px 7px;
+    font-size: 11px;
+    gap: 3px;
+}
+
+.cps-at-tweak-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px dashed var(--cps-line);
+    background: var(--cps-panel-3);
+    color: var(--cps-ink-soft);
+    font-size: 11px;
+    white-space: nowrap;
 }
 
 .cps-at-hit-label {
@@ -19522,10 +19552,8 @@ body.cps-light-theme .cps-seed-bm-item,
     font-size: 10px;
     padding: 2px 6px;
     border-radius: 999px;
-    background: rgba(15, 23, 42, 0.66);
+    background: rgba(18, 24, 38, 0.78);
     color: #f8fafc;
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
 }
 .cps-preset-visual-card .cps-card-owner.cps-card-bottom-badge {
     bottom: 44px !important;
@@ -19534,11 +19562,9 @@ body.cps-light-theme .cps-seed-bm-item,
 .cps-gallery-card .cps-outfit-select,
 .cps-gallery-card .cps-card-select-box,
 .cps-gallery-card .cps-outfit-cover-btn {
-    background: rgba(18, 24, 38, 0.64) !important;
+    background: rgba(18, 24, 38, 0.78) !important;
     color: #e2e8f0 !important;
     border: 1px solid rgba(255, 255, 255, 0.16) !important;
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
     transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.16s ease;
 }
@@ -19548,7 +19574,7 @@ body.cps-light-theme .cps-seed-bm-item,
 .cps-overlay.cps-theme-light .cps-gallery-card .cps-outfit-select,
 .cps-overlay.cps-theme-light .cps-gallery-card .cps-card-select-box,
 .cps-overlay.cps-theme-light .cps-gallery-card .cps-outfit-cover-btn {
-    background: rgba(255, 255, 255, 0.86) !important;
+    background: rgba(255, 255, 255, 0.92) !important;
     color: #475569 !important;
     border: 1px solid rgba(15, 23, 42, 0.12) !important;
     box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
@@ -19814,5 +19840,83 @@ body.cps-light-theme .cps-seed-bm-item,
     gap: 6px;
     flex: 1 1 240px;
     min-width: 0;
+    word-break: break-word;
+}
+
+/* Database Chinese appearance reference (character detail) */
+.cps-db-zh-ref-card {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--cps-accent, #e0a35d) 34%, var(--cps-line-soft, #202938));
+    border-radius: 12px;
+    background: var(--cps-bg-raised);
+    min-width: 0;
+}
+
+.cps-db-zh-ref-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+}
+
+.cps-db-zh-ref-head b {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--cps-ink);
+}
+
+.cps-db-zh-ref-text {
+    margin: 0;
+    color: var(--cps-ink-soft);
+    font-size: 12px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.cps-db-zh-ref-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cps-db-zh-ref-details {
+    grid-column: 1 / -1;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px dashed var(--cps-line-soft);
+    border-radius: 10px;
+    background: var(--cps-bg-raised);
+    color: var(--cps-ink-soft);
+    font-size: 11.5px;
+}
+
+.cps-db-zh-ref-details summary {
+    cursor: pointer;
+    color: var(--cps-ink-soft);
+    font-weight: 600;
+    outline: none;
+}
+
+.cps-db-zh-ref-details summary:focus-visible {
+    outline: 2px solid var(--cps-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+.cps-db-zh-ref-details p {
+    margin: 8px 0 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--cps-line-soft);
+    color: var(--cps-ink-soft);
+    font-size: 12px;
+    line-height: 1.65;
+    white-space: pre-wrap;
     word-break: break-word;
 }

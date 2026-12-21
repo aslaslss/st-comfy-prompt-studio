@@ -405,6 +405,11 @@ export class PromptStudioApp {
         this.packBusy = false;
         this.tagIndex = [];
         this.tagLookup = null;
+        this.tagByIdMap = new Map();
+        this._libraryVersion = 0;
+        this._renderedLibraryVersion = -1;
+        this._workbenchDirty = true;
+        this._workbenchRendered = false;
         this.characters = [];
         this.outfits = [];
         this.outfitCombos = [];
@@ -699,6 +704,7 @@ export class PromptStudioApp {
         this.tagIndex = [];
         document.removeEventListener('keydown', this.onDocumentKeyDown);
         this.revokePreviewUrls();
+        this.releaseStableBlobUrls?.();
         this.revokeUrls(this.wardrobeRenderUrls);
         this.wardrobeRenderUrls = [];
         this.ac.el?.remove();
@@ -1042,8 +1048,8 @@ export class PromptStudioApp {
             this.renderWardrobe();
         } else {
             this.renderSidebar();
-            this.renderEditor();
-            this.renderLibrary();
+            if (this._workbenchDirty || !this._workbenchRendered) this.renderEditor();
+            this.renderLibrary({ force: false });
             this.renderPreview();
             this.updateProgressUI();
         }
@@ -1225,6 +1231,8 @@ export class PromptStudioApp {
         this.renderCapsules();
         this.updateEditorMeta();
         this.refreshLibrarySelection();
+        this._workbenchDirty = false;
+        this._workbenchRendered = true;
     }
 
     updateEditorToolbarState() {
@@ -1670,7 +1678,7 @@ export class PromptStudioApp {
         }
     }
 
-    renderLibrary() {
+    renderLibrary({ force = true } = {}) {
         if (!this.root) return;
         const filtered = this.filteredTags();
         const totalEl = this.root.querySelector('#cps-library-total');
@@ -1685,8 +1693,14 @@ export class PromptStudioApp {
             countEl.textContent = this.categoryId === 'all' ? disabledText : `${disabledText} · 当前分类`;
         }
         this.renderLibraryControls();
-        this.renderCategoryNav();
-        this.renderTagGrid(filtered);
+        const grid = this.root.querySelector('#cps-tag-grid');
+        const version = Number(this._libraryVersion) || 0;
+        const canReuseGrid = !force && this._renderedLibraryVersion === version && grid && grid.childElementCount > 0;
+        if (!canReuseGrid) {
+            this.renderCategoryNav();
+            this.renderTagGrid(filtered);
+            this._renderedLibraryVersion = version;
+        }
         this.renderLibraryFooter(filtered);
     }
 
@@ -1771,7 +1785,7 @@ export class PromptStudioApp {
         if (!this.root) return;
         const activeKeys = new Set(this.editorTags.filter((tag) => tag.weight > 0).map((tag) => normalizeTagKey(tag.text)));
         for (const card of this.root.querySelectorAll('.cps-tag-card[data-tag-id]')) {
-            const tag = this.tags.find((item) => item.id === card.dataset.tagId);
+            const tag = this.tagByIdMap?.get(card.dataset.tagId) || this.tags.find((item) => item.id === card.dataset.tagId);
             if (!tag) continue;
             const active = activeKeys.has(normalizeTagKey(tag.en));
             card.classList.toggle('is-active', active);
@@ -1793,6 +1807,8 @@ export class PromptStudioApp {
             console.warn('[CPS] tag lookup build failed', error);
             this.tagLookup = null;
         }
+        this.tagByIdMap = new Map((this.tags || []).map((tag) => [String(tag.id), tag]));
+        this._libraryVersion = (Number(this._libraryVersion) || 0) + 1;
         this.renderGlossary();
         return this.tagIndex;
     }
@@ -2861,8 +2877,12 @@ export class PromptStudioApp {
                 if (!this.selectedCharacterIds) this.selectedCharacterIds = new Set();
                 if (this.selectedCharacterIds.has(id)) this.selectedCharacterIds.delete(id);
                 else this.selectedCharacterIds.add(id);
-                this.renderWardrobe();
-                this.renderQuickWorkbench?.();
+                if (typeof this.updateWardrobeSelectionUI === 'function') {
+                    this.updateWardrobeSelectionUI('character', id);
+                } else {
+                    this.renderWardrobe();
+                    this.renderQuickWorkbench?.();
+                }
                 return;
             }
             case 'character-select-clear':
@@ -2887,8 +2907,12 @@ export class PromptStudioApp {
                 const set = this.presetSelectedSet(kind);
                 if (set.has(id)) set.delete(id);
                 else set.add(id);
-                this.renderWardrobe();
-                this.renderQuickWorkbench?.();
+                if (typeof this.updateWardrobeSelectionUI === 'function') {
+                    this.updateWardrobeSelectionUI(kind, id);
+                } else {
+                    this.renderWardrobe();
+                    this.renderQuickWorkbench?.();
+                }
                 return;
             }
             case 'preset-select-clear': {
@@ -3124,8 +3148,12 @@ export class PromptStudioApp {
                     this.mixPreviewCollapsed = false;
                     this.mixPreviewForcedOpen = false;
                 }
-                this.renderWardrobe();
-                this.renderQuickWorkbench?.();
+                if (typeof this.updateWardrobeSelectionUI === 'function') {
+                    this.updateWardrobeSelectionUI('outfit', id);
+                } else {
+                    this.renderWardrobe();
+                    this.renderQuickWorkbench?.();
+                }
                 return;
             }
             case 'outfit-mix-clear':
@@ -3224,6 +3252,10 @@ export class PromptStudioApp {
                 return this.characterCoverZoom(el.dataset.id || '');
             case 'character-profile-save':
                 return this.characterProfileSaveFlow(el.dataset.id || '');
+            case 'character-detail-fill-zh':
+                return this.characterDetailFillZhFlow(el.dataset.id || '');
+            case 'character-detail-translate-zh':
+                return this.characterDetailTranslateZhFlow(el.dataset.id || '', el);
             case 'character-bound-lora-add': {
                 const list = this.root?.querySelector('#cps-bound-lora-list');
                 if (!list) return;
@@ -3653,8 +3685,13 @@ export class PromptStudioApp {
         const textarea = this.root?.querySelector('#cps-editor-text');
         if (textarea) textarea.value = this.editorText;
         this.syncQuickEditorText();
-        if (!skipSlotSync) this.renderDirectorBlocks?.();
+        const workbenchVisible = this.uiState?.().activeTab === 'workbench';
+        if (!skipSlotSync && workbenchVisible) this.renderDirectorBlocks?.();
         this.renderAtHitBar?.();
+        if (!workbenchVisible) {
+            this._workbenchDirty = true;
+            return;
+        }
         this.renderCapsules();
         this.updateEditorMeta();
         this.refreshLibrarySelection();

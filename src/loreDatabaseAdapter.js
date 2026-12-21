@@ -484,10 +484,11 @@ export function importShujukuJsonText(text) {
 /* -------------------------------------------------------------------------- */
 
 export const TABLE_POSITIVE_NAME_RE = /(人物|角色|主角|恋爱对象|伙伴|NPC|在场|外貌|身材|服装|穿着|衣柜|衣装)/i;
-export const TABLE_NEGATIVE_NAME_RE = /(日记|纪要|备忘录|地图|技能|检定|杂表|物品栏|道具|任务|时间线|事件|关系网|好感度|状态栏|设定集)/i;
+export const TABLE_NEGATIVE_NAME_RE = /(日记|纪要|备忘录|地图|技能|检定|杂表|物品|背包|装备|道具|任务|时间线|事件|关系|好感|状态栏|设定集|里程碑|性格|偏移|生理|反应|选项|全局数据|检定建议)/i;
 export const ROW_POSITIVE_HEADER_RE = /(姓名|角色名|人物名|外貌|外貌特征|身材|服装|穿着|衣着|服饰|性别|绘图提示词|绘图外貌提示词|外貌提示词|生图提示词|image_prompt|appearance_prompt)/i;
 
 export const NAME_HEADER_RE = /(姓名|名字|名称|角色名|人物名)/;
+export const PERSON_NAME_HEADER_RE = /^(?!.*(?:技能名称|物品名称|装备名称|道具名称|任务名称|地点名称|选项|标题)).*(?:姓名|名字|角色名|人物名)/;
 export const GENDER_HEADER_RE = /(性别|gender)/i;
 export const APPEARANCE_HEADER_RE = /(外貌特征|外貌|长相|容貌|体型|身材|外观|样貌)/;
 export const CLOTHING_HEADER_RE = /(服装|穿着|衣着|服饰|衣服|穿搭|装扮)/;
@@ -562,8 +563,11 @@ export function selectTablesSmart(tables) {
         const headerText = (table.headers || []).join(' ');
         const positiveName = TABLE_POSITIVE_NAME_RE.test(name);
         const negativeName = TABLE_NEGATIVE_NAME_RE.test(name);
+        const isDrawAssetTable = DRAW_ASSET_TABLE_RE.test(name) || DRAW_ASSET_TABLE_RE.test(String(table.id || ''));
         const positiveHeader = ROW_POSITIVE_HEADER_RE.test(headerText);
-        if (negativeName && !positiveName) {
+        // Negative keywords always win over positive ones (except 绘图资产表), so
+        // tables like 主角技能表 / 人物关系表 / 角色里程碑表 never slip in.
+        if (negativeName && !isDrawAssetTable) {
             skipped.push({ id: table.id, reason: 'non-character' });
             continue;
         }
@@ -727,7 +731,7 @@ export function filterColumnsForExtraction(table, { excludeLongText = true, colu
     return headers.filter((header) => resolveColumnState(table, header, { excludeLongText, columnOverrides }).kept);
 }
 
-const DIRECT_CHAR_TABLE_RE = /(主角信息表|恋爱对象表|重要角色表|主角|恋爱对象|重要角色|人物信息|角色信息)/i;
+const DIRECT_CHAR_TABLE_RE = /(主角信息表?|恋爱对象表?|重要角色表?|人物信息表?|角色信息表?|角色档案表?|人物档案表?|人物表|角色表)/i;
 const DIRECT_NSFW_TABLE_RE = /(nsfw|性癖|亲密|身体信息)/i;
 const SUMMARY_HEADER_RE = /(一句话介绍|介绍|简介|身份|职业|定位|性格|备注|关系|称呼)/;
 
@@ -768,12 +772,10 @@ export function extractDirectDatabaseCharacters(tables = []) {
     for (const table of list) {
         const tName = String(table?.name || '');
         if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) continue;
-        const headers = Array.isArray(table?.headers) ? table.headers : [];
-        const hasDirectSignal = DIRECT_CHAR_TABLE_RE.test(tName) || headers.some((h) => IMAGE_PROMPT_HEADER_RE.test(String(h || '')));
-        if (!hasDirectSignal) continue;
+        if (!isCharacterInfoTable(table)) continue;
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
             const obj = getRowObject(table, rowIndex);
-            const name = pickField(obj, NAME_HEADER_RE);
+            const name = pickField(obj, PERSON_NAME_HEADER_RE);
             if (!name) continue;
             const key = name.trim().toLowerCase();
             const genderRaw = pickField(obj, GENDER_HEADER_RE);
@@ -820,6 +822,30 @@ const PRESENT_CHAR_TABLE_RE = /(在场角色表|在场人物|present_char)/i;
 const WORLD_MAP_TABLE_RE = /(世界地图点|地图点|地点表|world_map)/i;
 const LOCATION_NAME_HEADER_RE = /(地点名称|地名|场景名|名称|name)/i;
 const NSFW_BODY_HEADER_RE = /(身高|体重|三围|罩杯|身材|特异性征)/;
+
+/**
+ * Double-checks that a table is a real character info table:
+ *  - rejects negative / draw-asset / present-cast / world-map tables;
+ *  - requires a legal person-name column (PERSON_NAME_HEADER_RE);
+ *  - requires at least one trait column (gender / appearance / summary / image prompt);
+ *  - requires either a character-table name or header-level appearance/gender/prompt signal.
+ */
+export function isCharacterInfoTable(table) {
+    if (!table || typeof table !== 'object') return false;
+    const tName = String(table.name || '');
+    const tId = String(table.id || '');
+    if (DRAW_ASSET_TABLE_RE.test(tName) || DRAW_ASSET_TABLE_RE.test(tId)) return false;
+    if (TABLE_NEGATIVE_NAME_RE.test(tName)) return false;
+    if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) return false;
+    if (PRESENT_CHAR_TABLE_RE.test(tName) || WORLD_MAP_TABLE_RE.test(tName)) return false;
+    const headers = (Array.isArray(table.headers) ? table.headers : []).map((h) => String(h || ''));
+    if (!headers.some((h) => PERSON_NAME_HEADER_RE.test(h))) return false;
+    const hasTrait = headers.some((h) => GENDER_HEADER_RE.test(h) || APPEARANCE_HEADER_RE.test(h) || SUMMARY_HEADER_RE.test(h) || IMAGE_PROMPT_HEADER_RE.test(h));
+    if (!hasTrait) return false;
+    const nameSignal = DIRECT_CHAR_TABLE_RE.test(tName);
+    const headerSignal = headers.some((h) => APPEARANCE_HEADER_RE.test(h) || GENDER_HEADER_RE.test(h) || IMAGE_PROMPT_HEADER_RE.test(h));
+    return Boolean(nameSignal || headerSignal);
+}
 
 function normalizeAssetType(raw) {
     const s = String(raw || '').trim().toLowerCase();
@@ -876,19 +902,16 @@ export function extractDirectDatabaseAssets(tables = []) {
         }
     }
 
-    // 2) Index character meta from 主角信息表 / 恋爱对象表 / 重要角色表 / 人物表
+    // 2) Index character meta from real character info tables
     const charMetaByName = new Map();
     const charMetaOrder = [];
     for (const table of list) {
         const tName = String(table?.name || '');
-        const tId = String(table?.id || '');
-        if (DRAW_ASSET_TABLE_RE.test(tName) || DRAW_ASSET_TABLE_RE.test(tId)) continue;
         if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) continue;
-        if (PRESENT_CHAR_TABLE_RE.test(tName) || WORLD_MAP_TABLE_RE.test(tName)) continue;
-        if (!DIRECT_CHAR_TABLE_RE.test(tName)) continue;
+        if (!isCharacterInfoTable(table)) continue;
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
             const obj = getRowObject(table, rowIndex);
-            const name = pickField(obj, NAME_HEADER_RE);
+            const name = pickField(obj, PERSON_NAME_HEADER_RE);
             if (!name) continue;
             const key = name.trim().toLowerCase();
             const genderRaw = pickField(obj, GENDER_HEADER_RE);
