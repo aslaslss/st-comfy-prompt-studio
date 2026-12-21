@@ -223,8 +223,6 @@ export const aiAssistantMethods = {
         state.open = true;
         this.mountAiAssistantDrawer();
         this.renderAiAssistantDrawer();
-        const input = state.drawerEl?.querySelector('#cps-aa-input');
-        if (input) setTimeout(() => input.focus(), 60);
     },
 
     closeAiAssistantDrawer() {
@@ -418,15 +416,15 @@ export const aiAssistantMethods = {
                 </label>
                 <label class="cps-aa-set-field">
                     <span>最大回复 Token <em>0 = 跟随 API</em></span>
-                    <input type="number" min="0" max="8192" step="64" class="cps-input cps-input-sm" data-aa-pref="maxTokens" value="${htmlValue(prefs.maxTokens)}">
+                    <input type="number" min="0" max="32768" step="64" class="cps-input cps-input-sm" data-aa-pref="maxTokens" value="${htmlValue(prefs.maxTokens)}">
                 </label>
                 <label class="cps-aa-set-field">
                     <span>携带历史轮数 <em>2 ~ 20</em></span>
                     <input type="number" min="2" max="20" step="1" class="cps-input cps-input-sm" data-aa-pref="historyTurns" value="${htmlValue(prefs.historyTurns)}">
                 </label>
                 <label class="cps-aa-set-field">
-                    <span>注入标签数量 <em>20 ~ 120</em></span>
-                    <input type="number" min="20" max="120" step="5" class="cps-input cps-input-sm" data-aa-pref="tagLimit" value="${htmlValue(prefs.tagLimit)}">
+                    <span>注入标签数量 <em>20 ~ 500</em></span>
+                    <input type="number" min="20" max="500" step="5" class="cps-input cps-input-sm" data-aa-pref="tagLimit" value="${htmlValue(prefs.tagLimit)}">
                 </label>
                 <label class="cps-aa-set-field cps-aa-set-field-wide">
                     <span>提示词风格覆盖</span>

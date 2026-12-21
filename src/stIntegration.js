@@ -1044,7 +1044,7 @@ function resolveResponseLength(responseLength, maxTokens) {
     const explicit = Number(responseLength);
     if (Number.isFinite(explicit) && explicit > 0) return Math.round(explicit);
     const fromMax = Number(maxTokens);
-    if (Number.isFinite(fromMax) && fromMax > 0) return Math.min(2048, Math.max(128, Math.round(fromMax)));
+    if (Number.isFinite(fromMax) && fromMax > 0) return Math.min(8192, Math.max(128, Math.round(fromMax)));
     return 800;
 }
 
@@ -1347,7 +1347,7 @@ export async function aiComposeTags({ chatCount = 6, libraryTags = [], currentTa
     if (!allowed.length) {
         throw new IntegrationError('标签库为空，没有可供 AI 选择的标签。', { code: 'no-tags' });
     }
-    const limited = allowed.slice(0, 500);
+    const limited = allowed.slice(0, 1200);
     const allowedList = limited.map((tag) => `${tag.en}${tag.zh ? ` = ${tag.zh}` : ''}`).join('\n');
     const systemPrompt = [
         'You are selecting Danbooru image prompt tags for a roleplay scene.',

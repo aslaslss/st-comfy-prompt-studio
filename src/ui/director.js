@@ -71,12 +71,13 @@ import {
     outfitPromptText,
     outfitPartLabel,
 } from '../wardrobe.js';
-import { findOutfitDuplicate, extractJsonObject } from '../extractPrompts.js';
+import { findOutfitDuplicate, extractJsonObject, inferPoseActorScope } from '../extractPrompts.js';
 import { toast, confirmDialog, promptDialog, copyText } from '../uiKit.js';
 import { htmlValue, truncateText, isCjk } from './helpers.js';
 import {
     DIRECTOR_STYLES,
     DIRECTOR_TWEAKS,
+    CHARACTER_CONNECTORS,
     OUTFIT_CONNECTORS,
     SCENE_CONNECTORS,
     normalizeDirectorStyle,
@@ -123,6 +124,7 @@ export const directorMethods = {
             characterLocked: false,
             outfitLocked: false,
             sceneLocked: false,
+            connectorCharacter: ' and ',
             connectorOutfit: ', wearing ',
             connectorScene: ', ',
             characterNames: [],
@@ -171,6 +173,7 @@ export const directorMethods = {
                 characterLocked: Boolean(this.directorSlots.characterLocked),
                 outfitLocked: Boolean(this.directorSlots.outfitLocked),
                 sceneLocked: Boolean(this.directorSlots.sceneLocked),
+                connectorCharacter: String(this.directorSlots.connectorCharacter || ' and '),
                 connectorOutfit: String(this.directorSlots.connectorOutfit || ', wearing '),
                 connectorScene: String(this.directorSlots.connectorScene || ', '),
                 characterNames: [...(this.directorSlots.characterNames || [])],
@@ -202,6 +205,7 @@ export const directorMethods = {
             characterLocked: Boolean(snapshot.slots?.characterLocked),
             outfitLocked: Boolean(snapshot.slots?.outfitLocked),
             sceneLocked: Boolean(snapshot.slots?.sceneLocked),
+            connectorCharacter: String(snapshot.slots?.connectorCharacter || ' and '),
             connectorOutfit: String(snapshot.slots?.connectorOutfit || ', wearing '),
             connectorScene: String(snapshot.slots?.connectorScene || ', '),
             characterNames: [...(snapshot.slots?.characterNames || [])],
@@ -583,6 +587,7 @@ export const directorMethods = {
             scene: this.directorSlots.scene,
             style: this.directorStyle(),
             activeTweaks: this.directorSlots.activeTweaks,
+            connectorCharacter: this.directorSlots.connectorCharacter || ' and ',
             connectorOutfit: this.directorSlots.connectorOutfit || ', wearing ',
             connectorScene: this.directorSlots.connectorScene || ', ',
             actors,
@@ -722,10 +727,22 @@ export const directorMethods = {
         const hasChar = Boolean(displayChar.trim());
         const hasOutfit = Boolean(displayOutfit.trim());
         const hasScene = Boolean(String(s.scene || '').trim());
+        const charAtTokens = displayChar.match(/@(?:[^\s,，;；、@]+(?:\s(?!and\b|alongside\b|together\b)[A-Za-z][^\s,，;；、@]*)*)/gi) || [];
+        const showCharConnector = isMoss && charAtTokens.length >= 2;
+        const connCharVal = s.connectorCharacter || ' and ';
+        const connCharLabel = CHARACTER_CONNECTORS.find((c) => c.value === connCharVal)?.label || connCharVal;
         const connOutfitVal = s.connectorOutfit || ', wearing ';
         const connSceneVal = s.connectorScene || ', ';
         const connOutfitLabel = OUTFIT_CONNECTORS.find((c) => c.value === connOutfitVal)?.label || connOutfitVal;
         const connSceneLabel = SCENE_CONNECTORS.find((c) => c.value === connSceneVal)?.label || connSceneVal;
+
+        const connCharHtml = showCharConnector ? `
+            <div class="cps-slot-connector-inline cps-slot-connector-char">
+                <span class="cps-conn-prefix">↳ 人物连接：</span>
+                <button type="button" class="cps-connector-pill cps-connector-chip" data-action="director-connector-menu" data-connector="character" title="MOSS 连续 @角色 之间的连接词">
+                    <span>${htmlValue(connCharLabel)}</span><i class="fa-solid fa-caret-down" aria-hidden="true"></i>
+                </button>
+            </div>` : '';
 
         const connOutfitHtml = isMoss ? `
             <div class="cps-slot-connector-inline ${hasChar ? '' : 'is-dim'}">
@@ -785,6 +802,7 @@ export const directorMethods = {
                 </div>
                 <div class="cps-dir-slot-body" ${col.character ? 'hidden' : ''}>
                     <textarea id="cps-slot-character" class="cps-input cps-slot-textarea" rows="2" placeholder="人物外貌、发型、瞳色、气质，或输入 @角色名 自动联想" ${s.characterLocked ? 'readonly' : ''}>${htmlValue(displayChar)}</textarea>
+                    ${connCharHtml}
                 </div>
             </div>
 
@@ -1399,11 +1417,17 @@ export const directorMethods = {
         const ui = this.uiState();
         const style = this.directorStyle();
         const chatCount = Number(ui.aiChatCount) || 6;
+        const activeCardKey = this.currentStCardKey?.() || this.activeStCard?.cardKey || '';
+        const sortBoundFirst = (list) => [...(list || [])].sort((a, b) => {
+            const aBound = activeCardKey && String(a?.boundCardKey || '') === activeCardKey ? 1 : 0;
+            const bBound = activeCardKey && String(b?.boundCardKey || '') === activeCardKey ? 1 : 0;
+            return bBound - aBound;
+        });
         const result = await this.withBusy('读取剧情补充动作与场景', () => generateStoryPrompt({
             chatCount,
             style,
-            characters: this.characters.slice(0, 40),
-            outfits: this.outfits.slice(0, 40),
+            characters: sortBoundFirst(this.characters).slice(0, 200),
+            outfits: this.outfits.slice(0, 200),
             extra: 'Focus strictly on pose, expression, action, lighting, framing and scene background.',
             allowAllCharacters: true,
             hooks: this.aiHooks(),
@@ -1437,23 +1461,42 @@ export const directorMethods = {
         this.directorRandomOutfitUnifiedFlow({ pool: 'closet', count: 1 });
     },
 
-    directorRandomOutfitUnifiedFlow({ pool = '', count = null, useAt = null } = {}) {
+    directorRandomOutfitUnifiedFlow({ pool = '', count = null, useAt = null, includeNsfw = null } = {}) {
         if (this.directorSlots.outfitLocked) {
             toast('服装槽已锁定，跳过随机换装。', 'info');
             return;
         }
         const ui = this.uiState();
-        const poolKind = ['closet', 'normal', 'gufeng', 'mixed'].includes(pool) ? pool : (['closet', 'normal', 'gufeng', 'mixed'].includes(ui.outfitRandomPool) ? ui.outfitRandomPool : 'closet');
+        const validPools = ['closet', 'outfits', 'combos', 'normal', 'gufeng', 'mixed'];
+        const poolKind = validPools.includes(pool) ? pool : (validPools.includes(ui.outfitRandomPool) ? ui.outfitRandomPool : 'closet');
         const n = Math.max(1, Math.min(12, Number.isFinite(Number(count)) && count !== null ? Number(count) : Number(ui.outfitRandomCount) || 1));
-        const writeAsAt = poolKind === 'closet' && (useAt === null ? ui.outfitRandomUseAt !== false : Boolean(useAt));
+        const isClosetPool = ['closet', 'outfits', 'combos'].includes(poolKind);
+        const writeAsAt = isClosetPool && (useAt === null ? ui.outfitRandomUseAt !== false : Boolean(useAt));
+        const allowNsfw = includeNsfw === null ? ui.outfitRandomIncludeNsfw === true : Boolean(includeNsfw);
         const style = this.directorStyle();
         let picked = [];
-        if (poolKind === 'closet') {
-            if (!this.outfits.length) {
-                toast('衣柜还没有服装预设，请先添加或提取服装，或切换到标签库池抽取。', 'info');
+        if (isClosetPool) {
+            const sourceCount = poolKind === 'outfits' ? (this.outfits || []).length
+                : poolKind === 'combos' ? (this.outfitCombos || []).length
+                    : (this.outfits || []).length + (this.outfitCombos || []).length;
+            if (!sourceCount) {
+                toast('衣柜与服装搭配库都还没有预设，请先添加或提取服装，或切换到标签库池抽取。', 'info');
                 return;
             }
-            picked = pickRandomOutfits({ outfits: this.outfits, style, pool: 'closet', count: n, asAtRef: writeAsAt });
+            const records = pickRandomOutfits({
+                outfits: this.outfits || [],
+                outfitCombos: this.outfitCombos || [],
+                style,
+                pool: poolKind,
+                count: n,
+                includeNsfw: allowNsfw,
+                rawRecords: true,
+            });
+            picked = records.map((item) => {
+                if (writeAsAt) return this.presetAtToken(item, outfitPromptText(item));
+                const raw = String(item.prompt || '').trim();
+                return style === 'moss' ? normalizeMossOutfitText(stripOutfitWearingText(raw)) : stripOutfitWearingText(raw);
+            }).filter(Boolean);
         } else {
             picked = pickRandomOutfitFromTags(this.tags || [], this.categories || [], { style, pool: poolKind, count: n });
             if (!picked.length) {
@@ -1463,14 +1506,15 @@ export const directorMethods = {
             }
         }
         if (!picked.length) {
-            toast('没有抽到可用服装，请检查衣柜或标签库。', 'info');
+            toast(allowNsfw ? '没有抽到可用服装，请检查衣柜或标签库。' : '没有抽到可用服装（当前已排除 NSFW / 情趣 分类，可勾选「含 NSFW / 情趣」后重试）。', 'info');
             return;
         }
         this.pushDirectorUndoSnapshot();
         const text = picked.join(', ');
-        const poolLabel = poolKind === 'closet' ? '衣柜' : poolKind === 'gufeng' ? '汉服 Tag' : poolKind === 'mixed' ? '混合 Tag' : '服饰 Tag';
+        const poolLabel = poolKind === 'closet' ? '衣柜与搭配' : poolKind === 'outfits' ? '服装单品' : poolKind === 'combos' ? '服装搭配' : poolKind === 'gufeng' ? '汉服 Tag' : poolKind === 'mixed' ? '混合 Tag' : '服饰 Tag';
         this.applyRandomOutfitText(text, [`随机换装 · ${poolLabel} ×${picked.length}`]);
         this.renderAtHitBar?.();
+        this.renderQuickWorkbench?.();
         toast(`已从${poolLabel}随机抽取 ${picked.length} 项服装：${truncateText(text, 64)}`, 'success');
     },
 
@@ -1518,15 +1562,83 @@ export const directorMethods = {
         toast(`已随机生成镜头与氛围：${picks.map((p) => p.label).join(' + ')}`, 'success');
     },
 
+    directorRandomPoseAndSceneFromLibraryFlow({ mode = 'library', poseCount = null, sceneCount = null, includeNsfw = null, matchActor = null } = {}) {
+        if (this.directorSlots.sceneLocked) {
+            toast('剧情槽已锁定，跳过随机动作与场景。', 'info');
+            return;
+        }
+        const ui = this.uiState();
+        const style = this.directorStyle();
+        const useAt = typeof this.useWardrobeAtWrite === 'function' ? this.useWardrobeAtWrite() : true;
+        const nsfwAllowed = includeNsfw === null ? ui.sceneRandomIncludeNsfw === true : Boolean(includeNsfw);
+        const matchScope = matchActor === null ? ui.sceneRandomMatchActor !== false : Boolean(matchActor);
+        let pCount = Math.max(0, Math.min(3, Number.isFinite(Number(poseCount)) && poseCount !== null ? Number(poseCount) : Number(ui.sceneRandomPoseCount ?? 1)));
+        let sCount = Math.max(0, Math.min(2, Number.isFinite(Number(sceneCount)) && sceneCount !== null ? Number(sceneCount) : Number(ui.sceneRandomSceneCount ?? 1)));
+        if (mode === 'pose') sCount = 0;
+        else if (mode === 'scene') pCount = 0;
+        if (pCount + sCount <= 0) {
+            toast('请至少选择 1 个动作预设或 1 个场景预设。', 'info');
+            return;
+        }
+        const poses = (this.posePresets || []).filter((p) => p && String(p.prompt || '').trim() && (nsfwAllowed || String(p.category || '').toLowerCase() !== 'nsfw'));
+        const scenes = (this.scenePresets || []).filter((s) => s && String(s.prompt || s.scene || '').trim());
+        const tokens = [];
+        const pickedLabels = [];
+        const shuffle = (list) => [...list].sort(() => Math.random() - 0.5);
+        if (pCount > 0 && poses.length) {
+            let pool = poses.slice();
+            if (matchScope) {
+                const actorCount = Array.isArray(this.directorSlots.actors)
+                    ? this.directorSlots.actors.filter((a) => String(a?.character || '').trim()).length
+                    : 0;
+                const charTokens = String(this.directorSlots.character || '').match(/@(?:[^\s,，;；、@]+(?:\s(?!and\b|alongside\b|together\b)[A-Za-z][^\s,，;；、@]*)*)/gi) || [];
+                const targetScope = (actorCount >= 2 || charTokens.length >= 2) ? 'multi' : 'solo';
+                const preferred = pool.filter((p) => (p.actorScope === 'solo' || p.actorScope === 'multi' ? p.actorScope : inferPoseActorScope(p)) === targetScope);
+                if (preferred.length) pool = preferred;
+            }
+            for (const preset of shuffle(pool).slice(0, pCount)) {
+                const raw = String(preset.prompt || '').trim();
+                tokens.push(useAt ? this.presetAtToken(preset, raw) : raw);
+                pickedLabels.push(preset.name || '表情动作');
+            }
+        }
+        if (sCount > 0 && scenes.length) {
+            for (const preset of shuffle(scenes).slice(0, sCount)) {
+                const raw = String(preset.prompt || preset.scene || '').trim();
+                tokens.push(useAt ? this.presetAtToken(preset, raw) : raw);
+                pickedLabels.push(preset.name || '场景');
+            }
+        }
+        if (!tokens.length) {
+            if (!poses.length && !scenes.length) {
+                toast('预设库里还没有可用的表情动作或场景预设，请先到衣柜添加，或切换到「标签库散词」随机。', 'info');
+            } else {
+                toast(nsfwAllowed ? '没有抽到符合条件的动作或场景预设。' : '没有抽到可用预设（已排除 NSFW 动作，可勾选「含 NSFW」后重试）。', 'info');
+            }
+            return;
+        }
+        this.pushDirectorUndoSnapshot();
+        this.directorSlots.scene = tokens.join(', ');
+        this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
+        this.renderAtHitBar?.();
+        this.renderQuickWorkbench?.();
+        toast(`已从预设库随机抽取 ${tokens.length} 项（${pickedLabels.join(' + ')}）并写入剧情槽。`, 'success');
+    },
+
     /* ---- Random count / pool popovers (v1.6) ---- */
 
     openRandomOutfitPopover(anchorEl) {
         const ui = this.uiState();
         const count = Math.max(1, Math.min(12, Number(ui.outfitRandomCount) || 1));
-        const pool = ['closet', 'normal', 'gufeng', 'mixed'].includes(ui.outfitRandomPool) ? ui.outfitRandomPool : 'closet';
+        const validPools = ['closet', 'outfits', 'combos', 'normal', 'gufeng', 'mixed'];
+        const pool = validPools.includes(ui.outfitRandomPool) ? ui.outfitRandomPool : 'closet';
         const useAt = ui.outfitRandomUseAt !== false;
+        const includeNsfw = ui.outfitRandomIncludeNsfw === true;
+        const isClosetPool = (value) => ['closet', 'outfits', 'combos'].includes(value);
         const pools = [
-            { id: 'closet', label: '衣柜随机换装', hint: '从已保存衣柜随机抽（默认以 @名称 写入）' },
+            { id: 'closet', label: '衣柜（单品 + 搭配）', hint: '从服装单品与服装搭配预设库随机抽（默认以 @主别名 写入）' },
+            { id: 'outfits', label: '仅服装单品', hint: '只从衣柜单品随机抽（默认以 @主别名 写入）' },
+            { id: 'combos', label: '仅服装搭配', hint: '只从服装搭配预设随机抽（默认以 @主别名 写入）' },
             { id: 'normal', label: '普通服饰池', hint: '标签库「服饰 / 服装」分类' },
             { id: 'gufeng', label: '古风汉服池', hint: '标签库「汉服 / 古装」分类' },
             { id: 'mixed', label: '服饰 + 汉服混合池', hint: '合并抽取普通服饰与古风汉服' },
@@ -1550,7 +1662,8 @@ export const directorMethods = {
                     </button>`).join('')}
                 </div>
                 <div class="cps-rand-checks">
-                    <label class="cps-check cps-check-compact" title="仅对「衣柜随机换装」生效；标签库池仍以普通 Tag 写入"><input type="checkbox" id="cps-rof-use-at" ${useAt ? 'checked' : ''} ${pool === 'closet' ? '' : 'disabled'}><span>衣柜以 @名称 写入</span></label>
+                    <label class="cps-check cps-check-compact" title="仅对衣柜 / 单品 / 搭配池生效；标签库池仍以普通 Tag 写入"><input type="checkbox" id="cps-rof-use-at" ${useAt ? 'checked' : ''} ${isClosetPool(pool) ? '' : 'disabled'}><span>衣柜以 @主别名 写入</span></label>
+                    <label class="cps-check cps-check-compact" title="默认关闭：排除 NSFW / 情趣 分类的服装单品与服装搭配"><input type="checkbox" id="cps-rof-nsfw" ${includeNsfw ? 'checked' : ''}><span>含 NSFW / 情趣</span></label>
                 </div>
                 <div class="cps-rand-pop-foot">
                     <span class="cps-meta" id="cps-rof-hint">将抽取 ${count} 项 · ${pools.find((p) => p.id === pool)?.label || ''}</span>
@@ -1561,6 +1674,7 @@ export const directorMethods = {
         let currentCount = count;
         let currentPool = pool;
         let currentUseAt = useAt;
+        let currentNsfw = includeNsfw;
         const sync = () => {
             pop.querySelectorAll('[data-rof-count]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.rofCount) === currentCount));
             const input = pop.querySelector('#cps-rof-count');
@@ -1572,12 +1686,14 @@ export const directorMethods = {
             });
             const atCheck = pop.querySelector('#cps-rof-use-at');
             if (atCheck) {
-                atCheck.disabled = currentPool !== 'closet';
+                atCheck.disabled = !isClosetPool(currentPool);
                 currentUseAt = atCheck.checked;
             }
+            const nsfwCheck = pop.querySelector('#cps-rof-nsfw');
+            if (nsfwCheck) currentNsfw = nsfwCheck.checked;
             const hint = pop.querySelector('#cps-rof-hint');
-            if (hint) hint.textContent = `将抽取 ${currentCount} 项 · ${pools.find((p) => p.id === currentPool)?.label || ''}${currentPool === 'closet' && currentUseAt ? ' (@名称)' : ''}`;
-            this.saveUi({ outfitRandomCount: currentCount, outfitRandomPool: currentPool, outfitRandomUseAt: currentUseAt });
+            if (hint) hint.textContent = `将抽取 ${currentCount} 项 · ${pools.find((p) => p.id === currentPool)?.label || ''}${isClosetPool(currentPool) && currentUseAt ? ' (@主别名)' : ''}${currentNsfw ? ' · 含 NSFW / 情趣' : ''}`;
+            this.saveUi({ outfitRandomCount: currentCount, outfitRandomPool: currentPool, outfitRandomUseAt: currentUseAt, outfitRandomIncludeNsfw: currentNsfw });
         };
         const clampCount = (value) => Math.max(1, Math.min(12, Math.round(Number(value) || 1)));
         pop.addEventListener('click', (e) => {
@@ -1604,9 +1720,11 @@ export const directorMethods = {
                 currentCount = value;
                 const atCheck = pop.querySelector('#cps-rof-use-at');
                 if (atCheck) currentUseAt = atCheck.checked;
-                this.saveUi({ outfitRandomCount: currentCount, outfitRandomPool: currentPool, outfitRandomUseAt: currentUseAt });
+                const nsfwCheck = pop.querySelector('#cps-rof-nsfw');
+                if (nsfwCheck) currentNsfw = nsfwCheck.checked;
+                this.saveUi({ outfitRandomCount: currentCount, outfitRandomPool: currentPool, outfitRandomUseAt: currentUseAt, outfitRandomIncludeNsfw: currentNsfw });
                 this.closeDirectorPopover();
-                this.directorRandomOutfitUnifiedFlow({ pool: currentPool, count: currentCount, useAt: currentUseAt });
+                this.directorRandomOutfitUnifiedFlow({ pool: currentPool, count: currentCount, useAt: currentUseAt, includeNsfw: currentNsfw });
             }
         });
         pop.addEventListener('change', (e) => {
@@ -1616,45 +1734,97 @@ export const directorMethods = {
             } else if (e.target?.id === 'cps-rof-use-at') {
                 currentUseAt = e.target.checked;
                 sync();
+            } else if (e.target?.id === 'cps-rof-nsfw') {
+                currentNsfw = e.target.checked;
+                sync();
             }
         });
     },
 
     openRandomScenePopover(anchorEl) {
         const ui = this.uiState();
+        const validModes = ['library', 'pose', 'scene', 'tags'];
+        const initialMode = validModes.includes(ui.sceneRandomMode) ? ui.sceneRandomMode : 'library';
         const count = Math.max(1, Math.min(10, Number(ui.sceneRandomCount) || 4));
         const magic = Boolean(ui.sceneRandomMagic);
         const nsfw = Boolean(ui.sceneRandomNsfw);
+        const initialPoseCount = Math.max(0, Math.min(3, Number(ui.sceneRandomPoseCount ?? 1)));
+        const initialSceneCount = Math.max(0, Math.min(2, Number(ui.sceneRandomSceneCount ?? 1)));
+        const initialIncludeNsfw = ui.sceneRandomIncludeNsfw === true;
+        const initialMatchActor = ui.sceneRandomMatchActor !== false;
         const cats = Array.isArray(ui.sceneRandomCats) && ui.sceneRandomCats.length ? new Set(ui.sceneRandomCats) : new Set(SCENE_RANDOM_GROUPS.map((g) => g.id));
+        const modeDefs = [
+            ['library', '预设库（动作 + 场景）', '优先从表情动作与场景预设库抽取'],
+            ['pose', '仅动作预设', '只从表情动作预设库抽取'],
+            ['scene', '仅场景预设', '只从场景预设库抽取'],
+            ['tags', '标签库散词', '从标签库场景分类随机抽词'],
+        ];
         const pop = this.openDirectorPopover('rand-scene', anchorEl, `
             <div class="cps-rand-pop">
-                <div class="cps-rand-pop-title"><b>🎲 随机场景 / 动作</b><span class="cps-meta">数量 1~10 · 自动记住</span></div>
-                <div class="cps-rand-count-row">
-                    <div class="cps-rand-caps" role="group" aria-label="快捷数量">
-                        ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="cps-rand-cap ${n === count ? 'is-active' : ''}" data-rs-count="${n}">${n}</button>`).join('')}
+                <div class="cps-rand-pop-title"><b>🎲 随机动作与场景</b><span class="cps-meta">预设库 / 标签库 · 自动记住</span></div>
+                <div class="cps-rand-pools" role="radiogroup" aria-label="随机池模式">
+                    ${modeDefs.map(([id, label, hint]) => `<button type="button" class="cps-rand-pool ${id === initialMode ? 'is-active' : ''}" data-rs-mode="${id}" role="radio" aria-checked="${id === initialMode ? 'true' : 'false'}"><b>${label}</b><span>${hint}</span></button>`).join('')}
+                </div>
+                <div class="cps-rs-library" id="cps-rs-library" ${initialMode === 'tags' ? 'hidden' : ''}>
+                    <div class="cps-rand-count-row cps-rs-lib-counts">
+                        <div class="cps-rand-caps" role="group" aria-label="动作数量 0~3">
+                            <span class="cps-meta">动作</span>
+                            ${[0, 1, 2, 3].map((n) => `<button type="button" class="cps-rand-cap ${n === initialPoseCount ? 'is-active' : ''}" data-rs-pose-count="${n}">${n}</button>`).join('')}
+                        </div>
+                        <div class="cps-rand-caps" role="group" aria-label="场景数量 0~2">
+                            <span class="cps-meta">场景</span>
+                            ${[0, 1, 2].map((n) => `<button type="button" class="cps-rand-cap ${n === initialSceneCount ? 'is-active' : ''}" data-rs-scene-count="${n}">${n}</button>`).join('')}
+                        </div>
                     </div>
-                    <div class="cps-rand-stepper">
-                        <button type="button" class="cps-rand-step" data-rs-step="-1" aria-label="减少数量">−</button>
-                        <input type="number" id="cps-rs-count" class="cps-input cps-rand-num" min="1" max="10" step="1" value="${count}" aria-label="抽取数量">
-                        <button type="button" class="cps-rand-step" data-rs-step="1" aria-label="增加数量">+</button>
+                    <div class="cps-rand-checks">
+                        <label class="cps-check cps-check-compact"><input type="checkbox" id="cps-rs-include-nsfw" ${initialIncludeNsfw ? 'checked' : ''}><span>含 NSFW 动作</span></label>
+                        <label class="cps-check cps-check-compact" title="当前角色槽为多人时优先匹配 multi 动作，否则优先 solo"><input type="checkbox" id="cps-rs-match-actor" ${initialMatchActor ? 'checked' : ''}><span>按人数匹配 solo / multi</span></label>
                     </div>
                 </div>
-                <div class="cps-rand-checks">
-                    <label class="cps-check cps-check-compact"><input type="checkbox" id="cps-rs-magic" ${magic ? 'checked' : ''}><span>含魔法系</span></label>
-                    <label class="cps-check cps-check-compact"><input type="checkbox" id="cps-rs-nsfw" ${nsfw ? 'checked' : ''}><span>含 NSFW</span></label>
-                </div>
-                <div class="cps-rand-cats" role="group" aria-label="基础场景分类">
-                    ${SCENE_RANDOM_GROUPS.map((g) => `<button type="button" class="cps-rand-cat ${cats.has(g.id) ? 'is-active' : ''}" data-rs-cat="${g.id}" aria-pressed="${cats.has(g.id) ? 'true' : 'false'}">${g.label}</button>`).join('')}
+                <div class="cps-rs-tags" id="cps-rs-tags" ${initialMode !== 'tags' ? 'hidden' : ''}>
+                    <div class="cps-rand-count-row">
+                        <div class="cps-rand-caps" role="group" aria-label="快捷数量">
+                            ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="cps-rand-cap ${n === count ? 'is-active' : ''}" data-rs-count="${n}">${n}</button>`).join('')}
+                        </div>
+                        <div class="cps-rand-stepper">
+                            <button type="button" class="cps-rand-step" data-rs-step="-1" aria-label="减少数量">−</button>
+                            <input type="number" id="cps-rs-count" class="cps-input cps-rand-num" min="1" max="10" step="1" value="${count}" aria-label="抽取数量">
+                            <button type="button" class="cps-rand-step" data-rs-step="1" aria-label="增加数量">+</button>
+                        </div>
+                    </div>
+                    <div class="cps-rand-checks">
+                        <label class="cps-check cps-check-compact"><input type="checkbox" id="cps-rs-magic" ${magic ? 'checked' : ''}><span>含魔法系</span></label>
+                        <label class="cps-check cps-check-compact"><input type="checkbox" id="cps-rs-nsfw" ${nsfw ? 'checked' : ''}><span>含 NSFW</span></label>
+                    </div>
+                    <div class="cps-rand-cats" role="group" aria-label="基础场景分类">
+                        ${SCENE_RANDOM_GROUPS.map((g) => `<button type="button" class="cps-rand-cat ${cats.has(g.id) ? 'is-active' : ''}" data-rs-cat="${g.id}" aria-pressed="${cats.has(g.id) ? 'true' : 'false'}">${g.label}</button>`).join('')}
+                    </div>
                 </div>
                 <div class="cps-rand-pop-foot">
-                    <span class="cps-meta" id="cps-rs-hint">将抽取 ${count} 项 · ${cats.size} 类</span>
+                    <span class="cps-meta" id="cps-rs-hint"></span>
                     <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-rs-go>抽取并写入剧情槽</button>
                 </div>
             </div>`, { wide: true });
         if (!pop) return;
+        let currentMode = initialMode;
         let currentCount = count;
+        let currentPoseCount = initialPoseCount;
+        let currentSceneCount = initialSceneCount;
+        let currentIncludeNsfw = initialIncludeNsfw;
+        let currentMatchActor = initialMatchActor;
         let currentCats = new Set(cats);
         const sync = () => {
+            pop.querySelectorAll('[data-rs-mode]').forEach((b) => {
+                const on = b.dataset.rsMode === currentMode;
+                b.classList.toggle('is-active', on);
+                b.setAttribute('aria-checked', on ? 'true' : 'false');
+            });
+            const libBox = pop.querySelector('#cps-rs-library');
+            const tagsBox = pop.querySelector('#cps-rs-tags');
+            if (libBox) libBox.hidden = currentMode === 'tags';
+            if (tagsBox) tagsBox.hidden = currentMode !== 'tags';
+            pop.querySelectorAll('[data-rs-pose-count]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.rsPoseCount) === currentPoseCount));
+            pop.querySelectorAll('[data-rs-scene-count]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.rsSceneCount) === currentSceneCount));
             pop.querySelectorAll('[data-rs-count]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.rsCount) === currentCount));
             const input = pop.querySelector('#cps-rs-count');
             if (input) input.value = String(currentCount);
@@ -1665,17 +1835,52 @@ export const directorMethods = {
             });
             const magicEl = pop.querySelector('#cps-rs-magic');
             const nsfwEl = pop.querySelector('#cps-rs-nsfw');
+            const includeNsfwEl = pop.querySelector('#cps-rs-include-nsfw');
+            const matchActorEl = pop.querySelector('#cps-rs-match-actor');
+            if (includeNsfwEl) currentIncludeNsfw = includeNsfwEl.checked;
+            if (matchActorEl) currentMatchActor = matchActorEl.checked;
             const hint = pop.querySelector('#cps-rs-hint');
-            if (hint) hint.textContent = `将抽取 ${currentCount} 项 · ${currentCats.size} 类${magicEl?.checked ? ' · 含魔法系' : ''}${nsfwEl?.checked ? ' · 含 NSFW' : ''}`;
+            if (hint) {
+                if (currentMode === 'tags') {
+                    hint.textContent = `将抽取 ${currentCount} 项 · ${currentCats.size} 类${magicEl?.checked ? ' · 含魔法系' : ''}${nsfwEl?.checked ? ' · 含 NSFW' : ''}`;
+                } else {
+                    const modeLabel = modeDefs.find((m) => m[0] === currentMode)?.[1] || '';
+                    const useAt = typeof this.useWardrobeAtWrite === 'function' ? this.useWardrobeAtWrite() : true;
+                    hint.textContent = `${modeLabel}：动作 ${currentPoseCount} + 场景 ${currentSceneCount}${currentIncludeNsfw ? ' · 含 NSFW' : ''}${currentMatchActor ? ' · 按人数匹配' : ''}${useAt ? ' · @主别名' : ''}`;
+                }
+            }
             this.saveUi({
+                sceneRandomMode: currentMode,
                 sceneRandomCount: currentCount,
                 sceneRandomMagic: Boolean(magicEl?.checked),
                 sceneRandomNsfw: Boolean(nsfwEl?.checked),
                 sceneRandomCats: currentCats.size === SCENE_RANDOM_GROUPS.length ? [] : [...currentCats],
+                sceneRandomPoseCount: currentPoseCount,
+                sceneRandomSceneCount: currentSceneCount,
+                sceneRandomIncludeNsfw: currentIncludeNsfw,
+                sceneRandomMatchActor: currentMatchActor,
             });
         };
         const clampCount = (value) => Math.max(1, Math.min(10, Math.round(Number(value) || 1)));
         pop.addEventListener('click', (e) => {
+            const modeBtn = e.target.closest?.('[data-rs-mode]');
+            if (modeBtn) {
+                currentMode = validModes.includes(modeBtn.dataset.rsMode) ? modeBtn.dataset.rsMode : 'library';
+                sync();
+                return;
+            }
+            const poseCap = e.target.closest?.('[data-rs-pose-count]');
+            if (poseCap) {
+                currentPoseCount = Math.max(0, Math.min(3, Math.round(Number(poseCap.dataset.rsPoseCount) || 0)));
+                sync();
+                return;
+            }
+            const sceneCap = e.target.closest?.('[data-rs-scene-count]');
+            if (sceneCap) {
+                currentSceneCount = Math.max(0, Math.min(2, Math.round(Number(sceneCap.dataset.rsSceneCount) || 0)));
+                sync();
+                return;
+            }
             const cap = e.target.closest?.('[data-rs-count]');
             if (cap) {
                 currentCount = clampCount(cap.dataset.rsCount);
@@ -1701,17 +1906,28 @@ export const directorMethods = {
                 currentCount = clampCount(pop.querySelector('#cps-rs-count')?.value ?? currentCount);
                 sync();
                 this.closeDirectorPopover();
-                this.directorRandomSceneFromPoolFlow();
+                if (currentMode === 'tags') {
+                    this.directorRandomSceneFromPoolFlow();
+                } else {
+                    this.directorRandomPoseAndSceneFromLibraryFlow({
+                        mode: currentMode,
+                        poseCount: currentPoseCount,
+                        sceneCount: currentSceneCount,
+                        includeNsfw: currentIncludeNsfw,
+                        matchActor: currentMatchActor,
+                    });
+                }
             }
         });
         pop.addEventListener('change', (e) => {
             if (e.target?.id === 'cps-rs-count') {
                 currentCount = clampCount(e.target.value);
                 sync();
-            } else if (e.target?.id === 'cps-rs-magic' || e.target?.id === 'cps-rs-nsfw') {
+            } else if (e.target?.id === 'cps-rs-magic' || e.target?.id === 'cps-rs-nsfw' || e.target?.id === 'cps-rs-include-nsfw' || e.target?.id === 'cps-rs-match-actor') {
                 sync();
             }
         });
+        sync();
     },
 
     /* ---- Scene Presets / Outfit Combos / Full Combos (v1.6) ---- */
@@ -3198,11 +3414,11 @@ export const directorMethods = {
             const pop = this.openDirectorPopover('random', anchorEl, `
                 <button type="button" class="cps-dir-menu-item" data-menu-act="rand-outfit">
                     <i class="fa-solid fa-shirt"></i>
-                    <div><b>随机换穿搭（不动角色槽）</b><span>从衣柜随机抽取一套服装写入服装槽</span></div>
+                    <div><b>随机换穿搭（不动角色槽）</b><span>从服装单品 / 服装搭配预设库随机抽取并写入服装槽</span></div>
                 </button>
                 <button type="button" class="cps-dir-menu-item" data-menu-act="rand-scene">
                     <i class="fa-solid fa-clapperboard"></i>
-                    <div><b>随机动作与场景（不动角色与服装）</b><span>随机组合镜头与光影氛围注入剧情槽</span></div>
+                    <div><b>随机动作与场景（不动角色与服装）</b><span>优先从表情动作 + 场景预设库抽取 @主别名 并写入剧情槽</span></div>
                 </button>
                 <div class="cps-dir-menu-sep"></div>
                 <button type="button" class="cps-dir-menu-item" data-menu-act="rand-tag">
@@ -3223,7 +3439,7 @@ export const directorMethods = {
                 if (!act) return;
                 this.closeDirectorPopover();
                 if (act === 'rand-outfit') this.directorRandomOutfitFlow();
-                else if (act === 'rand-scene') this.directorRandomSceneFlow();
+                else if (act === 'rand-scene') this.directorRandomPoseAndSceneFromLibraryFlow();
                 else if (act === 'rand-tag') this.handleAction('random-tag', anchorEl);
                 else if (act === 'rand-mode') this.handleAction('random-mode-toggle', anchorEl);
                 else if (act === 'rand-rules') this.handleAction('random-rules', anchorEl);
@@ -3749,9 +3965,11 @@ export const directorMethods = {
                 return true;
             }
             case 'director-connector-menu': {
-                const kind = el.dataset.connector === 'scene' ? 'scene' : 'outfit';
-                const list = kind === 'scene' ? SCENE_CONNECTORS : OUTFIT_CONNECTORS;
-                const cur = kind === 'scene' ? (this.directorSlots.connectorScene || ', ') : (this.directorSlots.connectorOutfit || ', wearing ');
+                const kind = ['character', 'scene', 'outfit'].includes(el.dataset.connector) ? el.dataset.connector : 'outfit';
+                const list = kind === 'character' ? CHARACTER_CONNECTORS : (kind === 'scene' ? SCENE_CONNECTORS : OUTFIT_CONNECTORS);
+                const cur = kind === 'character'
+                    ? (this.directorSlots.connectorCharacter || ' and ')
+                    : (kind === 'scene' ? (this.directorSlots.connectorScene || ', ') : (this.directorSlots.connectorOutfit || ', wearing '));
                 const pop = this.openDirectorPopover(`conn-${kind}`, el, `
                     ${list.map((c) => `<button type="button" class="cps-dir-menu-item ${c.value === cur ? 'is-current' : ''}" data-conn-val="${htmlValue(c.value)}"><div><b>${htmlValue(c.label)}</b></div></button>`).join('')}
                     ${kind === 'scene' ? '<button type="button" class="cps-dir-menu-item" data-conn-custom><div><b>自定义连接短语…</b></div></button>' : ''}`);
@@ -3770,7 +3988,8 @@ export const directorMethods = {
                     const btn = ev.target.closest?.('[data-conn-val]');
                     if (!btn) return;
                     this.closeDirectorPopover();
-                    if (kind === 'scene') this.directorSlots.connectorScene = btn.dataset.connVal;
+                    if (kind === 'character') this.directorSlots.connectorCharacter = btn.dataset.connVal;
+                    else if (kind === 'scene') this.directorSlots.connectorScene = btn.dataset.connVal;
                     else this.directorSlots.connectorOutfit = btn.dataset.connVal;
                     this.syncEditorFromDirectorSlots({ pushUndo: false, renderBlocks: true });
                 });

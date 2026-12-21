@@ -400,7 +400,10 @@ export const autocompleteMethods = {
             const chosenAlias = insertLang === 'en' && entry.secondaryAlias
                 ? entry.secondaryAlias
                 : (entry.primaryAlias || entry.alias);
-            const applied = applyAtCompletion(target.value, ctx, chosenAlias);
+            const applied = applyAtCompletion(target.value, ctx, chosenAlias, {
+                autoJoiner: target.id === 'cps-slot-character',
+                joiner: this.directorSlots?.connectorCharacter || ' and ',
+            });
             result = { changed: true, text: applied.text, caret: applied.caret };
         } else {
             const caret = typeof target.selectionStart === 'number' ? target.selectionStart : (target.value || '').length;

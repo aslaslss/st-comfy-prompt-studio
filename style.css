@@ -19503,8 +19503,8 @@ body.cps-light-theme .cps-seed-bm-item,
     }
     .cps-char-tool-actions {
         display: grid !important;
-        grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-        gap: 6px !important;
+        grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+        gap: 4px !important;
         width: 100%;
     }
     .cps-char-tool-actions .cps-btn {
@@ -19519,6 +19519,17 @@ body.cps-light-theme .cps-seed-bm-item,
     }
     .cps-char-tool-actions .cps-btn-short {
         display: inline !important;
+    }
+}
+
+@media (max-width: 380px) {
+    .cps-char-tool-actions {
+        gap: 4px !important;
+    }
+    .cps-char-tool-actions .cps-btn {
+        font-size: 11px;
+        padding: 6px 2px;
+        gap: 3px;
     }
 }
 
@@ -19682,6 +19693,12 @@ body.cps-light-theme .cps-seed-bm-item,
     border-color: var(--cps-accent, #3b82f6);
     color: var(--cps-ink, #f8fafc);
     font-weight: 600;
+}
+.cps-cat-pill.is-disabled,
+.cps-cat-pill:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+    filter: grayscale(0.65);
 }
 .cps-cat-pill.is-nsfw {
     border-color: rgba(244, 63, 94, 0.42);
@@ -19917,6 +19934,64 @@ body.cps-light-theme .cps-seed-bm-item,
     color: var(--cps-ink-soft);
     font-size: 12px;
     line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* NSFW / 情趣 outfit filter pills */
+.cps-filter-chip.is-nsfw {
+    border-color: rgba(244, 63, 94, 0.45);
+    color: #fda4af;
+}
+
+.cps-filter-chip.is-nsfw.is-active {
+    background: #be123c;
+    border-color: #be123c;
+    color: #fff1f2;
+}
+
+.cps-overlay.cps-theme-light .cps-filter-chip.is-nsfw,
+html body.cps-light-theme .cps-dialog-overlay .cps-filter-chip.is-nsfw {
+    border-color: rgba(225, 29, 72, 0.35);
+    color: #be123c;
+}
+
+.cps-overlay.cps-theme-light .cps-filter-chip.is-nsfw.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-filter-chip.is-nsfw.is-active {
+    background: #be123c;
+    border-color: #be123c;
+    color: #fff1f2;
+}
+
+.cps-badge-race {
+    color: var(--cps-teal);
+    background: var(--cps-teal-soft);
+    border-color: transparent;
+}
+
+.cps-clothing-hits-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+
+.cps-clothing-hit {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.cps-clothing-strip-preview {
+    margin: 4px 0 0;
+    padding: 8px 10px;
+    border: 1px solid var(--cps-line-soft);
+    border-radius: 8px;
+    background: var(--cps-bg-raised);
+    color: var(--cps-ink-soft);
+    font-size: 12px;
+    line-height: 1.6;
     white-space: pre-wrap;
     word-break: break-word;
 }

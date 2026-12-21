@@ -25,15 +25,61 @@ import {
     DEFAULT_REMOTE,
     packBasename,
 } from '../packManager.js';
-import { toast, confirmDialog, promptDialog, formatDateTime } from '../uiKit.js';
+import { toast, confirmDialog, promptDialog, formatDateTime, isTouchViewport } from '../uiKit.js';
+import { parseImportText } from '../tagImport.js';
 import { htmlValue, selectedValue } from './helpers.js';
 
 export const packMethods = {
-    packTagCounts() {
+    packInstalledCount(pack) {
+        if (!pack) return 0;
+        const id = String(pack.id || '').trim();
+        const names = new Set(
+            [pack.name, pack.file, packBasename(pack)]
+                .map((value) => String(value || '').trim().toLowerCase())
+                .filter(Boolean),
+        );
+        let count = 0;
+        for (const tag of this.tags || []) {
+            if (id && String(tag?.packId || '').trim() === id) {
+                count += 1;
+                continue;
+            }
+            const pn = String(tag?.packName || '').trim().toLowerCase();
+            if (pn && names.has(pn)) count += 1;
+        }
+        return count;
+    },
+
+    packMatchedPackIds(pack) {
+        if (!pack) return [];
+        const targetId = String(pack.id || '').trim();
+        const names = new Set(
+            [pack.name, pack.file, packBasename(pack)]
+                .map((value) => String(value || '').trim().toLowerCase())
+                .filter(Boolean),
+        );
+        const ids = new Set();
+        for (const tag of this.tags || []) {
+            const pid = String(tag?.packId || '').trim();
+            const pn = String(tag?.packName || '').trim().toLowerCase();
+            const matches = (pid && pid === targetId) || (pn && names.has(pn));
+            if (matches && pid) ids.add(pid);
+        }
+        if (targetId) ids.add(targetId);
+        return [...ids];
+    },
+
+    packTagCounts(packs = null) {
         const counts = {};
         for (const tag of this.tags || []) {
             const id = String(tag?.packId || '').trim();
             if (id) counts[id] = (counts[id] || 0) + 1;
+        }
+        if (Array.isArray(packs)) {
+            for (const pack of packs) {
+                const n = this.packInstalledCount(pack);
+                if (n) counts[pack.id] = n;
+            }
         }
         return counts;
     },
@@ -78,8 +124,8 @@ export const packMethods = {
 
         const render = () => {
             if (!root.isConnected) return;
-            const counts = this.packTagCounts();
             const packs = mergedPacks();
+            const counts = this.packTagCounts(packs);
             const settings = state.mirror;
             const customDisabled = settings.mirror !== 'custom';
             const localCount = packs.filter((pack) => pack.source === 'local').length;
@@ -185,7 +231,7 @@ export const packMethods = {
                 state.mirror = { ...state.mirror, mirror: event.target.value };
                 savePackSettings({ mirror: state.mirror.mirror });
                 render();
-                if (state.mirror.mirror === 'custom') root.querySelector('#cps-pack-custom-prefix')?.focus();
+                if (state.mirror.mirror === 'custom' && !isTouchViewport()) root.querySelector('#cps-pack-custom-prefix')?.focus();
             }
         });
         render();
@@ -193,7 +239,7 @@ export const packMethods = {
 
     async installPackFlow(pack, state, render, root) {
         if (this.packBusy) return;
-        const existing = this.packTagCounts()[pack.id] || 0;
+        const existing = this.packInstalledCount(pack);
         if (existing) {
             const confirmed = await confirmDialog({
                 title: '重新安装词库包',
@@ -226,13 +272,29 @@ export const packMethods = {
                 count: `${Math.max(1, Math.round(fetched.text.length / 1024))} KB`,
             });
             await new Promise((resolve) => setTimeout(resolve, 20));
+            const fileType = pack.format || packBasename(pack).split('.').pop() || 'sql';
+            // Validate & parse BEFORE removing the old pack: a bad download/parse can never wipe the installed pack.
+            const previewParsed = parseImportText(fetched.text, { fileType });
+            const validPreviewRows = (previewParsed?.rows || []).filter((item) => {
+                const en = String(item?.en || '').trim();
+                return Boolean(en) && !/[\u3400-\u9fff]/.test(en);
+            });
+            if (!validPreviewRows.length) {
+                throw new Error('词库文件没有解析出任何有效标签，已保留当前已安装词库。');
+            }
+            const oldPackIds = this.packMatchedPackIds(pack);
             if (existing) {
-                await deleteTagsByPack(pack.id);
-                await this.removeEmptyPackCategories(pack.id, this.tags.filter((tag) => tag.packId !== pack.id));
+                for (const oldId of oldPackIds) {
+                    await deleteTagsByPack(oldId);
+                }
+                const remainingTags = (this.tags || []).filter((tag) => !oldPackIds.includes(String(tag?.packId || '').trim()));
+                for (const oldId of oldPackIds) {
+                    await this.removeEmptyPackCategories(oldId, remainingTags);
+                }
                 await this.reloadLibrary({ quiet: true, resetGrid: false });
             }
             const result = await this.importTagsFromText(fetched.text, {
-                fileType: pack.format || packBasename(pack).split('.').pop() || 'sql',
+                fileType,
                 defaultCategoryId: '',
                 categoryOverride: pack.category || pack.name || '词库包',
                 packId: pack.id,
@@ -265,7 +327,7 @@ export const packMethods = {
 
     async uninstallPackFlow(pack, render) {
         if (this.packBusy) return;
-        const existing = this.packTagCounts()[pack.id] || 0;
+        const existing = this.packInstalledCount(pack);
         if (!existing) return;
         const confirmed = await confirmDialog({
             title: '卸载词库包',
@@ -276,9 +338,16 @@ export const packMethods = {
         if (!confirmed) return;
         this.packBusy = true;
         try {
-            const deleted = await deleteTagsByPack(pack.id);
-            const remaining = (this.tags || []).filter((tag) => tag.packId !== pack.id);
-            const categoriesRemoved = await this.removeEmptyPackCategories(pack.id, remaining);
+            const oldPackIds = this.packMatchedPackIds(pack);
+            let deleted = 0;
+            for (const oldId of oldPackIds) {
+                deleted += await deleteTagsByPack(oldId);
+            }
+            const remaining = (this.tags || []).filter((tag) => !oldPackIds.includes(String(tag?.packId || '').trim()));
+            let categoriesRemoved = 0;
+            for (const oldId of oldPackIds) {
+                categoriesRemoved += await this.removeEmptyPackCategories(oldId, remaining);
+            }
             await this.reloadLibrary({ quiet: true });
             toast(`已卸载词库包「${pack.name}」：删除 ${deleted} 条标签${categoriesRemoved ? `、${categoriesRemoved} 个专属分类` : ''}。`, 'success');
         } catch (error) {

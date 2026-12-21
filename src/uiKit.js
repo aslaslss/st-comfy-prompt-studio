@@ -6,6 +6,17 @@ let modalStack = [];
 let toastStack = null;
 let toastSeq = 0;
 
+/** True on coarse-pointer / narrow touch viewports where auto-focus would pop the soft keyboard. */
+export function isTouchViewport() {
+    if (typeof window === 'undefined') return false;
+    try {
+        if (window.matchMedia?.('(pointer: coarse)')?.matches) return true;
+    } catch {
+        // ignore matchMedia quirks
+    }
+    return Number(window.innerWidth) <= 768;
+}
+
 export function escapeHtml(value) {
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -161,6 +172,7 @@ function fallbackCopy(value) {
         textarea.value = value;
         textarea.style.position = 'fixed';
         textarea.style.opacity = '0';
+        textarea.setAttribute('readonly', '');
         document.body.appendChild(textarea);
         textarea.focus();
         textarea.select();
@@ -436,6 +448,7 @@ export function promptDialog({
         modal.footer.appendChild(actions);
         modal.footer.hidden = false;
         requestAnimationFrame(() => {
+            if (isTouchViewport()) return;
             input.focus();
             if (!multiline) input.select?.();
         });

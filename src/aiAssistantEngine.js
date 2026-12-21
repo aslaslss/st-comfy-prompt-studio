@@ -116,7 +116,7 @@ function tokenizeQuery(query) {
  * of tags into the prompt, plus a compact category directory summary.
  */
 export function retrieveLocalTags(query, tags = [], categories = [], { limit = 80, categoryFilter = '' } = {}) {
-    const cap = Math.max(10, Math.min(120, Number(limit) || 80));
+    const cap = Math.max(10, Math.min(500, Number(limit) || 80));
     const catMap = new Map((categories || []).map((c) => [c.id, clean(c.name) || '未分类']));
     const catCounts = new Map();
     for (const t of tags || []) {

@@ -51,6 +51,8 @@ import {
     OUTFIT_PARTS,
     OUTFIT_PART_IDS,
     CHARACTER_GENDERS,
+    CHARACTER_RACE_CATEGORIES,
+    CHARACTER_NONHUMAN_RACE_IDS,
     genderLabel,
     normalizeGender,
     normalizeCharacter,
@@ -164,8 +166,8 @@ export const extractWizardMethods = {
                 tagCategoryId: 'all',
                 tagShowBulkCats: false,
                 tagRandomCount: 50,
-                tagTargetPerType: 5,
-                manualBatches: Number.isFinite(Number(prefs.manualBatches)) ? Math.max(0, Math.min(10, Math.round(Number(prefs.manualBatches)))) : 0,
+                tagTargetPerType: Number.isFinite(Number(prefs.tagTargetPerType)) ? Math.max(1, Math.min(100, Math.round(Number(prefs.tagTargetPerType)))) : 5,
+                manualBatches: Number.isFinite(Number(prefs.manualBatches)) ? Math.max(0, Math.min(25, Math.round(Number(prefs.manualBatches)))) : 0,
                 manualTagLimit: Number.isFinite(Number(prefs.manualTagLimit)) ? Number(prefs.manualTagLimit) : 0,
                 tagPickedIds: new Set(),
                 tagPresetId: '',
@@ -492,7 +494,8 @@ export const extractWizardMethods = {
             tagAvoidOverused: dedupMode !== 'off',
             tagDedupMode: dedupMode,
             tagHideScanned: state.tagHideScanned === true,
-            manualBatches: Number.isFinite(Number(state.manualBatches)) ? Math.max(0, Math.min(10, Math.round(Number(state.manualBatches)))) : 0,
+            tagTargetPerType: Number.isFinite(Number(state.tagTargetPerType)) ? Math.max(1, Math.min(100, Math.round(Number(state.tagTargetPerType)))) : 5,
+            manualBatches: Number.isFinite(Number(state.manualBatches)) ? Math.max(0, Math.min(25, Math.round(Number(state.manualBatches)))) : 0,
             manualTagLimit: Number.isFinite(Number(state.manualTagLimit)) ? Number(state.manualTagLimit) : 0,
             jailbreakEnabled: state.jailbreakEnabled !== false,
             jailbreakPresetId: ['standard_nsfw', 'strong_override', 'custom'].includes(state.jailbreakPresetId) ? state.jailbreakPresetId : 'standard_nsfw',
@@ -802,7 +805,7 @@ export const extractWizardMethods = {
             const buckets = this.extractTagBuckets(state);
             const activeCatId = state.tagCategoryId || 'all';
             const catPills = this.extractTagCatPillsHtml(state, buckets);
-            const randN = Math.max(1, Math.min(2000, Math.round(Number(state.tagRandomCount) || 50)));
+            const randN = Math.max(1, Math.min(5000, Math.round(Number(state.tagRandomCount) || 50)));
             const randQuickChips = [30, 50, 100, 200].map((n) => `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs ${randN === n ? 'is-active' : ''}" data-xaction="tag-cat-rand-preset" data-count="${n}">${n}</button>`).join('');
             const activeBucket = buckets.find((b) => b.id === activeCatId);
             const catScopeLabel = activeBucket ? `「${activeBucket.name}」` : '当前筛选';
@@ -818,7 +821,7 @@ export const extractWizardMethods = {
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-xaction="tag-cat-pick-rand"><i class="fa-solid fa-dice"></i>本类随机抽 ${randN} 个</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="tag-all-cats-pick-rand" title="从除超大杂项外的每个常规分类各随机抽 ${randN} 个"><i class="fa-solid fa-layer-group"></i>各分类抽 ${randN} 个</button>
                         <span class="cps-x-rand-presets">${randQuickChips}</span>
-                        <input type="number" min="1" max="2000" step="10" class="cps-input cps-input-sm cps-rand-num" data-xfield="tag-rand-count" value="${randN}" aria-label="本类随机抽取数量">
+                        <input type="number" min="1" max="5000" step="10" class="cps-input cps-input-sm cps-rand-num" data-xfield="tag-rand-count" value="${randN}" aria-label="本类随机抽取数量">
                         <label class="cps-inline-field cps-x-dedup-mode-field" title="避重模式：软降权保留百搭词 / 跳过已用过或已扫过的 Tag / 完全不避重">
                             <span>避重</span>
                             <select class="cps-input cps-select cps-select-sm" data-xfield="tag-dedup-mode" aria-label="Tag 避重模式">
@@ -1105,7 +1108,7 @@ export const extractWizardMethods = {
     extractBatchPlan(state) {
         const mode = normalizeExtractMode(state.mode);
         const types = normalizeExtractTypes(state.types, { mode });
-        const targetPerType = Math.max(1, Math.min(20, Math.round(Number(state.tagTargetPerType) || 5)));
+        const targetPerType = Math.max(1, Math.min(100, Math.round(Number(state.tagTargetPerType) || 5)));
         const pickedCount = state.source === 'tags' && state.tagSourceMode === 'library' ? (state.tagPickedIds?.size || 0) : 0;
         const tagCount = state.source === 'tags'
             ? (pickedCount || this.extractTagSourceText(state).split(/[,，\n]/).filter((s) => s.trim()).length)
@@ -1131,10 +1134,10 @@ export const extractWizardMethods = {
         const base = p.useBatched
             ? `${modeLabel}分 ${p.batches} 批（每批约 ${p.perBatch} 套 / 每批词池 ${p.batchTagLimit} 个 Tag，反换皮防重）`
             : `${modeLabel}单批直接生成（每批词池 ${p.batchTagLimit} 个 Tag，支持核心指纹反换皮防重）`;
-        const allNote = info.pickedCount > 0 && info.pickedCount <= p.batchTagLimit
-            ? ` · 每批基于全部 ${info.pickedCount} 个已选 Tag 搭配`
+        const poolNote = info.tagCount > 0
+            ? ` · 当前共选 ${info.tagCount} 个 Tag，每批实际送入 ${Math.min(info.tagCount, p.batchTagLimit)} 个`
             : '';
-        return `${base}${allNote}`;
+        return `${base}${poolNote}`;
     },
 
     extractConfigHtml(state) {
@@ -1179,18 +1182,18 @@ export const extractWizardMethods = {
             const active = state.attachRecent ? attachCount === count : count === 0;
             return `<button type="button" class="cps-attach-chip ${active ? 'is-active' : ''}" data-xaction="attach-count" data-value="${count}" aria-pressed="${active ? 'true' : 'false'}">${count === 0 ? '不附带' : `${count}条`}</button>`;
         }).join('');
-        const targetPerType = Math.max(1, Math.min(20, Math.round(Number(state.tagTargetPerType) || 5)));
-        const targetChips = [3, 5, 8, 12].map((count) => {
+        const targetPerType = Math.max(1, Math.min(100, Math.round(Number(state.tagTargetPerType) || 5)));
+        const targetChips = [3, 5, 10, 20, 30, 50].map((count) => {
             const active = targetPerType === count;
             return `<button type="button" class="cps-attach-chip ${active ? 'is-active' : ''}" data-xaction="extract-target-per-type" data-value="${count}" aria-pressed="${active ? 'true' : 'false'}">${count}套</button>`;
         }).join('');
         const batchInfo = state.source === 'tags' ? this.extractBatchPlan(state) : { plan: null, pickedCount: 0 };
         const batchPlan = batchInfo.plan;
-        const manualBatches = Math.max(0, Math.min(10, Math.round(Number(state.manualBatches) || 0)));
+        const manualBatches = Math.max(0, Math.min(25, Math.round(Number(state.manualBatches) || 0)));
         const manualTagLimit = Number.isFinite(Number(state.manualTagLimit)) ? Number(state.manualTagLimit) : 0;
         const batchChipDefs = [[0, '自动'], [1, '1批(单批)'], [2, '2批'], [3, '3批'], [4, '4批'], [5, '5批']];
         const batchChips = batchChipDefs.map(([value, label]) => `<button type="button" class="cps-batch-chip ${manualBatches === value ? 'is-active' : ''}" data-xaction="extract-batch-preset" data-value="${value}" aria-pressed="${manualBatches === value ? 'true' : 'false'}">${label}</button>`).join('');
-        const limitOptions = [[0, '自动'], [80, '80'], [120, '120'], [200, '200'], [300, '300'], [-1, '全部已选']];
+        const limitOptions = [[0, '自动'], [120, '120'], [300, '300'], [500, '500'], [1000, '1000'], [2000, '2000'], [5000, '5000'], [-1, '全部已选（不截断）']];
         const extraLimitOption = manualTagLimit > 0 && !limitOptions.some(([v]) => v === manualTagLimit)
             ? `<option value="${manualTagLimit}" selected>${manualTagLimit}</option>`
             : '';
@@ -1200,13 +1203,13 @@ export const extractWizardMethods = {
             ? `<div class="cps-extract-config-row cps-extract-target-row">
                     <span class="cps-extract-config-label">每类计划生成</span>
                     <div class="cps-attach-chips" role="group" aria-label="每类计划生成数量">${targetChips}</div>
-                    <div class="cps-inline-field cps-attach-num"><span>数量</span><input type="number" min="1" max="20" step="1" class="cps-input cps-input-sm" data-xfield="target-per-type" value="${targetPerType}" aria-label="每类计划生成数量"></div>
+                    <div class="cps-inline-field cps-attach-num"><span>数量</span><input type="number" min="1" max="100" step="1" class="cps-input cps-input-sm" data-xfield="target-per-type" value="${targetPerType}" aria-label="每类计划生成数量"></div>
                     <span class="cps-meta cps-extract-batch-hint">${htmlValue(this.extractBatchHintText(state, batchPlan))}</span>
                 </div>
                 <div class="cps-extract-config-row cps-extract-batch-row" role="group" aria-label="Tag 分批策略">
                     <span class="cps-extract-config-label">分批策略</span>
                     <div class="cps-batch-chips" role="group" aria-label="手动分批数快捷选择">${batchChips}</div>
-                    <div class="cps-inline-field cps-attach-num"><span>批数</span><input type="number" min="0" max="10" step="1" class="cps-input cps-input-sm" data-xfield="manual-batches" value="${manualBatches}" placeholder="自动" aria-label="手动分批数（0 为自动，1~10 强制分批）" title="0 为自动分批；1 强制单批直出；2~10 严格拆分为对应批数"></div>
+                    <div class="cps-inline-field cps-attach-num"><span>批数</span><input type="number" min="0" max="25" step="1" class="cps-input cps-input-sm" data-xfield="manual-batches" value="${manualBatches}" placeholder="自动" aria-label="手动分批数（0 为自动，1~25 强制分批）" title="0 为自动分批；1 强制单批直出；2~25 严格拆分为对应批数"></div>
                     <label class="cps-inline-field cps-batch-limit-field" title="每批发送给模型的 Tag 词池上限；「全部已选」不截断">
                         <span>每批词池</span>
                         <select class="cps-input cps-select cps-select-sm" data-xfield="manual-tag-limit" aria-label="每批词池上限">${limitSelectOptions}</select>
@@ -1239,14 +1242,34 @@ export const extractWizardMethods = {
                     <span class="cps-meta cps-extract-mode-hint">${htmlValue(modeHint)}</span>
                 </div>
                 ${(() => {
-                    if (!typeSet.has('action') && !typeSet.has('scene')) return '';
+                    if (!typeSet.has('action') && !typeSet.has('scene') && !typeSet.has('outfit') && !typeSet.has('outfitCombo') && !typeSet.has('character')) return '';
                     const modeDefs = [['auto', '🧠 智能自动'], ['even', '⚖️ 各类平均'], ['custom', '🎯 自选分类']];
                     const scopeDefs = [['all', '全部'], ['solo', '仅单人'], ['multi', '仅多人']];
+                    const charRow = typeSet.has('character')
+                        ? `<div class="cps-cat-plan-row">
+                                <span class="cps-cat-plan-tag">人物</span>
+                                <div class="cps-dedup-preset-seg">${modeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.charRaceMode === id ? 'is-active' : ''}" data-xaction="char-race-mode" data-value="${id}" aria-pressed="${categoryPlan.charRaceMode === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
+                                <label class="cps-check cps-check-compact cps-cat-nsfw-check"><input type="checkbox" data-xcheck="char-exclude-nonhuman" ${categoryPlan.charExcludeNonhuman ? 'checked' : ''}><span>🚫 去除异种（仅人类）</span></label>
+                                ${categoryPlan.charRaceMode === 'custom' ? `<div class="cps-cat-pill-row">${CHARACTER_RACE_CATEGORIES.map((c) => {
+                                    const disabled = categoryPlan.charExcludeNonhuman && CHARACTER_NONHUMAN_RACE_IDS.includes(c.id);
+                                    const active = !disabled && categoryPlan.charCustomRaces.includes(c.id);
+                                    return `<button type="button" class="cps-cat-pill ${active ? 'is-active' : ''} ${disabled ? 'is-disabled' : ''}" data-xaction="char-custom-race" data-value="${c.id}" aria-pressed="${active ? 'true' : 'false'}" ${disabled ? 'disabled' : ''}>${htmlValue(c.label)}</button>`;
+                                }).join('')}</div>` : ''}
+                            </div>`
+                        : '';
+                    const outfitRow = (typeSet.has('outfit') || typeSet.has('outfitCombo'))
+                        ? `<div class="cps-cat-plan-row">
+                                <span class="cps-cat-plan-tag">服装</span>
+                                <div class="cps-dedup-preset-seg">${modeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.outfitCatMode === id ? 'is-active' : ''}" data-xaction="outfit-cat-mode" data-value="${id}" aria-pressed="${categoryPlan.outfitCatMode === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
+                                ${categoryPlan.outfitCatMode !== 'custom' ? `<label class="cps-check cps-check-compact cps-cat-nsfw-check"><input type="checkbox" data-xcheck="outfit-cat-nsfw" ${categoryPlan.outfitCatIncludeNsfw ? 'checked' : ''}><span>含 NSFW / 情趣服装</span></label>` : ''}
+                                ${categoryPlan.outfitCatMode === 'custom' ? `<div class="cps-cat-pill-row">${OUTFIT_PARTS.map((c) => `<button type="button" class="cps-cat-pill ${c.id === 'nsfw' ? 'is-nsfw' : ''} ${categoryPlan.outfitCustomCats.includes(c.id) ? 'is-active' : ''}" data-xaction="outfit-custom-cat" data-value="${c.id}" aria-pressed="${categoryPlan.outfitCustomCats.includes(c.id) ? 'true' : 'false'}">${htmlValue(c.label)}</button>`).join('')}</div>` : ''}
+                            </div>`
+                        : '';
                     const poseRow = typeSet.has('action')
                         ? `<div class="cps-cat-plan-row">
                                 <span class="cps-cat-plan-tag">动作</span>
                                 <div class="cps-dedup-preset-seg">${modeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.poseCatMode === id ? 'is-active' : ''}" data-xaction="pose-cat-mode" data-value="${id}" aria-pressed="${categoryPlan.poseCatMode === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
-                                <span class="cps-cat-plan-tag cps-cat-plan-tag-sub" title="单人主体含 NSFW 侍奉动作豁免">人数</span>
+                                <span class="cps-cat-plan-tag cps-cat-plan-tag-sub" title="按动作实际参与人数筛选（单人 / 多人，NSFW 同样按实际人数区分）">人数</span>
                                 <div class="cps-dedup-preset-seg">${scopeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.poseActorScopeFilter === id ? 'is-active' : ''}" data-xaction="pose-actor-scope" data-value="${id}" aria-pressed="${categoryPlan.poseActorScopeFilter === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
                                 ${categoryPlan.poseCatMode !== 'custom' ? `<label class="cps-check cps-check-compact cps-cat-nsfw-check"><input type="checkbox" data-xcheck="pose-cat-nsfw" ${categoryPlan.poseCatIncludeNsfw ? 'checked' : ''}><span>含 NSFW 动作</span></label>` : ''}
                                 ${categoryPlan.poseCatMode === 'custom' ? `<div class="cps-cat-pill-row">${POSE_CATEGORY_DEFS.map((c) => `<button type="button" class="cps-cat-pill ${c.id === 'nsfw' ? 'is-nsfw' : ''} ${categoryPlan.poseCustomCats.includes(c.id) ? 'is-active' : ''}" data-xaction="pose-custom-cat" data-value="${c.id}" aria-pressed="${categoryPlan.poseCustomCats.includes(c.id) ? 'true' : 'false'}">${htmlValue(c.label)}</button>`).join('')}</div>` : ''}
@@ -1261,7 +1284,7 @@ export const extractWizardMethods = {
                         : '';
                     return `<div class="cps-extract-config-row cps-cat-plan-box" role="group" aria-label="动作与场景子分类分配">
                         <span class="cps-extract-config-label">子分类分配</span>
-                        <div class="cps-cat-plan-rows">${poseRow}${sceneRow}</div>
+                        <div class="cps-cat-plan-rows">${charRow}${outfitRow}${poseRow}${sceneRow}</div>
                     </div>`;
                 })()}
                 ${targetRowHtml}
@@ -1622,6 +1645,7 @@ export const extractWizardMethods = {
                         <label class="cps-check"><input type="checkbox" data-xcheck="char" data-index="${ci}" ${character.checked === false ? '' : 'checked'}><span>入库此角色</span></label>
                         <input class="cps-input cps-input-sm" data-xfield="char:${ci}:name" value="${htmlValue(character.name)}" aria-label="角色名">
                         <select class="cps-input cps-select cps-select-sm" data-xfield="char:${ci}:gender" aria-label="性别">${CHARACTER_GENDERS.map((item) => `<option value="${item.id}" ${selectedValue(character.gender, item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
+                        <select class="cps-input cps-select cps-select-sm" data-xfield="char:${ci}:raceCategory" aria-label="族裔分类">${CHARACTER_RACE_CATEGORIES.map((item) => `<option value="${item.id}" ${selectedValue(character.raceCategory || 'other', item.id)}>${htmlValue(item.label)}</option>`).join('')}</select>
                         ${character.dupReason ? `<span class="cps-badge cps-badge-warn cps-badge-exists" title="${htmlValue(character.dupReason)}">批内重复</span>` : (exists ? '<span class="cps-badge cps-badge-warn cps-badge-exists">已存在</span>' : '')}
                     </div>
                     ${strategyRow}
@@ -1651,6 +1675,7 @@ export const extractWizardMethods = {
                         <label class="cps-check"><input type="checkbox" data-xcheck="oc" data-index="${i}" ${combo.checked === false ? '' : 'checked'}><span>入库</span></label>
                         <input class="cps-input cps-input-sm" data-xfield="oc:${i}:name" value="${htmlValue(combo.name)}" aria-label="服装搭配名">
                         <select class="cps-input cps-select cps-select-sm" data-xfield="oc:${i}:style" aria-label="风格">${EXTRACT_STYLES.map((style) => `<option value="${style.id}" ${selectedValue(combo.style, style.id)}>${htmlValue(style.short)}</option>`).join('')}</select>
+                        <select class="cps-input cps-select cps-select-sm" data-xfield="oc:${i}:category" aria-label="服装搭配分类"><option value="regular" ${selectedValue(combo.category === 'nsfw' ? 'nsfw' : 'regular', 'regular')}>常规搭配</option><option value="nsfw" ${selectedValue(combo.category === 'nsfw' ? 'nsfw' : 'regular', 'nsfw')}>NSFW·情趣</option></select>
                         ${combo.sourceCharacterName ? `<span class="cps-outfit-source">来源：${htmlValue(combo.sourceCharacterName)}</span>` : ''}
                         ${renderDupTag(combo)}
                     </div>
@@ -1727,7 +1752,7 @@ export const extractWizardMethods = {
         if (!modal) return;
         const hintEl = modal.body.querySelector('.cps-extract-batch-hint');
         if (hintEl) hintEl.textContent = this.extractBatchHintText(state);
-        const manual = Math.max(0, Math.min(10, Math.round(Number(state.manualBatches) || 0)));
+        const manual = Math.max(0, Math.min(25, Math.round(Number(state.manualBatches) || 0)));
         modal.body.querySelectorAll('[data-xaction="extract-batch-preset"]').forEach((btn) => {
             const active = Number(btn.dataset.value) === manual;
             btn.classList.toggle('is-active', active);
@@ -1751,7 +1776,7 @@ export const extractWizardMethods = {
             const raw = String(target.value ?? '').trim();
             if (!commit && raw === '') return;
             const parsed = raw === '' ? 0 : Number(raw);
-            const clamped = Number.isFinite(parsed) ? Math.max(0, Math.min(10, Math.round(parsed))) : 0;
+            const clamped = Number.isFinite(parsed) ? Math.max(0, Math.min(25, Math.round(parsed))) : 0;
             state.manualBatches = clamped;
             if (commit && target.tagName === 'INPUT') target.value = String(clamped);
             this.persistExtractPrefs(state);
@@ -1764,7 +1789,7 @@ export const extractWizardMethods = {
             const raw = Number(target.value);
             let limit = 0;
             if (Number.isFinite(raw) && raw !== 0) {
-                limit = raw < 0 ? -1 : Math.max(40, Math.min(300, Math.round(raw)));
+                limit = raw < 0 ? -1 : Math.max(40, Math.min(20000, Math.round(raw)));
             }
             state.manualTagLimit = limit;
             this.persistExtractPrefs(state);
@@ -1802,7 +1827,7 @@ export const extractWizardMethods = {
             const rawStr = String(target.value ?? '').trim();
             if (!commit && rawStr === '') return;
             const raw = rawStr === '' ? 50 : Number(rawStr);
-            const n = Number.isFinite(raw) ? Math.max(1, Math.min(2000, Math.round(raw))) : 50;
+            const n = Number.isFinite(raw) ? Math.max(1, Math.min(5000, Math.round(raw))) : 50;
             state.tagRandomCount = n;
             if (commit && target.tagName === 'INPUT') target.value = String(n);
             const body = state.modal?.body;
@@ -1825,7 +1850,7 @@ export const extractWizardMethods = {
             const rawStr = String(target.value ?? '').trim();
             if (!commit && rawStr === '') return;
             const raw = rawStr === '' ? 5 : Number(rawStr);
-            const n = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.round(raw))) : 5;
+            const n = Number.isFinite(raw) ? Math.max(1, Math.min(100, Math.round(raw))) : 5;
             state.tagTargetPerType = n;
             if (commit && target.tagName === 'INPUT') target.value = String(n);
             const body = state.modal?.body;
@@ -2042,6 +2067,20 @@ export const extractWizardMethods = {
             this.renderExtractConfig(state);
             return;
         }
+        if (kind === 'outfit-cat-nsfw') {
+            state.outfitCatIncludeNsfw = Boolean(target.checked);
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractConfig(state);
+            return;
+        }
+        if (kind === 'char-exclude-nonhuman') {
+            state.charExcludeNonhuman = Boolean(target.checked);
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractConfig(state);
+            return;
+        }
         if (kind === 'attach-recent') {
             state.attachRecent = Boolean(target.checked);
             if (state.attachRecent && (!Number(state.attachCount) || Number(state.attachCount) < 1)) state.attachCount = 3;
@@ -2122,6 +2161,7 @@ export const extractWizardMethods = {
             if (ch.exists || ch.dupReason) {
                 ch.checked = !enabled;
                 if (enabled) ch.strategy = 'skip';
+                else if (ch.dupReason && ch.existsInLib === false) ch.strategy = 'new';
             }
             for (const o of ch.outfits || []) {
                 if (o.dup) {
@@ -2422,16 +2462,20 @@ export const extractWizardMethods = {
                 toast(rawList.length && excluded > 0 ? this.extractTagShortageMessage() : '当前筛选下没有可勾选的 Tag。', 'info');
                 return;
             }
-            const cap = 500;
+            const cap = 20000;
             const toAdd = list.slice(0, cap);
             for (const tag of toAdd) state.tagPickedIds.add(tag.id);
             if (excluded > 0) toast(`已自动跳过 ${excluded} 个${mode === 'skip_used' ? '已用过' : '已扫过'} Tag。`, 'info');
-            else if (list.length > cap) toast(`本类共 ${list.length} 个标签，已优先勾选前 ${cap} 个，或使用「本类随机抽 N 个」。`, 'info');
+            if (state.tagPickedIds.size > 2000) {
+                toast(`已全选当前筛选下 ${toAdd.length} 个 Tag，当前共选 ${state.tagPickedIds.size} 个；词池较大时可配合「每批词池」上限或分批提取。`, 'info');
+            } else if (list.length > cap) {
+                toast(`本类共 ${list.length} 个标签，已勾选前 ${cap} 个。`, 'info');
+            }
             this.renderExtractModal(state);
             return;
         }
         if (action === 'tag-cat-rand-preset') {
-            const n = Math.max(1, Math.min(2000, Math.round(Number(btn.dataset.count) || 50)));
+            const n = Math.max(1, Math.min(5000, Math.round(Number(btn.dataset.count) || 50)));
             state.tagRandomCount = n;
             const bodyEl = state.modal?.body;
             if (bodyEl) {
@@ -2450,7 +2494,7 @@ export const extractWizardMethods = {
             return;
         }
         if (action === 'tag-cat-pick-rand') {
-            const n = Math.max(1, Math.min(2000, Math.round(Number(state.tagRandomCount) || 50)));
+            const n = Math.max(1, Math.min(5000, Math.round(Number(state.tagRandomCount) || 50)));
             const rawList = this.filteredTagLibrary(state);
             const { list, excluded, mode } = this.filterTagPoolByDedupMode(state, rawList);
             if (!(state.tagPickedIds instanceof Set)) state.tagPickedIds = new Set();
@@ -2475,7 +2519,7 @@ export const extractWizardMethods = {
             return;
         }
         if (action === 'tag-all-cats-pick-rand') {
-            const n = Math.max(1, Math.min(2000, Math.round(Number(state.tagRandomCount) || 50)));
+            const n = Math.max(1, Math.min(5000, Math.round(Number(state.tagRandomCount) || 50)));
             const buckets = this.extractTagBuckets(state).filter((b) => !b.isBulk && b.tags.length > 0);
             if (!buckets.length) {
                 toast('没有可抽取的常规标签分类。', 'warning');
@@ -2533,7 +2577,7 @@ export const extractWizardMethods = {
             return;
         }
         if (action === 'extract-batch-preset') {
-            const value = Math.max(0, Math.min(10, Math.round(Number(btn.dataset.value) || 0)));
+            const value = Math.max(0, Math.min(25, Math.round(Number(btn.dataset.value) || 0)));
             state.manualBatches = value;
             this.persistExtractPrefs(state);
             this.renderExtractConfig(state);
@@ -2555,8 +2599,9 @@ export const extractWizardMethods = {
             return;
         }
         if (action === 'extract-target-per-type') {
-            const n = Math.max(1, Math.min(20, Math.round(Number(btn.dataset.value) || 5)));
+            const n = Math.max(1, Math.min(100, Math.round(Number(btn.dataset.value) || 5)));
             state.tagTargetPerType = n;
+            this.persistExtractPrefs(state);
             this.renderExtractConfig(state);
             return;
         }
@@ -2710,6 +2755,20 @@ export const extractWizardMethods = {
             this.renderExtractConfig(state);
             return;
         }
+        if (action === 'outfit-cat-mode') {
+            state.outfitCatMode = ['auto', 'even', 'custom'].includes(btn.dataset.value) ? btn.dataset.value : 'auto';
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractConfig(state);
+            return;
+        }
+        if (action === 'char-race-mode') {
+            state.charRaceMode = ['auto', 'even', 'custom'].includes(btn.dataset.value) ? btn.dataset.value : 'auto';
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractConfig(state);
+            return;
+        }
         if (action === 'pose-actor-scope') {
             state.poseActorScopeFilter = ['all', 'solo', 'multi'].includes(btn.dataset.value) ? btn.dataset.value : 'all';
             state.systemPromptOverride = '';
@@ -2733,6 +2792,35 @@ export const extractWizardMethods = {
                 cur.add(val);
             }
             state.poseCustomCats = Array.from(cur);
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractConfig(state);
+            return;
+        }
+        if (action === 'outfit-custom-cat') {
+            const val = String(btn.dataset.value || '');
+            const cur = new Set(normalizeCategoryPlan(state).outfitCustomCats);
+            if (cur.has(val)) {
+                if (cur.size > 1) cur.delete(val);
+            } else if (OUTFIT_PARTS.some((c) => c.id === val)) {
+                cur.add(val);
+            }
+            state.outfitCustomCats = Array.from(cur);
+            state.systemPromptOverride = '';
+            this.persistExtractPrefs(state);
+            this.renderExtractConfig(state);
+            return;
+        }
+        if (action === 'char-custom-race') {
+            const val = String(btn.dataset.value || '');
+            if (CHARACTER_NONHUMAN_RACE_IDS.includes(val) && normalizeCategoryPlan(state).charExcludeNonhuman) return;
+            const cur = new Set(normalizeCategoryPlan(state).charCustomRaces);
+            if (cur.has(val)) {
+                if (cur.size > 1) cur.delete(val);
+            } else if (CHARACTER_RACE_CATEGORIES.some((c) => c.id === val)) {
+                cur.add(val);
+            }
+            state.charCustomRaces = Array.from(cur);
             state.systemPromptOverride = '';
             this.persistExtractPrefs(state);
             this.renderExtractConfig(state);
@@ -2886,7 +2974,7 @@ export const extractWizardMethods = {
         const catalog = this.extractOutfitCatalog(rows.map((row) => row.name), mode, types);
         const isTagLibraryBatch = state.source === 'tags' && state.tagSourceMode === 'library';
         const selectedTagObjs = isTagLibraryBatch ? this.collectSelectedTagsForBatch(state) : [];
-        const targetPerType = Math.max(1, Math.min(20, Math.round(Number(state.tagTargetPerType) || 5)));
+        const targetPerType = Math.max(1, Math.min(100, Math.round(Number(state.tagTargetPerType) || 5)));
         const batchPlan = isTagLibraryBatch
             ? planTagBatchExtraction({
                 tagCount: selectedTagObjs.length,
@@ -2939,7 +3027,7 @@ export const extractWizardMethods = {
                 const perBatch = batchPlan.useBatched ? batchPlan.perBatch : targetPerType;
                 state.lastBatchMeta = { totalBatches, perBatch };
                 const extractTimeoutMs = Math.max(180000, (Number(cfg.timeoutSec) || 180) * 1000);
-                const extractMaxTokens = Math.max(8192, Number(cfg.maxTokens) || 8192);
+                const extractMaxTokens = Math.min(32768, Math.max(8192, perBatch * Math.max(1, types.length) * 900, Number(cfg.maxTokens) || 8192));
                 for (let b = 1; b <= totalBatches; b += 1) {
                     if (state.batchAbortRequested || this.extractSession !== state) break;
                     const producedSoFar = accumulated.characters.length + accumulated.outfits.length
@@ -2960,6 +3048,7 @@ export const extractWizardMethods = {
                         avoidOverused: tagDedupMode === 'soft',
                         categories: this.categories || [],
                         types,
+                        excludeNonhuman: types.includes('character') && normalizeCategoryPlan(state).charExcludeNonhuman,
                     });
                     const rawSystemPrompt = String(state.systemPromptOverride || '').trim()
                         || buildTagBatchSystemPrompt({
@@ -3005,9 +3094,6 @@ export const extractWizardMethods = {
                             hooks: this.aiHooks(),
                         });
                         if (this.extractSession !== state) return;
-                        // v1.12.0: mark sampled tags as scanned once the request truly succeeded (never on failure).
-                        state.tagUsageLedger = recordScannedTags(state.tagUsageLedger, sampledTags);
-                        await setMeta('tagUsageLedger', state.tagUsageLedger).catch(() => {});
                         const parsed = parseExtractionResponse(raw, { mode, types });
                         const batchItems = [
                             ...(parsed.characters || []),
@@ -3025,6 +3111,15 @@ export const extractWizardMethods = {
                             }
                             const tokens = extractConsumedTagTokens(item);
                             for (const tok of tokens) consumedTagSet.add(tok);
+                        }
+                        // Large pools (>300 tags): only mark actually referenced sourceTags as scanned,
+                        // so sending 3,000 tags never marks the whole library as scanned.
+                        const scannedBatch = sampledTags.length > 300
+                            ? Array.from(new Set(batchItems.flatMap((item) => (Array.isArray(item?.sourceTags) ? item.sourceTags : []))))
+                            : sampledTags;
+                        if (scannedBatch.length) {
+                            state.tagUsageLedger = recordScannedTags(state.tagUsageLedger, scannedBatch);
+                            await setMeta('tagUsageLedger', state.tagUsageLedger).catch(() => {});
                         }
                         accumulated.characters.push(...(parsed.characters || []));
                         accumulated.outfits.push(...(parsed.outfits || []));
@@ -3078,7 +3173,7 @@ export const extractWizardMethods = {
                     systemPrompt,
                     userPrompt,
                     temperature: 0.2,
-                    maxTokens: Math.max(8192, Number(cfg.maxTokens) || 8192),
+                    maxTokens: Math.min(32768, Math.max(8192, (Number(state.tagTargetPerType) || 5) * Math.max(1, types.length) * 900, Number(cfg.maxTokens) || 8192)),
                     timeoutMs: Math.max(180000, (Number(cfg.timeoutSec) || 180) * 1000),
                     sendSafetySettings: Boolean(state.sendGeminiSafetyNone !== false),
                     taskName: '智能提取预设',
@@ -3150,11 +3245,11 @@ export const extractWizardMethods = {
                 if (!hit && wantOutfit) seenOutfits.push(normalizeOutfit(enriched));
                 return {
                     ...enriched,
-                    checked: hit && (autoRemoveDups || isTagSource) ? false : true,
+                    checked: hit && autoRemoveDups ? false : true,
                     dupLevel: hit ? 'red' : 'green',
                     dup: dupInfo(hit),
                     dupReason: hit && typeof hit.reason === 'string' && hit.reason.startsWith('🔴') ? hit.reason : '',
-                    strategy: hit ? 'skip' : 'import',
+                    strategy: hit && autoRemoveDups ? 'skip' : 'import',
                     diffOpen: false,
                     parts: (outfit.parts || []).map((part) => {
                         const partSig = normalizeDedupSig('outfit', part?.dedupSig) || extractHeuristicDedupSig('outfit', part);
@@ -3163,10 +3258,10 @@ export const extractWizardMethods = {
                         if (!partHit && wantOutfit) seenOutfits.push(normalizeOutfit(partEnriched));
                         return {
                             ...partEnriched,
-                            checked: partHit && (autoRemoveDups || isTagSource) ? false : true,
+                            checked: partHit && autoRemoveDups ? false : true,
                             dupLevel: partHit ? 'red' : 'green',
                             dup: dupInfo(partHit),
-                            strategy: partHit ? 'skip' : 'import',
+                            strategy: partHit && autoRemoveDups ? 'skip' : 'import',
                             diffOpen: false,
                         };
                     }),
@@ -3211,14 +3306,16 @@ export const extractWizardMethods = {
                     }
                 }
                 const exists = existsInLib || Boolean(dupReason);
+                const batchOnlyDup = !existsInLib && Boolean(dupReason);
                 return {
                     ...enrichedChar,
-                    checked: exists && (autoRemoveDups || isTagSource) ? false : true,
+                    existsInLib,
+                    checked: exists && autoRemoveDups ? false : true,
                     dupLevel: exists ? 'red' : 'green',
                     exists,
                     dupReason,
                     matchedSig,
-                    strategy: exists ? 'skip' : 'new',
+                    strategy: batchOnlyDup && !autoRemoveDups ? 'new' : (exists ? 'skip' : 'new'),
                     outfits: wantOutfit ? (character.outfits || []).map(markOutfit) : [],
                 };
             });
@@ -3347,7 +3444,7 @@ export const extractWizardMethods = {
         let addedCount = 0;
         try {
             const extractTimeoutMs = Math.max(180000, (Number(cfg.timeoutSec) || 180) * 1000);
-            const extractMaxTokens = Math.max(8192, Number(cfg.maxTokens) || 8192);
+            const extractMaxTokens = Math.min(32768, Math.max(8192, perBatch * Math.max(1, types.length) * 900, Number(cfg.maxTokens) || 8192));
             for (const entry of queue) {
                 if (state.batchAbortRequested || this.extractSession !== state) {
                     stillFailed.push(entry);
@@ -3397,8 +3494,6 @@ export const extractWizardMethods = {
                         hooks: this.aiHooks(),
                     });
                     if (this.extractSession !== state) return;
-                    state.tagUsageLedger = recordScannedTags(state.tagUsageLedger, sampledTags);
-                    await setMeta('tagUsageLedger', state.tagUsageLedger).catch(() => {});
                     const parsed = parseExtractionResponse(raw, { mode, types });
                     const newItems = [
                         ...(parsed.characters || []),
@@ -3414,6 +3509,13 @@ export const extractWizardMethods = {
                             const matched = matchSourceTagsFromPrompt(item, sampledTags);
                             if (matched.length) item.sourceTags = matched;
                         }
+                    }
+                    const scannedBatch = sampledTags.length > 300
+                        ? Array.from(new Set(newItems.flatMap((item) => (Array.isArray(item?.sourceTags) ? item.sourceTags : []))))
+                        : sampledTags;
+                    if (scannedBatch.length) {
+                        state.tagUsageLedger = recordScannedTags(state.tagUsageLedger, scannedBatch);
+                        await setMeta('tagUsageLedger', state.tagUsageLedger).catch(() => {});
                     }
                     const retryTagSource = state.source === 'tags';
                     const retryDedupConfig = normalizeDedupConfig(state.dedupConfig);
@@ -3479,11 +3581,11 @@ export const extractWizardMethods = {
                         if (!hit) retrySeenOutfits.push(normalizeOutfit(enriched));
                         return {
                             ...enriched,
-                            checked: hit && (retryAutoRemoveDups || retryTagSource) ? false : true,
+                            checked: hit && retryAutoRemoveDups ? false : true,
                             dupLevel: hit ? 'red' : 'green',
                             dup: retryDupInfo(hit),
                             dupReason: hit && typeof hit.reason === 'string' && hit.reason.startsWith('🔴') ? hit.reason : '',
-                            strategy: hit ? 'skip' : 'import',
+                            strategy: hit && retryAutoRemoveDups ? 'skip' : 'import',
                             diffOpen: false,
                             parts: (outfit.parts || []).map((part) => {
                                 const partSig = normalizeDedupSig('outfit', part?.dedupSig) || extractHeuristicDedupSig('outfit', part);
@@ -3492,10 +3594,10 @@ export const extractWizardMethods = {
                                 if (!partHit) retrySeenOutfits.push(normalizeOutfit(partEnriched));
                                 return {
                                     ...partEnriched,
-                                    checked: partHit && (retryAutoRemoveDups || retryTagSource) ? false : true,
+                                    checked: partHit && retryAutoRemoveDups ? false : true,
                                     dupLevel: partHit ? 'red' : 'green',
                                     dup: retryDupInfo(partHit),
-                                    strategy: partHit ? 'skip' : 'import',
+                                    strategy: partHit && retryAutoRemoveDups ? 'skip' : 'import',
                                     diffOpen: false,
                                 };
                             }),
@@ -3539,14 +3641,16 @@ export const extractWizardMethods = {
                             if (!dupReason) retrySeenChars.push(enrichedChar);
                         }
                         const exists = existsInLib || Boolean(dupReason);
+                        const batchOnlyDup = !existsInLib && Boolean(dupReason);
                         return {
                             ...enrichedChar,
-                            checked: exists && (retryAutoRemoveDups || retryTagSource) ? false : true,
+                            existsInLib,
+                            checked: exists && retryAutoRemoveDups ? false : true,
                             dupLevel: exists ? 'red' : 'green',
                             exists,
                             dupReason,
                             matchedSig,
-                            strategy: exists ? 'skip' : 'new',
+                            strategy: batchOnlyDup && !retryAutoRemoveDups ? 'new' : (exists ? 'skip' : 'new'),
                             outfits: (character.outfits || []).map(retryMarkOutfit),
                         };
                     });
@@ -3584,6 +3688,8 @@ export const extractWizardMethods = {
         if (!state || state.running || !state.preview) return;
         const preview = state.preview;
         const dedupSwitches = normalizeDedupSwitches(state.dedupSwitches);
+        const dedupConfig = normalizeDedupConfig(state.dedupConfig);
+        const autoRemoveDups = dedupConfig.autoRemoveDuplicates !== false;
         const isDupGeneric = (item) => Boolean(item && (item.dupLevel === 'red' || item.dupReason || item.dupName));
         // v1.12.0: characters and standalone outfits flagged as duplicates/reskins are also regenerated in place.
         const isDupChar = (c) => Boolean(c && (c.dupReason || c.matchedSig || (!c.exists && c.dupLevel === 'red')));
@@ -3637,13 +3743,21 @@ export const extractWizardMethods = {
             const tagDedupMode = this.extractTagDedupMode(state);
             const dedupPool = this.filterTagPoolByDedupMode(state, selectedTagObjs);
             const samplePool = dedupPool.list.length ? dedupPool.list : selectedTagObjs;
+            const regenBatchPlan = planTagBatchExtraction({
+                tagCount: selectedTagObjs.length,
+                targetPerType: maxCount,
+                types: regenTypes,
+                manualBatches: state.manualBatches,
+                manualTagLimit: state.manualTagLimit,
+            });
             const sampledTags = sampleBalancedTagsForBatch(samplePool, {
-                limit: 80,
+                limit: regenBatchPlan.batchTagLimit,
                 tagUsageLedger: state.tagUsageLedger,
                 softWeighted: true,
                 avoidOverused: tagDedupMode === 'soft',
                 categories: this.categories || [],
                 types: regenTypes,
+                excludeNonhuman: regenTypes.includes('character') && normalizeCategoryPlan(state).charExcludeNonhuman,
             });
             const rawSystemPrompt = buildTagBatchSystemPrompt({
                 style: state.style,
@@ -3674,7 +3788,7 @@ export const extractWizardMethods = {
                 systemPrompt,
                 userPrompt,
                 temperature: 0.55,
-                maxTokens: Math.max(8192, Number(cfg.maxTokens) || 8192),
+                maxTokens: Math.min(32768, Math.max(8192, maxCount * Math.max(1, regenTypes.length) * 900, Number(cfg.maxTokens) || 8192)),
                 timeoutMs: Math.max(180000, (Number(cfg.timeoutSec) || 180) * 1000),
                 sendSafetySettings: Boolean(state.sendGeminiSafetyNone !== false),
                 taskName: '仅重生成重复项',
@@ -3714,10 +3828,19 @@ export const extractWizardMethods = {
                 const fresh = detectBatchDuplicates(
                     incomingList.slice(0, dupSlots).map((x) => ({ ...x, ...(type === 'scene' || type === 'action' ? { type } : {}), aliases: ensureAliases(x) })),
                     [...(existingList || []), ...kept],
-                    { type, switches: dedupSwitches, getPrompt },
+                    { type, switches: dedupSwitches, dedupConfig, getPrompt },
                 );
                 let fi = 0;
-                return (currentList || []).map((orig) => (isDupGeneric(orig) && fi < fresh.length ? fresh[fi++] : orig));
+                return (currentList || []).map((orig) => {
+                    if (!isDupGeneric(orig) || fi >= fresh.length) return orig;
+                    const next = fresh[fi++];
+                    const hit = Boolean(next.dupName || next.dupReason);
+                    return {
+                        ...next,
+                        checked: hit && autoRemoveDups ? false : (next.checked !== false),
+                        strategy: hit && autoRemoveDups ? 'skip' : (next.strategy || 'import'),
+                    };
+                });
             };
             if (dupCounts.character > 0) {
                 const kept = (preview.characters || []).filter((x) => !isDupChar(x));
@@ -3728,16 +3851,17 @@ export const extractWizardMethods = {
                     const fresh = detectBatchDuplicates(
                         incoming.map((c) => ({ ...c, aliases: ensureAliases(c) })),
                         [...existingList, ...kept],
-                        { type: 'character', switches: dedupSwitches, getPrompt: (c) => c.appearance || '' },
+                        { type: 'character', switches: dedupSwitches, dedupConfig, getPrompt: (c) => c.appearance || '' },
                     ).map((c) => {
                         const hit = Boolean(c.dupName || c.dupReason);
                         return {
                             ...c,
-                            checked: !hit,
+                            checked: hit && autoRemoveDups ? false : true,
                             dupLevel: hit ? 'red' : 'green',
                             exists: false,
+                            existsInLib: false,
                             dupReason: hit ? (c.dupReason || `🔴 疑似与「${c.dupName || '已有角色'}」重复`) : '',
-                            strategy: hit ? 'skip' : 'new',
+                            strategy: hit && autoRemoveDups ? 'skip' : 'new',
                             outfits: (c.outfits || []).map((o) => ({
                                 ...o,
                                 checked: o.checked !== false,
@@ -3763,11 +3887,15 @@ export const extractWizardMethods = {
                     const fresh = incoming.map((outfit) => {
                         const sig = normalizeDedupSig('outfit', outfit?.dedupSig) || extractHeuristicDedupSig('outfit', outfit);
                         const enriched = { ...outfit, dedupSig: sig };
-                        const legacyHit = findOutfitDuplicate(enriched, seen, { threshold: 0.56 });
+                        const legacyHit = findOutfitDuplicate(enriched, seen, {
+                            threshold: dedupConfig.threshold,
+                            strictOutfitPartIsolation: dedupConfig.strictOutfitPartIsolation,
+                            useNameSimilarity: dedupConfig.useNameSimilarity,
+                        });
                         let hit = legacyHit ? { outfit: legacyHit.outfit, score: legacyHit.score, reason: legacyHit.reason } : null;
                         if (!hit) {
                             for (const ex of seen) {
-                                const res = evaluatePresetDuplicate('outfit', enriched, ex, { switches: dedupSwitches });
+                                const res = evaluatePresetDuplicate('outfit', enriched, ex, { switches: dedupSwitches, dedupConfig });
                                 if (res.isDuplicate) {
                                     hit = { outfit: ex, score: res.score, reason: res.reason, matchedSig: res.matchedSig || null };
                                     break;
@@ -3777,7 +3905,7 @@ export const extractWizardMethods = {
                         if (!hit) seen.push(normalizeOutfit(enriched));
                         return {
                             ...enriched,
-                            checked: !hit,
+                            checked: hit && autoRemoveDups ? false : true,
                             dupLevel: hit ? 'red' : 'green',
                             dup: hit ? {
                                 id: hit.outfit?.id || '',
@@ -3788,7 +3916,7 @@ export const extractWizardMethods = {
                                 matchedSig: hit.matchedSig || null,
                             } : null,
                             dupReason: hit && typeof hit.reason === 'string' && hit.reason.startsWith('🔴') ? hit.reason : '',
-                            strategy: hit ? 'skip' : 'import',
+                            strategy: hit && autoRemoveDups ? 'skip' : 'import',
                             diffOpen: false,
                             parts: (outfit.parts || []).map((part) => ({
                                 ...part,
@@ -3942,10 +4070,14 @@ export const extractWizardMethods = {
 
         for (const rawChar of checkedChars) {
             const name = String(rawChar.name || '').trim() || '未命名角色';
-            const appearance = String(rawChar.appearance || '').trim();
+            let appearance = String(rawChar.appearance || '').trim();
             if (appearance && appearanceHasClothing(appearance)) {
-                toast(`角色「${name}」的外貌里混入了服装描述，请先在预览里删掉服装词再入库。`, 'error', { title: '人衣分离校验未通过' });
-                return;
+                const resolved = await this.confirmClothingInAppearanceFlow?.({ charName: name, appearance });
+                if (!resolved || resolved.action === 'edit') return;
+                if (resolved.action === 'strip') {
+                    appearance = String(resolved.appearance || '').trim();
+                    rawChar.appearance = appearance;
+                }
             }
             const existing = findCharByName(name);
             const strategy = existing ? (['overwrite', 'append'].includes(rawChar.strategy) ? rawChar.strategy : 'skip') : 'new';
@@ -3954,6 +4086,7 @@ export const extractWizardMethods = {
             const incoming = normalizeCharacter({
                 name,
                 gender: normalizeGender(rawChar.gender),
+                raceCategory: rawChar.raceCategory || existing?.raceCategory || '',
                 style: state.style,
                 appearance,
                 summary: String(rawChar.summary || '').trim(),
@@ -4035,6 +4168,7 @@ export const extractWizardMethods = {
                 const sig = normalizeDedupSig('outfitCombo', combo.dedupSig) || extractHeuristicDedupSig('outfitCombo', combo);
                 await saveOutfitCombo({
                     name: String(combo.name || '').trim() || promptText.slice(0, 24) || '未命名服装搭配',
+                    ...(combo.category ? { category: combo.category === 'nsfw' ? 'nsfw' : 'regular' } : {}),
                     style: combo.style || state.style,
                     prompt: promptText,
                     items: promptText ? [{ kind: 'text', text: promptText }] : [],

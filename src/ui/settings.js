@@ -32,6 +32,7 @@ import {
     sanitizeAllPresetAliases,
     getMeta,
     setMeta,
+    getStoragePersistenceInfo,
 } from '../db.js';
 import {
     normalizeTagUsageLedger,
@@ -285,6 +286,7 @@ export const settingsMethods = {
                     <span class="cps-pill">编辑预设 <b id="cps-storage-preset-count">${this.presets.length}</b></span>
                     <span class="cps-pill">历史 <b id="cps-storage-history-count">${this.historyCount}</b></span>
                 </div>
+                <div class="cps-storage-persistence" id="cps-storage-persistence-line"><span class="cps-meta">持久化存储状态检测中…</span></div>
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
                         <label>全量备份导出</label>
@@ -350,11 +352,27 @@ export const settingsMethods = {
         if (activeTab === 'storage') {
             this.updateStorageCountsUI();
             this.bindStorageMaintenanceEvents(root);
+            this.refreshStoragePersistenceUI();
         }
         if (activeTab === 'automation') {
             this.bindEngineRulesEvents(root);
         }
         this.renderLibraryControls();
+    },
+
+    async refreshStoragePersistenceUI() {
+        const el = this.root?.querySelector('#cps-storage-persistence-line');
+        if (!el) return;
+        const info = await getStoragePersistenceInfo();
+        if (!el.isConnected) return;
+        const stateLabel = info.persisted ? '已开启' : '未授权';
+        const detail = info.persisted
+            ? '浏览器已授予持久化存储，降低被自动清理的风险'
+            : (info.supported ? '可在浏览器站点设置中允许持久化存储，或保持定期导出备份' : '当前浏览器不支持持久化存储 API');
+        const usage = info.quota > 0
+            ? `已用约 ${info.usageMB} MB / 可用配额约 ${info.quotaMB} MB`
+            : (info.usage ? `已用约 ${info.usageMB} MB` : '暂无法估算已用空间');
+        el.innerHTML = `<span class="cps-pill">持久化存储：<b>${htmlValue(stateLabel)}</b></span><span class="cps-meta">${htmlValue(detail)} · ${htmlValue(usage)}</span>`;
     },
 
     connectionSectionHtml() {

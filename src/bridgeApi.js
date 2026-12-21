@@ -158,17 +158,18 @@ function findCharacterRecord(characters, name, cardKey, { cardOnly = false } = {
     const needle = normKey(name);
     if (!needle) return null;
     const list = Array.isArray(characters) ? characters : [];
+    const isTagChar = (c) => String(c?.sourceType || '') === 'tag';
     // 1. Bound to current card + name/alias match
     if (cardKey) {
         const cardHit = list.find((c) => c?.boundCardKey === cardKey && collectNameKeys(c).has(needle));
         if (cardHit) return cardHit;
     }
-    // 2. Unbound character + name/alias match
-    const unboundHit = list.find((c) => !c?.boundCardKey && collectNameKeys(c).has(needle));
+    // 2. Unbound character + name/alias match (global Tag characters are skipped)
+    const unboundHit = list.find((c) => !c?.boundCardKey && !isTagChar(c) && collectNameKeys(c).has(needle));
     if (unboundHit) return unboundHit;
-    // 3. Any card fallback (unless cardOnly)
+    // 3. Any card fallback (unless cardOnly; global Tag characters are skipped)
     if (!cardOnly) {
-        return list.find((c) => collectNameKeys(c).has(needle)) || null;
+        return list.find((c) => !isTagChar(c) && collectNameKeys(c).has(needle)) || null;
     }
     return null;
 }
@@ -732,7 +733,8 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                     ? incomingSummary
                     : existing.summary;
                 const shouldWriteCover = Boolean(incomingCoverBlob && (!hasCoverBlob(existing) || options.overwriteCover === true));
-                const nextBoundCardKey = existing.boundCardKey || cardKey;
+                const keepUnboundTag = existing.sourceType === 'tag' && !existing.boundCardKey;
+                const nextBoundCardKey = existing.boundCardKey || (keepUnboundTag ? '' : cardKey);
 
                 const updated = normalizeCharacter({
                     ...existing,
@@ -771,8 +773,8 @@ export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) 
                 summary: String(input.summary || '').trim(),
                 sourceType: input.sourceType || 'bridge',
                 sourceName: String(input.sourceName || '').trim(),
-                boundCardKey: cardKey,
-                boundCardName: cardKey ? cardName : '',
+                boundCardKey: String(input.sourceType || '') === 'tag' ? '' : cardKey,
+                boundCardName: String(input.sourceType || '') === 'tag' ? '' : (cardKey ? cardName : ''),
                 fanwork: input.fanwork ?? '',
                 fanTags: input.fanTags ?? [],
                 coverBlob: incomingCoverBlob || null,

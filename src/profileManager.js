@@ -264,20 +264,32 @@ export function normalizeExtractPrefs(input) {
     let tagDedupMode = allowedDedupModes.includes(source.tagDedupMode) ? source.tagDedupMode : '';
     if (!tagDedupMode) tagDedupMode = source.tagAvoidOverused === false ? 'off' : 'soft';
     const rawManualBatches = Number(source.manualBatches);
-    const manualBatches = Number.isFinite(rawManualBatches) ? Math.max(0, Math.min(10, Math.round(rawManualBatches))) : 0;
+    const manualBatches = Number.isFinite(rawManualBatches) ? Math.max(0, Math.min(25, Math.round(rawManualBatches))) : 0;
+    const rawTagTargetPerType = Number(source.tagTargetPerType);
+    const tagTargetPerType = Number.isFinite(rawTagTargetPerType) ? Math.max(1, Math.min(100, Math.round(rawTagTargetPerType))) : 5;
     const rawManualTagLimit = Number(source.manualTagLimit);
     let manualTagLimit = 0;
     if (Number.isFinite(rawManualTagLimit) && rawManualTagLimit !== 0) {
         if (rawManualTagLimit < 0) manualTagLimit = -1;
-        else manualTagLimit = Math.max(40, Math.min(300, Math.round(rawManualTagLimit)));
+        else manualTagLimit = Math.max(40, Math.min(20000, Math.round(rawManualTagLimit)));
     }
     const allowedCatModes = ['auto', 'even', 'custom'];
     const allowedPoseCats = ['expression', 'daily', 'intimate', 'nsfw', 'duo', 'other'];
+    const allowedOutfitCats = ['set', 'top', 'bottom', 'dress', 'outerwear', 'underwear', 'footwear', 'accessory', 'nsfw'];
+    const allowedCharRaces = ['east_asian', 'western', 'mixed_exotic', 'kemonomimi', 'monster_nonhuman', 'fantasy_elf', 'cyber_mecha', 'other'];
     const allowedSceneCats = ['indoor', 'outdoor', 'lighting', 'camera', 'fantasy', 'other'];
     const poseCatMode = allowedCatModes.includes(source.poseCatMode) ? source.poseCatMode : 'auto';
     const poseCatIncludeNsfw = source.poseCatIncludeNsfw === true;
     const rawPoseCustom = cleanList(source.poseCustomCats).filter((c) => allowedPoseCats.includes(c));
     const poseCustomCats = rawPoseCustom.length ? rawPoseCustom : ['expression', 'daily', 'intimate'];
+    const outfitCatMode = allowedCatModes.includes(source.outfitCatMode) ? source.outfitCatMode : 'auto';
+    const outfitCatIncludeNsfw = source.outfitCatIncludeNsfw === true;
+    const rawOutfitCustom = cleanList(source.outfitCustomCats).filter((c) => allowedOutfitCats.includes(c));
+    const outfitCustomCats = rawOutfitCustom.length ? rawOutfitCustom : ['set', 'dress', 'top', 'bottom'];
+    const charRaceMode = allowedCatModes.includes(source.charRaceMode) ? source.charRaceMode : 'auto';
+    const charExcludeNonhuman = source.charExcludeNonhuman === true;
+    const rawCharCustomRaces = cleanList(source.charCustomRaces).filter((c) => allowedCharRaces.includes(c));
+    const charCustomRaces = rawCharCustomRaces.length ? rawCharCustomRaces : ['east_asian', 'western', 'mixed_exotic'];
     const allowedPoseScopes = ['all', 'solo', 'multi'];
     const poseActorScopeFilter = allowedPoseScopes.includes(source.poseActorScopeFilter) ? source.poseActorScopeFilter : 'all';
     const sceneCatMode = allowedCatModes.includes(source.sceneCatMode) ? source.sceneCatMode : 'auto';
@@ -312,6 +324,7 @@ export function normalizeExtractPrefs(input) {
         tagAvoidOverused: tagDedupMode !== 'off',
         tagDedupMode,
         tagHideScanned: source.tagHideScanned === true,
+        tagTargetPerType,
         manualBatches,
         manualTagLimit,
         dedupSwitches,
@@ -320,6 +333,12 @@ export function normalizeExtractPrefs(input) {
         poseCatIncludeNsfw,
         poseCustomCats,
         poseActorScopeFilter,
+        outfitCatMode,
+        outfitCatIncludeNsfw,
+        outfitCustomCats,
+        charRaceMode,
+        charExcludeNonhuman,
+        charCustomRaces,
         sceneCatMode,
         sceneCustomCats,
         jailbreakEnabled,
@@ -411,12 +430,12 @@ export function normalizeAiAssistantPrefs(input) {
     const rawMaxTokens = Number(src.maxTokens);
     let maxTokens = 0;
     if (Number.isFinite(rawMaxTokens) && rawMaxTokens > 0) {
-        maxTokens = Math.max(512, Math.min(8192, Math.round(rawMaxTokens)));
+        maxTokens = Math.max(512, Math.min(32768, Math.round(rawMaxTokens)));
     }
     const rawHistory = Number(src.historyTurns);
     const historyTurns = Number.isFinite(rawHistory) ? Math.max(2, Math.min(20, Math.round(rawHistory))) : def.historyTurns;
     const rawTagLimit = Number(src.tagLimit);
-    const tagLimit = Number.isFinite(rawTagLimit) ? Math.max(20, Math.min(120, Math.round(rawTagLimit))) : def.tagLimit;
+    const tagLimit = Number.isFinite(rawTagLimit) ? Math.max(20, Math.min(500, Math.round(rawTagLimit))) : def.tagLimit;
     const allowedStyle = ['auto', 'moss', 'tag', 'anima', 'nai'];
     const rawRecent = Number(srcSources.recentCount);
     return {
@@ -940,6 +959,12 @@ function buildDefaultSettings() {
             activeCharacterTab: 'profile',
             atReplaceEnabled: true,
             outfitRandomUseAt: true,
+            outfitRandomIncludeNsfw: false,
+            sceneRandomMode: 'library',
+            sceneRandomPoseCount: 1,
+            sceneRandomSceneCount: 1,
+            sceneRandomIncludeNsfw: false,
+            sceneRandomMatchActor: true,
             smartSlotByCategory: true,
             lastSeed: -1,
             lockLastSeed: false,

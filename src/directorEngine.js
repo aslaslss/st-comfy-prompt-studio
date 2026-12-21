@@ -112,6 +112,14 @@ export function stripDirectorTweakFromText(text, tweakId) {
         .trim();
 }
 
+export const CHARACTER_CONNECTORS = Object.freeze([
+    { id: 'and', label: ' and ', value: ' and ' },
+    { id: 'alongside', label: ' alongside ', value: ' alongside ' },
+    { id: 'together_with', label: ' together with ', value: ' together with ' },
+    { id: 'semicolon', label: '; ', value: '; ' },
+    { id: 'comma', label: ', ', value: ', ' },
+]);
+
 export const OUTFIT_CONNECTORS = Object.freeze([
     { id: 'wearing', label: ', wearing ', value: ', wearing ' },
     { id: 'dressed_in', label: ', dressed in ', value: ', dressed in ' },
@@ -127,6 +135,35 @@ export const SCENE_CONNECTORS = Object.freeze([
     { id: 'sitting_in', label: ', sitting in ', value: ', sitting in ' },
     { id: 'under', label: ', under ', value: ', under ' },
 ]);
+
+/** Normalizes full-width Chinese punctuation used between English / @ tokens. */
+export function cleanDirectorSlotPunctuation(text) {
+    return String(text || '')
+        .replace(/[，、]/g, ', ')
+        .replace(/；/g, '; ')
+        .replace(/\s*,\s*/g, ', ')
+        .replace(/\s*;\s*/g, '; ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/** Normalizes separators between consecutive @character tokens to connectorCharacter. */
+export function normalizeCharacterConnectors(text, connector = ' and ') {
+    const conn = String(connector || ' and ');
+    const src = cleanDirectorSlotPunctuation(text);
+    if (!src) return '';
+    // Supports both CJK aliases (@千代) and spaced English aliases (@Gu Caiwei),
+    // stopping before connector words (and / alongside / together with).
+    const atTokenSrc = '@(?:[^\\s,;，；、@]+(?:\\s(?!and\\b|alongside\\b|together\\b)[A-Za-z][^\\s,;，；、@]*)*)';
+    const connectorRe = new RegExp(`(${atTokenSrc})\\s*(?:[,;]|\\s+(?:and|alongside|together\\s+with)\\s+)\\s*(?=@)`, 'gi');
+    let prev = null;
+    let out = src;
+    while (prev !== out) {
+        prev = out;
+        out = out.replace(connectorRe, (m, token) => `${token}${conn}`);
+    }
+    return out;
+}
 
 function formatConnectorJoin(left, connector, right) {
     const a = String(left || '').trim().replace(/,+$/, '').trim();
@@ -151,14 +188,15 @@ export function composeDirectorPrompt({
     scene = '',
     style = 'moss',
     activeTweaks = [],
+    connectorCharacter = ' and ',
     connectorOutfit = ', wearing ',
     connectorScene = ', ',
     actors = null,
 } = {}) {
     const mode = normalizeDirectorStyle(style, 'moss');
-    const rawChar = String(character || '').trim();
-    const rawOutfit = String(outfit || '').trim();
-    let rawScene = String(scene || '').trim();
+    const rawChar = normalizeCharacterConnectors(character, connectorCharacter);
+    const rawOutfit = cleanDirectorSlotPunctuation(outfit);
+    let rawScene = cleanDirectorSlotPunctuation(scene);
 
     const tweakPhrases = [];
     for (const tweakId of Array.isArray(activeTweaks) ? activeTweaks : []) {
@@ -180,8 +218,8 @@ export function composeDirectorPrompt({
         let subject = '';
         if (validActors.length >= 1) {
             const actorParts = validActors.map((actor) => {
-                const c = actor.character ? normalizeMossAppearanceText(actor.character) : '';
-                const o = actor.outfit ? normalizeMossOutfitText(stripOutfitWearingText(actor.outfit)) : '';
+                const c = actor.character ? normalizeMossAppearanceText(normalizeCharacterConnectors(actor.character, connectorCharacter)) : '';
+                const o = actor.outfit ? normalizeMossOutfitText(stripOutfitWearingText(cleanDirectorSlotPunctuation(actor.outfit))) : '';
                 if (c && o) {
                     return endsWithWearing(c) ? `${c} ${o}` : formatConnectorJoin(c, connectorOutfit || ', wearing ', o);
                 }
@@ -207,8 +245,8 @@ export function composeDirectorPrompt({
 
     if (validActors.length >= 1) {
         const actorFrags = validActors.flatMap((actor) => [
-            String(actor.character || '').trim(),
-            actor.outfit ? stripOutfitWearingText(actor.outfit) : '',
+            normalizeCharacterConnectors(actor.character || '', connectorCharacter),
+            actor.outfit ? stripOutfitWearingText(cleanDirectorSlotPunctuation(actor.outfit)) : '',
         ]);
         return joinPromptFragments([...actorFrags, rawScene]);
     }
@@ -588,26 +626,39 @@ export function pickRandomOutfitFromTags(tags = [], categories = [], { style = '
 
 /**
  * Picks random outfits from the saved wardrobe closet (or tag pools).
- * pool: 'closet' | 'normal' | 'gufeng' | 'mixed'.
- * Returns an array of prompt fragments (one per sampled outfit/tag).
+ * pool: 'closet' (outfits + outfitCombos) | 'outfits' | 'combos' | 'normal' | 'gufeng' | 'mixed'.
+ * Returns an array of prompt fragments (or raw records when rawRecords=true).
  */
 export function pickRandomOutfits({
     outfits = [],
+    outfitCombos = [],
     tags = [],
     categories = [],
     style = 'moss',
     pool = 'closet',
     count = 1,
     asAtRef = false,
+    includeNsfw = false,
+    rawRecords = false,
     rng = Math.random,
 } = {}) {
     const n = Math.max(1, Math.min(12, Number(count) || 1));
-    if (pool === 'closet') {
-        const candidates = (outfits || []).filter((item) => item && String(item.prompt || '').trim());
+    if (['closet', 'outfits', 'combos'].includes(pool)) {
+        const sourceList = pool === 'outfits' ? outfits : (pool === 'combos' ? outfitCombos : [...(outfits || []), ...(outfitCombos || [])]);
+        const seenIds = new Set();
+        const candidates = sourceList.filter((item) => {
+            if (!item || !String(item.prompt || '').trim()) return false;
+            if (!includeNsfw && String(item.category || '').trim().toLowerCase() === 'nsfw') return false;
+            const key = String(item.id || item.name || item.prompt || '').trim();
+            if (key && seenIds.has(key)) return false;
+            if (key) seenIds.add(key);
+            return true;
+        });
         const picked = sampleUnique(candidates, n, rng);
+        if (rawRecords) return picked;
         return picked.map((item) => {
             if (asAtRef) {
-                const cleanName = String(item.name || '').replace(/^@+/, '').trim();
+                const cleanName = String((Array.isArray(item.aliases) && item.aliases[0]) || item.name || '').replace(/^@+/, '').trim();
                 if (cleanName) return `@${cleanName}`;
             }
             const raw = String(item.prompt || '').trim();

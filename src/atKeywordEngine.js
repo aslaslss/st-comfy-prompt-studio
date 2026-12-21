@@ -590,14 +590,35 @@ export function analyzeAtCompletion(text, caret) {
     return { active: true, start: tok.start, end: tok.end, query: tok.query };
 }
 
-export function applyAtCompletion(text, context, alias) {
+export function applyAtCompletion(text, context, alias, { autoJoiner = false, joiner = ' and ' } = {}) {
     const src = String(text || '');
     const start = Math.max(0, Number(context?.start) || 0);
     const end = Math.max(start, Number(context?.end) || start);
     const clean = normalizeAtAlias(alias);
     const inserted = `@${clean}`;
+    const beforeRaw = src.slice(0, start);
     const after = src.slice(end);
     const needsSpace = after && !/^[\s,，。;；)）\]]/.test(after);
+    if (autoJoiner) {
+        const beforeTrim = beforeRaw.replace(/[\s,，;；、]+$/g, '');
+        // Supports both CJK aliases (@千代) and spaced English aliases (@Gu Caiwei),
+        // without swallowing connector words (and / alongside / together with).
+        const atTokenSrc = '@(?:[^\\s,，;；、@]+(?:\\s(?!and\\b|alongside\\b|together\\b)[A-Za-z][^\\s,，;；、@]*)*)';
+        const beforeForCheck = beforeTrim.replace(/\s+(?:and|alongside|together\s+with)$/i, '');
+        const hasPrevAt = new RegExp(`(?:^|[\\s,，;；、])${atTokenSrc}$`, 'i').test(beforeForCheck);
+        if (hasPrevAt) {
+            const joinerText = String(joiner || ' and ');
+            const separator = beforeRaw.match(/[\s,，;；、]*$/)?.[0] || '';
+            let prefix = beforeRaw.slice(0, beforeRaw.length - separator.length);
+            prefix = prefix
+                .replace(new RegExp(`(${atTokenSrc})\\s*(?:[,，;；、]|\\s+(?:and|alongside|together\\s+with)\\s+)\\s*(?=@)`, 'gi'), (m, token) => `${token}${joinerText}`)
+                .replace(/\s+(?:and|alongside|together\s+with)$/i, '')
+                .replace(/[\s,，;；、]+$/g, '');
+            const nextText = `${prefix}${joinerText}${inserted}${after ? (needsSpace ? ' ' : '') + after : ''}`;
+            const nextCaret = prefix.length + joinerText.length + inserted.length + (after && needsSpace ? 1 : 0);
+            return { text: nextText, caret: nextCaret };
+        }
+    }
     const nextText = src.slice(0, start) + inserted + (needsSpace ? ' ' : '') + after;
     const nextCaret = start + inserted.length + (needsSpace ? 1 : 0);
     return { text: nextText, caret: nextCaret };
@@ -605,11 +626,11 @@ export function applyAtCompletion(text, context, alias) {
 
 /**
  * Filters & ranks `@` entries for the autocomplete popup.
- * Hard-capped at `limit` (default 30) to keep DOM rendering instant even with 5,000+ entries.
+ * Hard-capped at `limit` (default 50) to keep DOM rendering instant even with 5,000+ entries.
  */
-export function searchAtEntries(indexOrEntries = [], query = '', { limit = 30, category = 'all', slotContext = '', recommendedOutfitIds = [] } = {}) {
+export function searchAtEntries(indexOrEntries = [], query = '', { limit = 50, category = 'all', slotContext = '', recommendedOutfitIds = [] } = {}) {
     const index = ensureIndex(indexOrEntries);
-    const cap = Math.max(1, Math.min(30, Number(limit) || 30));
+    const cap = Math.max(1, Math.min(50, Number(limit) || 50));
     const q = String(query || '').trim().toLowerCase();
     const cat = String(category || 'all').trim().toLowerCase();
     const slot = String(slotContext || '').trim().toLowerCase();

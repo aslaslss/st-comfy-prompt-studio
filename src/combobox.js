@@ -18,6 +18,8 @@
  *    existing data-bind and inspector handlers keep working unchanged.
  */
 
+import { isTouchViewport } from './uiKit.js';
+
 function escapeAttr(value) {
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -97,6 +99,7 @@ export function createComboboxManager({ getList } = {}) {
     let suppressFocusOpen = false;
 
     function focusInput(input) {
+        if (isTouchViewport()) return;
         suppressFocusOpen = true;
         try {
             input.focus({ preventScroll: true });

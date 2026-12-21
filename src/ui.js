@@ -319,6 +319,7 @@ import {
     clamp,
     createImageThumbnail,
     setDefaultThumbnailOptions,
+    isTouchViewport,
 } from './uiKit.js';
 import {
     CJK_RE,
@@ -422,6 +423,7 @@ export class PromptStudioApp {
         this._atIndexCardKey = '';
         this.poseCategoryFilter = 'all';
         this.poseActorScopeFilter = 'all';
+        this.outfitComboCatFilter = 'all';
         this.poseQuery = '';
         this.sceneCategoryFilter = 'all';
         this.sceneQuery = '';
@@ -2313,6 +2315,16 @@ export class PromptStudioApp {
             this.renderWardrobe();
             return;
         }
+        if (target.matches?.('[data-select-action="character-race-select"]')) {
+            setUiState({ characterRaceFilter: target.value || 'all' });
+            this.renderWardrobe();
+            return;
+        }
+        if (target.matches?.('[data-char-action="hide-nonhuman"]')) {
+            setUiState({ characterHideNonhuman: Boolean(target.checked) });
+            this.renderWardrobe();
+            return;
+        }
         if (target.id === 'cps-export-include-history') {
             this.exportIncludeHistory = Boolean(target.checked);
             return;
@@ -2696,7 +2708,6 @@ export class PromptStudioApp {
                 this.saveUi({ editorMode: nextMode, editorModeUserPicked: true });
                 this.applyEditorMode();
                 if (nextMode === 'blocks') this.renderDirectorBlocks?.();
-                if (nextMode === 'text') this.root.querySelector('#cps-editor-text')?.focus();
                 this.updateEditorMeta?.();
                 return;
             }
@@ -2969,6 +2980,15 @@ export class PromptStudioApp {
                 return this.deleteOutfitComboFlow(el.dataset.id || '');
             case 'outfit-combo-clear-all':
                 return this.clearPresetBucketFlow('outfitCombo');
+            case 'outfit-combo-cat-filter':
+                this.outfitComboCatFilter = ['all', 'regular', 'nsfw'].includes(el.dataset.value) ? el.dataset.value : 'all';
+                this.presetPages.outfitCombos = 1;
+                this.renderWardrobe();
+                return;
+            case 'outfit-combo-smart-classify':
+                return this.smartClassifyOutfitCombosFlow();
+            case 'outfit-smart-classify':
+                return this.smartClassifyOutfitsFlow();
             case 'pose-preset-new':
                 this.openPosePresetDialog('');
                 return;
@@ -3040,6 +3060,13 @@ export class PromptStudioApp {
                 this.renderWardrobe();
                 return;
             }
+            case 'character-race-filter': {
+                setUiState({ characterRaceFilter: el.dataset.value || 'all' });
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-smart-classify':
+                return this.smartClassifyCharacterRacesFlow?.();
             case 'character-view-filter': {
                 const view = String(el.dataset.view || 'all');
                 if (view === 'current') {
@@ -3269,7 +3296,7 @@ export class PromptStudioApp {
                     <input class="cps-input cps-input-sm cps-bound-trigger" data-bound-field="triggerWords" value="" placeholder="触发词（可选）" aria-label="触发词">
                     <button type="button" class="cps-icon-btn cps-icon-btn-sm" data-action="character-bound-lora-remove" title="移除绑定 LoRA"><i class="fa-solid fa-xmark"></i></button>`;
                 list.appendChild(row);
-                row.querySelector('input')?.focus();
+                if (!isTouchViewport()) row.querySelector('input')?.focus();
                 return;
             }
             case 'character-bound-lora-remove': {
@@ -3322,7 +3349,6 @@ export class PromptStudioApp {
             }
             case 'quick-open-main': {
                 await this.switchTab('workbench');
-                this.root?.querySelector('#cps-editor-text')?.focus();
                 return;
             }
             case 'settings-tab': {
@@ -4526,7 +4552,7 @@ export class PromptStudioApp {
             if (!rule) return;
             if (event.target.closest('[data-rule-edit]')) {
                 fillForm(rule);
-                modal.body.querySelector('#cps-rule-name')?.focus();
+                if (!isTouchViewport()) modal.body.querySelector('#cps-rule-name')?.focus();
             } else if (event.target.closest('[data-rule-delete]')) {
                 const index = rules.findIndex((item) => item.id === rule.id);
                 if (index >= 0) rules.splice(index, 1);
@@ -6439,7 +6465,15 @@ export class PromptStudioApp {
                 if (cfg.soloOnlyForCharacter && charCount > 1) continue;
                 const rec = chars.find((c) => c.id === ref.id);
                 if (!rec || hasAnyCover(rec, 'character')) continue;
-                await saveCharacter({ ...rec, coverBlob: blob, coverThumbBlob: thumbBlob, coverHistoryId: historyId, updatedAt: Date.now() });
+                await saveCharacter(normalizeCharacter({
+                    ...rec,
+                    coverBlob: blob,
+                    coverThumbBlob: thumbBlob,
+                    coverHistoryId: historyId,
+                    boundCardKey: rec.boundCardKey || '',
+                    boundCardName: rec.boundCardName || '',
+                    updatedAt: new Date().toISOString(),
+                }));
                 filledAliases.push(`@${ref.alias || rec.name}`);
             } else if (ref.kind === 'outfit') {
                 if (cfg.outfitOnlyPure && !isOutfitOnly) continue;

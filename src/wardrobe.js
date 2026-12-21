@@ -25,6 +25,7 @@ export const OUTFIT_PARTS = Object.freeze([
     { id: 'underwear', label: '内衣 / 贴身', short: '内衣', hint: '内衣、睡衣、泳装等' },
     { id: 'footwear', label: '鞋袜 / 腿饰', short: '鞋袜', hint: '鞋、靴、袜子、腿饰等' },
     { id: 'accessory', label: '配饰 / 头饰', short: '配饰', hint: '帽子、发饰、首饰、包等' },
+    { id: 'nsfw', label: 'NSFW / 情趣', short: '情趣', hint: '情趣内衣、色情服饰、束缚装、暴露情趣制服、情趣配饰等' },
 ]);
 
 export const OUTFIT_PART_IDS = Object.freeze(OUTFIT_PARTS.map((part) => part.id));
@@ -50,6 +51,54 @@ export const CHARACTER_SOURCE_TYPES = Object.freeze([
     { id: 'story', label: '剧情生成' },
     { id: 'tag', label: 'Tag 生成' },
 ]);
+
+export const CHARACTER_RACE_CATEGORIES = Object.freeze([
+    { id: 'east_asian', label: '东亚 / 国风日韩', short: '东亚', hint: '东亚面孔、国风、日韩系角色' },
+    { id: 'western', label: '欧美 / 西洋', short: '欧美', hint: '欧美西洋面孔、金发碧眼等' },
+    { id: 'mixed_exotic', label: '混血 / 异域', short: '混血', hint: '混血儿、异域风情、西域角色' },
+    { id: 'kemonomimi', label: '兽耳 / 亚人', short: '兽耳', hint: '兽耳、尾巴、猫娘狐娘等亚人' },
+    { id: 'monster_nonhuman', label: '异种 / 魔物娘', short: '异种', hint: '魔物娘、蛇女、人鱼、半人马等' },
+    { id: 'fantasy_elf', label: '奇幻种族', short: '奇幻', hint: '精灵、矮人、兽人、龙裔、天使等' },
+    { id: 'cyber_mecha', label: '机械 / 赛博', short: '赛博', hint: '机娘、仿生人、义体与赛博改造' },
+    { id: 'other', label: '其他 / 通用', short: '其他', hint: '未归类或通用人类角色' },
+]);
+export const CHARACTER_NONHUMAN_RACE_IDS = Object.freeze(['kemonomimi', 'monster_nonhuman', 'fantasy_elf', 'cyber_mecha']);
+
+export function normalizeCharacterRace(race, fallback = 'other') {
+    const id = String(race || '').trim().toLowerCase();
+    if (CHARACTER_RACE_CATEGORIES.some((item) => item.id === id)) return id;
+    const fb = String(fallback || '').trim().toLowerCase();
+    return CHARACTER_RACE_CATEGORIES.some((item) => item.id === fb) ? fb : 'other';
+}
+
+export function characterRaceLabel(race) {
+    const id = normalizeCharacterRace(race, 'other');
+    return CHARACTER_RACE_CATEGORIES.find((item) => item.id === id)?.label || '其他 / 通用';
+}
+
+export function isNonhumanRace(race) {
+    return CHARACTER_NONHUMAN_RACE_IDS.includes(normalizeCharacterRace(race, 'other'));
+}
+
+export function inferCharacterRace(item = {}) {
+    const explicit = String(item?.raceCategory || item?.race_category || '').trim().toLowerCase();
+    if (CHARACTER_RACE_CATEGORIES.some((r) => r.id === explicit)) return explicit;
+    const text = [
+        item?.name,
+        item?.appearance,
+        item?.summary,
+        ...(Array.isArray(item?.aliases) ? item.aliases : []),
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (!text.trim()) return 'other';
+    if (/(mecha|android|cyborg|robot|gynoid|cyberpunk|cybernetic|机械|机娘|赛博|仿生|义体|机器人)/i.test(text)) return 'cyber_mecha';
+    if (/(monster girl|lamia|mermaid|harpy|arachne|centaur|slime|dragon girl|succubus|demon girl|vampire|tentacle|魔物娘|蛇女|人鱼|半人马|史莱姆|龙娘|魅魔|吸血鬼|恶魔|异种|触手)/i.test(text)) return 'monster_nonhuman';
+    if (/(elf|elven|fairy|dwarf|orc|dragonkin|angel|tiefling|精灵|矮人|兽人|龙裔|妖精|天使|奇幻种族|尖耳)/i.test(text)) return 'fantasy_elf';
+    if (/(kemonomimi|animal ears|cat ears|fox ears|wolf ears|rabbit ears|horse ears|catgirl|fox girl|wolf girl|rabbit girl|tail|furry|兽耳|猫耳|狐耳|狼耳|兔耳|亚人|兽娘|尾巴)/i.test(text)) return 'kemonomimi';
+    if (/(mixed|half-|hapa|eurasian|exotic|混血|异域|西域|半血|混血儿)/i.test(text)) return 'mixed_exotic';
+    if (/(western|caucasian|european|american|blonde|blond|blue eyes|green eyes|freckles|欧美|西洋|金发|碧眼|蓝眼|雀斑|高鼻深目)/i.test(text)) return 'western';
+    if (/(east asian|chinese|japanese|korean|hanfu|qipao|cheongsam|kimono|hanbok|black hair|dark brown eyes|东亚|国风|中式|日系|韩系|东方|黑发|黑瞳|古风)/i.test(text)) return 'east_asian';
+    return 'other';
+}
 
 export function makeWardrobeId(prefix = 'wardrobe') {
     const random = Math.random().toString(36).slice(2, 8);
@@ -236,8 +285,12 @@ export const THUMBNAIL_SPEC = Object.freeze({ maxWidth: 320, quality: 0.78 });
 
 const PART_RULES = [
     {
+        part: 'nsfw',
+        re: /\b(erotic lingerie|crotchless|nippleless|open cup|cupless|open bra|shelf bra|pasties|nipple pasties|bondage outfit|bdsm|leather harness|body harness|collar and leash|latex catsuit|micro bikini|sling bikini|slingshot swimsuit|virgin killer|naked apron|naked ribbon|see-through lingerie|sheer lingerie|fishnet bodysuit|reverse bunny|erotic maid|sexy nurse|garter straps|sex costume|sexy lingerie)\b|情趣|情趣内衣|情趣制服|情趣睡衣|情趣女仆|情趣护士|开裆|开档|开胸|露乳|露点|乳贴|束缚装|拘束衣|皮带束缚|项圈牵引|裸体围裙|丝带缠身|透视情趣|渔网情趣|反兔女郎|色情服饰|丁字裤|极小比基尼|捆绑衣/,
+    },
+    {
         part: 'underwear',
-        re: /\b(underwear|lingerie|bra|panties|panty|boxers|briefs|bikini|swimsuit|leotard|nightgown|pajamas?|negligee|bodysuit|corset|babydoll|camisole)\b|内衣|胸罩|内裤|泳装|泳衣|比基尼|睡衣|睡裙|情趣|肚兜|贴身|裹胸/,
+        re: /\b(underwear|lingerie|bra|panties|panty|boxers|briefs|bikini|swimsuit|leotard|nightgown|pajamas?|negligee|bodysuit|corset|babydoll|camisole)\b|内衣|胸罩|内裤|泳装|泳衣|比基尼|睡衣|睡裙|肚兜|贴身|裹胸/,
     },
     {
         part: 'footwear',
@@ -314,9 +367,9 @@ export function characterBoundCardKey(character) {
     return normalizeStCardKey(character?.boundCardKey);
 }
 
-/** Counts characters whose `boundCardKey` is empty (legacy / global). */
+/** Counts non-Tag characters whose `boundCardKey` is empty (legacy / global). */
 export function countUnboundCharacters(characters) {
-    return (characters || []).filter((character) => !characterBoundCardKey(character)).length;
+    return (characters || []).filter((character) => character?.sourceType !== 'tag' && !characterBoundCardKey(character)).length;
 }
 
 const DEFAULT_PLACEHOLDER_NAMES = new Set([
@@ -365,6 +418,7 @@ export function normalizeCharacter(raw = {}) {
         name,
         aliases: normalizeAliases(source.aliases, name),
         gender: normalizeGender(source.gender),
+        raceCategory: normalizeCharacterRace(source.raceCategory || source.race_category || '', inferCharacterRace(source)),
         style: normalizeCharacterStyle(source.style),
         appearance: String(source.appearance || '').trim(),
         pendingZhAppearance: String(source.pendingZhAppearance || '').trim(),
@@ -579,14 +633,18 @@ export function recommendedOutfitsFor(character, outfits) {
  * `cardKey`: `'all'` or empty skips card filtering; `'__unbound__'` matches
  * characters with an empty `boundCardKey`; otherwise exact `boundCardKey`.
  */
-export function filterCharacters(characters, { gender = 'all', style = 'all', query = '', cardKey = '', currentCardKey = '', sourceFilter = 'all' } = {}) {
+export function filterCharacters(characters, { gender = 'all', style = 'all', raceCategory = 'all', hideNonhuman = false, query = '', cardKey = '', currentCardKey = '', sourceFilter = 'all' } = {}) {
     const needle = String(query || '').trim().toLowerCase();
     const scope = String(cardKey || '').trim();
     const curKey = normalizeStCardKey(currentCardKey || (scope && scope !== 'all' && scope !== '__unbound__' ? scope : ''));
     const srcFilter = String(sourceFilter || 'all').trim().toLowerCase();
+    const raceFilter = String(raceCategory || 'all').trim().toLowerCase();
     return (characters || []).filter((character) => {
         if (gender && gender !== 'all' && character.gender !== gender) return false;
         if (style && style !== 'all' && character.style !== style) return false;
+        const charRace = normalizeCharacterRace(character.raceCategory, inferCharacterRace(character));
+        if (raceFilter && raceFilter !== 'all' && charRace !== raceFilter) return false;
+        if (hideNonhuman && isNonhumanRace(charRace)) return false;
         if (scope && scope !== 'all') {
             const key = characterBoundCardKey(character);
             if (scope === '__unbound__') {
@@ -676,12 +734,20 @@ export function mergeCharacterWithExisting(existing, incoming, mode = 'append', 
     ]));
     const updatedAt = new Date().toISOString();
     if (mode === 'overwrite') {
+        const hasExplicitAliases = Array.isArray(incoming?.aliases) && incoming.aliases.length > 0;
         return normalizeCharacter({
             ...base,
             ...patch,
             id: base.id,
             createdAt: base.createdAt,
             updatedAt,
+            aliases: hasExplicitAliases ? patch.aliases : base.aliases,
+            boundLoras: base.boundLoras?.length ? base.boundLoras : patch.boundLoras,
+            autoApplyBoundLoras: Boolean(base.autoApplyBoundLoras || patch.autoApplyBoundLoras),
+            coverBlob: base.coverBlob || patch.coverBlob,
+            coverThumbBlob: base.coverThumbBlob || patch.coverThumbBlob,
+            coverHistoryId: base.coverHistoryId || patch.coverHistoryId,
+            dbZhAppearance: base.dbZhAppearance || patch.dbZhAppearance,
             // Extraction never clears an existing card binding unless the
             // incoming payload explicitly carries a new binding.
             boundCardKey: patch.boundCardKey || base.boundCardKey,

@@ -115,13 +115,15 @@ function collectNameKeys(rec) {
 function findCharByName(list, name, cardKey) {
     const needle = normNameKey(name);
     if (!needle) return null;
+    const isTagChar = (c) => String(c?.sourceType || '') === 'tag';
     if (cardKey) {
         const hit = list.find((c) => c?.boundCardKey === cardKey && collectNameKeys(c).has(needle));
         if (hit) return hit;
     }
-    const unbound = list.find((c) => !c?.boundCardKey && collectNameKeys(c).has(needle));
+    // Global Tag characters must never be hijacked by DB sync name collisions.
+    const unbound = list.find((c) => !c?.boundCardKey && !isTagChar(c) && collectNameKeys(c).has(needle));
     if (unbound) return unbound;
-    return list.find((c) => collectNameKeys(c).has(needle)) || null;
+    return list.find((c) => !isTagChar(c) && collectNameKeys(c).has(needle)) || null;
 }
 
 function findByNameOrAlias(list, name) {
@@ -340,7 +342,8 @@ export const dbAssetSyncMethods = {
                         ? existing.gender
                         : (item.gender || existing.gender || 'other');
                     const nextSummary = String(existing.summary || '').trim() || item.summary || '';
-                    const nextBoundCardKey = existing.boundCardKey || cardKey;
+                    const keepUnboundTag = existing.sourceType === 'tag' && !existing.boundCardKey;
+                    const nextBoundCardKey = existing.boundCardKey || (keepUnboundTag ? '' : cardKey);
                     const nextBoundCardName = existing.boundCardName || (nextBoundCardKey ? cardName : '');
                     const changed = nextAppearance !== existing.appearance
                         || nextGender !== existing.gender

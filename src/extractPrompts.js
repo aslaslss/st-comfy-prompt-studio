@@ -6,8 +6,13 @@
  * section. Pure functions only — no DOM / storage / network access.
  */
 import {
+    OUTFIT_PARTS,
     OUTFIT_PART_IDS,
+    CHARACTER_RACE_CATEGORIES,
+    CHARACTER_NONHUMAN_RACE_IDS,
     classifyOutfitPart,
+    normalizeCharacterRace,
+    inferCharacterRace,
     normalizeGender,
     normalizeOutfitPart,
     outfitPromptText,
@@ -90,7 +95,8 @@ export function getExtractStyle(styleId) {
  */
 export const MOSS_EXTRACTION_RULES = Object.freeze([
     '【单短语无句号格式】characters[].appearance、outfits[].prompt、parts[].prompt 必须全部是「首字母小写开头（专有名词除外）、末尾不带任何句号或标点」的单条流畅英文名词短语；严禁拆成多个以 She is... / She has... / Her body is... 开头的独立句子，也不要使用分号或换行。',
-    '【外貌：去网文虚词转客观视觉词】characters[].appearance 控制在约 30~55 个英文词，统一以不定冠词主体开头（如 a slender teenage girl with ...），只写可见的五官、脸型、发质发色、瞳色、年龄感、身高体型、肤色等客观视觉特征；禁止提取性格、情绪、气质或行为能力词（严禁 vibrant、mischievous、affectionate、flexible、gracefully、cheerful、gentle 等）；把轻小说夸张修辞转成真实视觉英语（例如用 fair smooth skin 替代 translucent fair skin，用 soft creamy-blonde hair 替代 milk-blonde，用 full natural rosy lips 替代 plump rosy pout）。',
+    '【外貌：去网文虚词转客观视觉词】characters[].appearance 控制在约 45~75 个英文词，统一以不定冠词主体开头（如 a slender teenage girl with ...），只写可见的五官、脸型、发质发色、瞳色、年龄感、身高体型、肤色等客观视觉特征；禁止提取性格、情绪、气质或行为能力词（严禁 vibrant、mischievous、affectionate、flexible、gracefully、cheerful、gentle 等）；把轻小说夸张修辞转成真实视觉英语（例如用 fair smooth skin 替代 translucent fair skin，用 soft creamy-blonde hair 替代 milk-blonde，用 full natural rosy lips 替代 plump rosy pout）。',
+    '【五官骨相 5 维防撞脸】characters[].appearance 必须逐项刻画：① 脸型与骨相轮廓；② 眼型、眼角、眼窝与眉形（严禁只写瞳色）；③ 鼻梁与鼻尖形态；④ 唇形与下颌；⑤ 泪痣 / 淡雀斑 / 酒窝 / 冷暖肤质等辨识锚点；严禁同批角色复读同一套万能脸模板。',
     '【服装：颜色 + 材质纹理 + 版型剪裁 + 关键结构细节】单件服装 outfits[].prompt / parts[].prompt 控制在约 10~25 个英文词，套装（category 为 set）约 20~45 个词；按「颜色 + 材质纹理 + 版型剪裁 + 关键结构细节（领口 / 袖型 / 衣长 / 系带 / 开衩 / 蕾丝边等）」顺序组织；严禁使用 luxurious、glamorous、elegant、delicate、stunning、sexy 等空泛评价词。',
     '【服装字段绝对纯净可双用】服装字段严禁出现人称代词、穿戴动词或人物身体词，绝对禁止 She wears、wearing、dressed in、a girl in、on her body 等写法；确保同一段服装描述既能直接拼接到人物外貌之后，又能直接用于生成无人物纯服装预览图。',
     '【禁写画风 / 构图 / 人数 / 背景 / 光影】外貌与服装字段均严禁写入画风词（anime、realistic）、构图或人数词（solo、character sheet、multiple girls）、背景或光影词（white background、studio lighting、sunlight、bokeh）；同时禁用下划线（写 long black hair）和 (tag:1.2) 权重括号。',
@@ -101,6 +107,7 @@ export const EXTRACTION_MARKER = '[CPS_EXTRACT]';
 export const EXTRACTION_INPUT_MARKER = '[CPS_EXTRACT_INPUT]';
 export const STYLE_CONVERT_MARKER = '[CPS_STYLE_CONVERT]';
 export const STYLE_CONVERT_INPUT_MARKER = '[CPS_STYLE_CONVERT_INPUT]';
+export const NONHUMAN_TAG_FILTER_RE = /\b(monster girl|kemonomimi|catgirl|cat girl|fox girl|wolf girl|rabbit girl|horse girl|animal ears|cat ears|fox ears|wolf ears|rabbit ears|tail|furry|lamia|mermaid|harpy|arachne|centaur|slime girl|dragon girl|demon girl|succubus|vampire|elf|elven|fairy|dwarf|orc|dragonkin|angel|tiefling|mecha|android|cyborg|robot|gynoid|cyberpunk|cybernetic|tentacle|monster|alien)\b|兽耳|猫耳|狐耳|狼耳|兔耳|兽娘|亚人|魔物娘|蛇女|人鱼|半人马|史莱姆|龙娘|魅魔|吸血鬼|恶魔|异种|触手|精灵|矮人|兽人|龙裔|妖精|天使|机械|机娘|赛博|仿生|义体|机器人|尾巴/i;
 
 /** Extraction scope modes (single-purpose imports must never touch the other store). */
 export const EXTRACT_MODES = Object.freeze([
@@ -222,19 +229,15 @@ export function inferPoseCategory(item = {}) {
 }
 
 const POSE_EXPLICIT_MULTI_FRAME_RE = /\b(2girls|3girls|2boys|threesome|foursome|gangbang|group sex|orgy|double penetration|mmf|ffm|yuri|two girls|multiple girls)\b|双女主|多人同框|群交|3p|轮奸|双飞/i;
-const POSE_NSFW_SERVING_EXEMPT_RE = /\b(fellatio|blowjob|deepthroat|irrumatio|paizuri|titfuck|handjob|footjob|thighjob|breast smother|oral|licking penis|sucking|bukkake|facial|cum on face|pov crotch|cunnilingus pov)\b|侍奉|口交|深喉|乳交|手交|足交|腿交|颜射|舔舐|含服/i;
-const POSE_MULTI_ACTOR_RE = /\b(2girls|2boys|1boy\s*1girl|couple|two people|two girls|hugging|hug|kiss|kissing|french kiss|embrace|embracing|cuddle|cuddling|kabedon|princess carry|bridal carry|holding hands|back-to-back|back to back|linked arms|lap pillow|sitting on lap|piggyback|straddling partner|missionary|doggystyle|cowgirl|mating press|standing sex|from behind sex|threesome|group)\b|双人|情侣|拥抱|接吻|亲吻|壁咚|公主抱|牵手|膝枕|背靠背|依偎|合照|骑乘|后入|传教士|多人/i;
+const POSE_MULTI_ACTOR_RE = /\b(2girls|2boys|1boy\s*1girl|couple|two people|two girls|hugging|hug|kiss|kissing|french kiss|embrace|embracing|cuddle|cuddling|kabedon|princess carry|bridal carry|holding hands|back-to-back|back to back|linked arms|lap pillow|sitting on lap|piggyback|straddling partner|missionary|doggystyle|cowgirl|mating press|standing sex|from behind sex|threesome|group|fellatio|blowjob|deepthroat|irrumatio|paizuri|titfuck|handjob|footjob|thighjob|breast smother|oral|licking penis|sucking|bukkake|facial|cum on face|pov crotch|cunnilingus|sex|penetration)\b|双人|情侣|拥抱|接吻|亲吻|壁咚|公主抱|牵手|膝枕|背靠背|依偎|合照|骑乘|后入|传教士|多人|侍奉|口交|深喉|乳交|手交|足交|腿交|颜射|含服|交合/i;
 
 /**
  * Infers whether a pose/action preset is 'solo' or 'multi'.
- * Priority:
+ * All actions (including NSFW) follow actual participant count:
  *  1. Manual override (`item.actorScopeManual === true` + explicit 'solo' | 'multi')
- *  2. NSFW serving exemption (oral/paizuri/handjob/footjob etc. with a single focal subject -> 'solo',
- *     unless explicit multi-subject frame keywords like 2girls/threesome/3p are also present;
- *     overrides AI mislabeling as 'multi')
+ *  2. Multi-actor interaction / NSFW serving or sex with another person / category === 'duo' -> 'multi'
  *  3. Explicit item.actorScope ('solo' | 'multi')
- *  4. Multi-actor interaction / category === 'duo' -> 'multi'
- *  5. Default -> 'solo'
+ *  4. Default -> 'solo'
  */
 export function inferPoseActorScope(item = {}) {
     const explicit = String(item?.actorScope || item?.actor_scope || '').trim().toLowerCase();
@@ -248,14 +251,11 @@ export function inferPoseActorScope(item = {}) {
         item?.scene,
         ...(Array.isArray(item?.aliases) ? item.aliases : []),
     ].filter(Boolean).join(' ').toLowerCase();
-    if (POSE_NSFW_SERVING_EXEMPT_RE.test(text) && !POSE_EXPLICIT_MULTI_FRAME_RE.test(text)) {
-        return 'solo';
-    }
-    if (explicit === 'solo' || explicit === 'multi') return explicit;
     const rawCat = String(item?.category || '').trim().toLowerCase();
     if (rawCat === 'duo' || POSE_EXPLICIT_MULTI_FRAME_RE.test(text) || POSE_MULTI_ACTOR_RE.test(text)) {
         return 'multi';
     }
+    if (explicit === 'solo' || explicit === 'multi') return explicit;
     return 'solo';
 }
 
@@ -293,9 +293,18 @@ export function normalizeCategoryPlan(plan = null) {
     const allowedModes = ['auto', 'even', 'custom'];
     const poseMode = allowedModes.includes(src.poseCatMode) ? src.poseCatMode : 'auto';
     const sceneMode = allowedModes.includes(src.sceneCatMode) ? src.sceneCatMode : 'auto';
+    const outfitMode = allowedModes.includes(src.outfitCatMode) ? src.outfitCatMode : 'auto';
+    const charRaceMode = allowedModes.includes(src.charRaceMode) ? src.charRaceMode : 'auto';
+    const charExcludeNonhuman = src.charExcludeNonhuman === true;
+    const allowedRaceIds = CHARACTER_RACE_CATEGORIES.map((item) => item.id);
+    const charCustomRaw = Array.isArray(src.charCustomRaces) ? src.charCustomRaces.filter((id) => allowedRaceIds.includes(id)) : [];
+    const charCustomRaces = charCustomRaw.length ? Array.from(new Set(charCustomRaw)) : ['east_asian', 'western', 'mixed_exotic'];
     const poseIncludeNsfw = src.poseCatIncludeNsfw === true;
+    const outfitIncludeNsfw = src.outfitCatIncludeNsfw === true;
     const poseCustomRaw = Array.isArray(src.poseCustomCats) ? src.poseCustomCats.filter((c) => POSE_CAT_IDS.includes(c)) : [];
     const poseCustom = poseCustomRaw.length ? Array.from(new Set(poseCustomRaw)) : ['expression', 'daily', 'intimate'];
+    const outfitCustomRaw = Array.isArray(src.outfitCustomCats) ? src.outfitCustomCats.filter((c) => OUTFIT_PART_IDS.includes(c)) : [];
+    const outfitCustom = outfitCustomRaw.length ? Array.from(new Set(outfitCustomRaw)) : ['set', 'dress', 'top', 'bottom'];
     const sceneCustomRaw = Array.isArray(src.sceneCustomCats) ? src.sceneCustomCats.filter((c) => SCENE_CAT_IDS.includes(c)) : [];
     const sceneCustom = sceneCustomRaw.length ? Array.from(new Set(sceneCustomRaw)) : ['indoor', 'outdoor', 'lighting', 'fantasy'];
     const allowedScopes = ['all', 'solo', 'multi'];
@@ -305,6 +314,12 @@ export function normalizeCategoryPlan(plan = null) {
         poseCatIncludeNsfw: poseIncludeNsfw,
         poseCustomCats: poseCustom,
         poseActorScopeFilter,
+        outfitCatMode: outfitMode,
+        outfitCatIncludeNsfw: outfitIncludeNsfw,
+        outfitCustomCats: outfitCustom,
+        charRaceMode,
+        charExcludeNonhuman,
+        charCustomRaces,
         sceneCatMode: sceneMode,
         sceneCustomCats: sceneCustom,
     };
@@ -323,7 +338,26 @@ export function buildCategoryPlanPromptLines(categoryPlan, { types = [], countTa
     const typeSet = new Set(Array.isArray(types) ? types : []);
     const poseLabel = (id) => POSE_CATEGORY_DEFS.find((c) => c.id === id)?.label || id;
     const sceneLabel = (id) => SCENE_CATEGORY_DEFS.find((c) => c.id === id)?.label || id;
+    const outfitLabel = (id) => OUTFIT_PARTS.find((c) => c.id === id)?.label || id;
+    const raceLabel = (id) => CHARACTER_RACE_CATEGORIES.find((c) => c.id === id)?.label || id;
     const out = [];
+    if (typeSet.has('character')) {
+        const humanRaceIds = CHARACTER_RACE_CATEGORIES.map((c) => c.id).filter((id) => !CHARACTER_NONHUMAN_RACE_IDS.includes(id));
+        if (plan.charExcludeNonhuman) {
+            out.push(`- 【人物族裔·仅人类】仅输出纯人类角色（raceCategory 只能为 ${humanRaceIds.join('|')}），严禁生成兽耳/亚人、魔物娘/异种、精灵/奇幻种族、机械/赛博等任何非人类或异种角色。`);
+        }
+        if (plan.charRaceMode === 'custom') {
+            const cats = plan.charExcludeNonhuman ? plan.charCustomRaces.filter((id) => !CHARACTER_NONHUMAN_RACE_IDS.includes(id)) : plan.charCustomRaces;
+            const finalCats = cats.length ? cats : humanRaceIds;
+            const desc = finalCats.map((id) => `${id}（${raceLabel(id)}）`).join('、');
+            out.push(`- 【人物族裔·自选限定】characters 的 raceCategory 只能输出以下勾选族裔：${desc}；严禁输出未勾选的族裔。`);
+        } else if (plan.charRaceMode === 'even') {
+            const cats = plan.charExcludeNonhuman ? humanRaceIds : CHARACTER_RACE_CATEGORIES.map((c) => c.id);
+            out.push(`- 【人物族裔·各类平均】characters 的 raceCategory 应在 ${cats.join(' / ')} 之间尽量均匀分配，禁止全部挤在 other。`);
+        } else {
+            out.push(`- 【人物族裔·智能归类】每条 characters 必须按实际内容如实填写 raceCategory（${CHARACTER_RACE_CATEGORIES.map((c) => c.id).join('|')}），禁止全部默认填 other。`);
+        }
+    }
     if (typeSet.has('action')) {
         if (plan.poseCatMode === 'custom') {
             const cats = plan.poseCustomCats;
@@ -346,9 +380,39 @@ export function buildCategoryPlanPromptLines(categoryPlan, { types = [], countTa
             out.push(`- 【动作子分类·智能归类】每条 actions 必须按实际内容如实填写 category（expression|daily|intimate|nsfw|duo|other），禁止全部默认填 daily。${plan.poseCatIncludeNsfw ? '已允许按内容如实输出 nsfw 动作并标为 "nsfw"。' : '未勾选「含 NSFW 动作」时请避免强行归入 "nsfw"。'}`);
         }
         if (plan.poseActorScopeFilter === 'solo') {
-            out.push('- 【动作人数限定·仅单人】所有 actions 必须为单人主体动作（"actorScope":"solo"），严禁输出双人/多人完整同框交互（如拥抱、接吻、牵手、双人合影等）；以单人为主体的 NSFW 侍奉动作（口交/乳交/手交/足交等）属于单人主体，允许保留并标为 "solo"。');
+            out.push('- 【动作人数限定·仅单人】所有 actions 必须为单人独立完成的动作（"actorScope":"solo"），严禁输出任何涉及 2 人及以上互动、侍奉或性交互的动作（如拥抱、接吻、牵手、双人合影、口交/乳交/手交/足交等）；所有动作（含 NSFW）统一按实际参与人数区分：1 人独自完成标 "solo"，任何涉及 2 人及以上互动/侍奉/性交互标 "multi"。');
         } else if (plan.poseActorScopeFilter === 'multi') {
-            out.push('- 【动作人数限定·仅多人】所有 actions 必须为双人或多人完整同框交互动作（"actorScope":"multi"，如拥抱、接吻、壁咚、公主抱、牵手、双人互动或多人同框体位），严禁输出纯单人独角戏动作。');
+            out.push('- 【动作人数限定·仅多人】所有 actions 必须为涉及 2 人及以上互动/侍奉/性交互的动作（"actorScope":"multi"，如拥抱、接吻、壁咚、公主抱、牵手、双人互动、多人同框体位或 NSFW 侍奉/性交互），严禁输出纯单人独角戏动作；所有动作（含 NSFW）统一按实际参与人数区分：1 人独自完成标 "solo"，任何涉及 2 人及以上互动/侍奉/性交互标 "multi"。');
+        }
+    }
+    if (typeSet.has('outfit') || typeSet.has('outfitCombo')) {
+        const hasOutfit = typeSet.has('outfit');
+        const hasCombo = typeSet.has('outfitCombo');
+        const comboAllowsNsfw = plan.outfitCatMode === 'custom' ? plan.outfitCustomCats.includes('nsfw') : plan.outfitCatIncludeNsfw;
+        const comboHint = hasCombo ? (comboAllowsNsfw ? '；outfitCombos 的 category 按内容填 "regular" 或 "nsfw"' : '；outfitCombos 的 category 填 "regular"（未允许 NSFW·情趣）') : '';
+        if (!hasOutfit && hasCombo) {
+            out.push(`- 【服装搭配分类】outfitCombos 的 category 按内容填 "regular" 或 "nsfw"${comboAllowsNsfw ? '（已允许输出 NSFW·情趣 搭配并标为 "nsfw"）' : '（未允许 NSFW·情趣 时避免输出 nsfw，统一填 "regular"）'}。`);
+        } else if (plan.outfitCatMode === 'custom') {
+            const cats = plan.outfitCustomCats;
+            const desc = cats.map((id) => `${id}（${outfitLabel(id)}）`).join('、');
+            const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}×${q.count}`).join('，') : '';
+            out.push(`- 【服装子分类·自选限定】outfits 只能输出以下勾选子分类：${desc}，并尽量在这些分类间平均分配${quota ? `（建议配额：${quota}）` : ''}；严禁输出未勾选的分类${comboHint}。`);
+            if (cats.includes('nsfw')) {
+                out.push('- 【NSFW / 情趣服装允许】用户已明确勾选 nsfw（NSFW / 情趣），请按需生成高质量情趣内衣、色情服饰、束缚装、暴露情趣制服等成人向服装描述，并将 outfits 的 "category" 标为 "nsfw"（outfitCombos 标为 "category":"nsfw"）。');
+            } else {
+                out.push('- 未勾选 nsfw（NSFW / 情趣）时，请避免生成露骨情趣/色情服装或强行归入 "nsfw"。');
+            }
+        } else if (plan.outfitCatMode === 'even') {
+            const cats = plan.outfitCatIncludeNsfw ? [...OUTFIT_PART_IDS] : OUTFIT_PART_IDS.filter((id) => id !== 'nsfw');
+            const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}(${outfitLabel(q.id)})×${q.count}`).join('，') : cats.map((id) => `${id}(${outfitLabel(id)})`).join('、');
+            out.push(`- 【服装子分类·各类平均】outfits 必须在 ${cats.join(' / ')} 之间均匀分配产出${countTarget > 0 ? `（本批建议配额：${quota}）` : ''}，严禁全部挤在 top 或 set${comboHint}。`);
+            if (plan.outfitCatIncludeNsfw) {
+                out.push('- 【含 NSFW / 情趣服装】已启用 NSFW / 情趣服装配额，属于情趣内衣/色情服饰/束缚装等的单品请准确标注 "category":"nsfw"（outfitCombos 标 "category":"nsfw"）。');
+            } else {
+                out.push('- 未启用 NSFW / 情趣服装时，请避免生成露骨情趣/色情服装或强行归入 "nsfw"。');
+            }
+        } else {
+            out.push(`- 【服装子分类·智能归类】每条 outfits 必须按实际内容如实填写 category（${OUTFIT_PART_IDS.join('|')}），禁止全部默认填 set${comboHint}。${plan.outfitCatIncludeNsfw ? '已允许按内容如实输出 NSFW / 情趣服装并标为 "nsfw"。' : '未勾选「含 NSFW / 情趣服装」时请避免强行生成或归入 "nsfw"。'}`);
         }
     }
     if (typeSet.has('scene')) {
@@ -417,11 +481,12 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
         ...((wantChar || wantOutfit || wantOutfitCombo || !explicitTypes)
             ? [
                 '2. 人衣严格分离：characters[].appearance 只记录五官、脸型、发型发色、瞳色、年龄感、身高体型、身材曲线、肤色与显著身体特征，严禁出现衣物词；服装字段（outfits[].prompt / outfitCombos[].prompt）只记录服装本身，严禁出现发色、瞳色、身材、年龄等人物身体词。',
+                '2b. 五官骨相 5 维防撞脸：characters[].appearance 控制在约 45~75 个英文词，必须逐项刻画：① 脸型与骨相轮廓；② 眼型、眼角、眼窝与眉形（严禁只写瞳色）；③ 鼻梁与鼻尖形态；④ 唇形与下颌；⑤ 泪痣 / 淡雀斑 / 酒窝 / 冷暖肤质等辨识锚点；严禁同批角色复读同一套万能脸模板。',
                 '3. 套装归属明确：人物自带的整套穿搭生成 category 为 "set" 的服装，并填写 sourceCharacterName（与角色名一致）；只描述单件且未要求拆分时归入对应部位分类。',
                 splitSetParts
-                    ? '4. 用户已开启「拆分套装为散件」：对每个套装，除 category 为 "set" 的主记录外，再把原文明确写出的单件拆到 parts 数组；parts[].category 只能是 top / bottom / dress / outerwear / underwear / footwear / accessory。'
+                    ? '4. 用户已开启「拆分套装为散件」：对每个套装，除 category 为 "set" 的主记录外，再把原文明确写出的单件拆到 parts 数组；parts[].category 只能是 top / bottom / dress / outerwear / underwear / footwear / accessory / nsfw。'
                     : '4. 用户未开启套装拆分：不要额外生成零散单件，套装只输出 category 为 "set" 的一条服装，parts 留空数组。',
-                '5. gender 只能是 "female" / "male" / "other"；无法判断时填 "other"。',
+                '5. gender 只能是 "female" / "male" / "other"；raceCategory 只能是 east_asian / western / mixed_exotic / kemonomimi / monster_nonhuman / fantasy_elf / cyber_mecha / other，按角色实际族裔填写，无法判断时填 "other"。',
             ]
             : []),
         `6. 输出风格：${spec.label} —— ${spec.description}`,
@@ -453,8 +518,8 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
                 '- 只输出本次勾选类型对应的字段；未勾选的字段必须为空数组 []。',
                 '- characters：角色外貌与资料（人衣分离），自带服装放 outfits。',
                 '- outfits：独立服装单品（纯服装描述，无人称代词 / wearing / 身体词）。',
-                '- outfitCombos：服装搭配预设，把同一套穿搭组合成一条完整纯服装提示词（style 为 moss/tag/anima/nai 之一，prompt 为纯服装描述，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」，禁止填 2 个中文别名）。',
-                '- actions：表情动作（姿势、表情、眼神、互动，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」；必须填写 actorScope：双人/多人完整同框交互标 "multi"，单人动作与以单人为主体的 NSFW 侍奉动作（口交/乳交/手交/足交等）统一标 "solo"）。',
+                '- outfitCombos：服装搭配预设，把同一套穿搭组合成一条完整纯服装提示词（style 为 moss/tag/anima/nai 之一，category 按内容填 "regular" 或 "nsfw"，prompt 为纯服装描述，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」，禁止填 2 个中文别名）。',
+                '- actions：表情动作（姿势、表情、眼神、互动，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」；必须填写 actorScope：所有动作（含 NSFW）统一按实际参与人数区分——1 人独自完成标 "solo"，任何涉及 2 人及以上互动/侍奉/性交互标 "multi"）。',
                 '- scenes：完整场景（背景、环境、氛围、光影、镜头构图，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」）。',
                 '- fullCombos：通用完整搭配（严禁包含任何人物外貌、发色、瞳色、体型或角色名！仅输出 outfit 纯服装 + pose 表情动作 + scene 场景氛围 + connectorOutfit + connectorScene，便于任意角色一键套用）。',
             ]
@@ -463,14 +528,14 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
         '## 输出格式（严格 JSON，不要 markdown 代码块，不要任何解释）',
         explicitTypes
             ? `{${[
-                wantChar ? '"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}]' : '"characters":[]',
+                wantChar ? '"characters":[{"name":"角色名","gender":"female","raceCategory":"east_asian|western|mixed_exotic|kemonomimi|monster_nonhuman|fantasy_elf|cyber_mecha|other","summary":"一句话介绍","appearance":"仅外貌与身材（45~75 英文词，含五官骨相 5 维）","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}]' : '"characters":[]',
                 wantOutfit ? '"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfits":[]',
-                wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","aliases":["简短别名"],"prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
+                wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","category":"regular","aliases":["简短别名"],"prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
                 wantScene ? '"scenes":[{"name":"场景名","category":"indoor|outdoor|lighting|camera|fantasy|other","aliases":["简短别名"],"prompt":"完整场景英文提示词"}]' : '"scenes":[]',
                 wantAction ? '"actions":[{"name":"动作名","category":"expression|daily|intimate|nsfw|duo|other","actorScope":"solo|multi","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
                 wantFullCombo ? '"fullCombos":[{"name":"完整搭配名","style":"moss","aliases":["简短别名"],"outfit":"纯服装英文","pose":"表情动作英文","scene":"场景环境光影英文","connectorOutfit":", wearing ","connectorScene":", "}]' : '"fullCombos":[]',
             ].join(',')}}`
-            : '{"characters":[{"name":"角色名","gender":"female","summary":"一句话介绍","appearance":"仅外貌与身材","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
+            : '{"characters":[{"name":"角色名","gender":"female","raceCategory":"east_asian|western|mixed_exotic|kemonomimi|monster_nonhuman|fantasy_elf|cyber_mecha|other","summary":"一句话介绍","appearance":"仅外貌与身材（45~75 英文词，含五官骨相 5 维）","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
         '',
         explicitTypes
             ? `如果没有任何可提取内容，返回 ${JSON.stringify(Object.fromEntries(['characters', 'outfits', 'outfitCombos', 'scenes', 'actions', 'fullCombos'].map((key) => [key, []])))}。`
@@ -478,7 +543,7 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
     ];
     const catPlanLines = buildCategoryPlanPromptLines(categoryPlan, { types: typeList, countTarget });
     if (catPlanLines.length) {
-        lines.push('', '## 动作 / 场景子分类分配策略', ...catPlanLines);
+        lines.push('', '## 动作 / 场景 / 服装子分类分配策略', ...catPlanLines);
     }
     if (sourceKind === 'tags') {
         lines.push(
@@ -678,6 +743,8 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         const appearance = cleanText(raw.appearance || raw.looks || raw.appearance_description || '');
         const summary = cleanText(raw.summary || raw.intro || raw.description || '');
         const gender = normalizeGender(raw.gender || 'other');
+        const rawRace = cleanText(raw.raceCategory || raw.race_category || '').toLowerCase();
+        const raceCategory = normalizeCharacterRace(rawRace, inferCharacterRace({ name, appearance, summary, aliases: raw.aliases }));
         const outfits = (Array.isArray(raw.outfits) ? raw.outfits : []).map((outfit) => normalizeExtractedOutfit(outfit, name)).filter(Boolean);
         const closestExistingId = cleanText(raw.closestExistingId || raw.closest_existing_id || '');
         const dedupSig = normalizeDedupSig('character', raw.dedupSig || raw.dedup_sig);
@@ -687,6 +754,7 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         return {
             name: name || '未命名角色',
             gender,
+            raceCategory,
             summary,
             appearance,
             outfits,
@@ -754,8 +822,15 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                 const dedupSig = normalizeDedupSig('outfitCombo', raw.dedupSig || raw.dedup_sig);
                 const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
                 const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
+                const rawComboCategory = cleanText(raw.category || raw.comboCategory || raw.combo_category || '').toLowerCase();
+                const comboCategory = rawComboCategory === 'nsfw'
+                    ? 'nsfw'
+                    : rawComboCategory === 'regular'
+                        ? 'regular'
+                        : (classifyOutfitPart(`${finalName} ${prompt || finalName}`) === 'nsfw' ? 'nsfw' : 'regular');
                 return {
                     name: finalName,
+                    category: comboCategory,
                     style: ['moss', 'tag', 'anima', 'nai'].includes(raw.style) ? raw.style : 'moss',
                     aliases: parseAliases(raw.aliases, finalName),
                     prompt: prompt || finalName,
@@ -1491,13 +1566,13 @@ export function planTagBatchExtraction({
 } = {}) {
     const cleanTypes = Array.isArray(types) && types.length ? types : ['outfitCombo'];
     const count = Number.isFinite(Number(tagCount)) ? Math.max(0, Math.round(Number(tagCount))) : (Array.isArray(selectedTags) ? selectedTags.length : 0);
-    const perType = Math.max(1, Math.min(20, Math.round(Number(targetPerType) || 5)));
+    const perType = Math.max(1, Math.min(100, Math.round(Number(targetPerType) || 5)));
     const perBatchCap = Math.max(3, Math.min(4, Math.round(Number(batchSize) || 4)));
-    const forcedBatches = Math.max(0, Math.min(10, Math.round(Number(manualBatches) || 0)));
+    const forcedBatches = Math.max(0, Math.min(25, Math.round(Number(manualBatches) || 0)));
     const rawManualLimit = Number(manualTagLimit);
     let manualLimit = 0;
     if (Number.isFinite(rawManualLimit) && rawManualLimit !== 0) {
-        manualLimit = rawManualLimit < 0 ? -1 : Math.max(40, Math.min(200, Math.round(rawManualLimit)));
+        manualLimit = rawManualLimit < 0 ? -1 : Math.max(40, Math.min(20000, Math.round(rawManualLimit)));
     }
     const resolveLimit = (fallback) => {
         if (manualLimit === -1) return Math.max(1, count || fallback);
@@ -1518,14 +1593,14 @@ export function planTagBatchExtraction({
             useBatched: false,
             batches: 1,
             perBatch: perType,
-            batchTagLimit: resolveLimit(Math.min(100, Math.max(60, count || 80))),
+            batchTagLimit: resolveLimit(Math.min(1000, Math.max(80, count || 80))),
         };
     }
-    // Manual N batches (2~10): strictly split into N batches, evenly distributing targetPerType.
+    // Manual N batches (2~25): strictly split into N batches, evenly distributing targetPerType.
     if (forcedBatches >= 2) {
         const batches = forcedBatches;
         const perBatch = Math.max(1, Math.ceil(perType / batches));
-        const fallback = count > 0 ? Math.min(200, Math.max(60, Math.ceil(count / Math.max(1, batches * 0.75)))) : 80;
+        const fallback = count > 0 ? Math.min(1000, Math.max(80, Math.ceil(count / Math.max(1, batches * 0.75)))) : 80;
         return {
             ...base,
             useBatched: true,
@@ -1542,13 +1617,13 @@ export function planTagBatchExtraction({
             useBatched: false,
             batches: 1,
             perBatch: perType,
-            batchTagLimit: resolveLimit(Math.min(100, Math.max(60, count || 80))),
+            batchTagLimit: resolveLimit(Math.min(1000, Math.max(80, count || 80))),
         };
     }
     const batchesByCount = Math.ceil(perType / perBatchCap);
     const batches = Math.max(2, batchesByCount);
     const perBatch = Math.max(1, Math.min(4, Math.ceil(perType / batches)));
-    const fallback = Math.min(100, Math.max(60, count > 0 ? Math.min(100, Math.max(60, Math.ceil(count / Math.max(1, batches * 0.75)))) : 80));
+    const fallback = Math.min(1000, Math.max(80, Math.ceil(count / Math.max(1, batches * 0.75))));
     return {
         ...base,
         useBatched: true,
@@ -1669,6 +1744,7 @@ export function sampleBalancedTagsForBatch(selectedTags = [], {
     avoidOverused = true,
     categories = [],
     types = [],
+    excludeNonhuman = false,
     rng = Math.random,
 } = {}) {
     const catMap = new Map((categories || []).map((c) => [c.id, cleanText(c.name) || '未分类']));
@@ -1680,6 +1756,7 @@ export function sampleBalancedTagsForBatch(selectedTags = [], {
             : raw;
         const en = cleanText(tagObj?.en || tagObj?.tag);
         if (!en) continue;
+        if (excludeNonhuman && NONHUMAN_TAG_FILTER_RE.test(`${en} ${cleanText(tagObj?.zh || '')}`)) continue;
         const catName = catMap.get(tagObj.categoryId) || cleanText(tagObj.categoryName) || '未分类';
         if (!byCat.has(catName)) byCat.set(catName, []);
         byCat.get(catName).push({ ...tagObj, en, categoryName: catName });
@@ -1955,7 +2032,7 @@ export function buildTagBatchSystemPrompt({
         '  1. JSON 结构严格合法，未勾选类型的数组保持 `[]`；',
         '  2. `sourceTags` 如实引用 2~8 个本批备选池里实际出现的英文源 Tag（严禁编造），可附简短 `comboNote` 说明搭配亮点；',
         '  3. 每条 `aliases` 严格为「最多 1 个中文 + 0~1 个英文」，并避免与用户提示词里的已有预设/前批标题撞题；',
-        '  4. `actions` 标明 `actorScope`（双人/多人完整同框标 `"multi"`，单人及以单人为主体的 NSFW 侍奉动作标 `"solo"`）；涉及角色/服装时保持人衣分离。',
+        '  4. `actions` 标明 `actorScope`（所有动作含 NSFW 统一按实际参与人数区分：1 人独自完成标 `"solo"`，任何涉及 2 人及以上互动/侍奉/性交互标 `"multi"`）；涉及角色/服装时保持人衣分离。',
         `- 本批为每个勾选类型生成约 ${countTarget} 套题材与构图各异的高质量方案；可附简短 \`dedupSig\` 便于防重。`,
     ];
     const core = `${base}\n${extra.join('\n')}`;

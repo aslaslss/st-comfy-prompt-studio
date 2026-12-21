@@ -14,7 +14,7 @@
  * connection cache) live in SillyTavern.extensionSettings, not here.
  */
 
-import { normalizeCharacter, normalizeOutfit } from './wardrobe.js';
+import { normalizeCharacter, normalizeOutfit, classifyOutfitPart } from './wardrobe.js';
 import { normalizeTagUsageLedger } from './dedupEngine.js';
 import { enforceBilingualAliases } from './atKeywordEngine.js';
 import { inferPoseActorScope } from './extractPrompts.js';
@@ -51,8 +51,41 @@ export const STORE_NAMES = Object.freeze({
     fullCombos: 'fullCombos',
 });
 
-const HISTORY_SOFT_LIMIT = 200;
+const HISTORY_SOFT_LIMIT = 500;
 let dbPromise = null;
+
+/** Asks the browser for persistent storage so IndexedDB is not evicted under pressure. */
+export async function requestPersistentStorage() {
+    try {
+        if (typeof navigator === 'undefined' || !navigator.storage?.persist) return false;
+        if (typeof navigator.storage.persisted === 'function' && await navigator.storage.persisted()) return true;
+        return Boolean(await navigator.storage.persist());
+    } catch {
+        return false;
+    }
+}
+
+/** Reports persistent-storage grant status and usage/quota estimates (MB). */
+export async function getStoragePersistenceInfo() {
+    const out = { supported: false, persisted: false, usage: 0, quota: 0, usageMB: 0, quotaMB: 0 };
+    try {
+        if (typeof navigator === 'undefined' || !navigator.storage) return out;
+        out.supported = typeof navigator.storage.persist === 'function' || typeof navigator.storage.persisted === 'function';
+        if (typeof navigator.storage.persisted === 'function') {
+            out.persisted = Boolean(await navigator.storage.persisted());
+        }
+        if (typeof navigator.storage.estimate === 'function') {
+            const est = await navigator.storage.estimate();
+            out.usage = Number(est?.usage) || 0;
+            out.quota = Number(est?.quota) || 0;
+            out.usageMB = Math.round((out.usage / 1048576) * 100) / 100;
+            out.quotaMB = Math.round((out.quota / 1048576) * 100) / 100;
+        }
+    } catch {
+        // ignore unsupported / denied storage APIs
+    }
+    return out;
+}
 
 function ensureIndexedDb() {
     if (typeof indexedDB === 'undefined' || !indexedDB) {
@@ -65,6 +98,8 @@ function openDatabase() {
         return dbPromise;
     }
     ensureIndexedDb();
+    // First DB open: silently request persistent storage (never blocks / never throws).
+    try { requestPersistentStorage().catch(() => {}); } catch { /* ignore */ }
     dbPromise = new Promise((resolve, reject) => {
         const request = indexedDB.open(DB_NAME, DB_VERSION);
         request.onupgradeneeded = () => {
@@ -439,8 +474,23 @@ async function pruneHistoryTo(limit = HISTORY_SOFT_LIMIT) {
     if (all.length <= limit) {
         return 0;
     }
+    const [characters, outfits] = await Promise.all([
+        getAll(STORE_NAMES.characters),
+        getAll(STORE_NAMES.outfits),
+    ]);
+    const protectedIds = new Set();
+    for (const character of characters || []) {
+        const id = String(character?.coverHistoryId || '').trim();
+        if (id) protectedIds.add(id);
+    }
+    for (const outfit of outfits || []) {
+        const id = String(outfit?.previewHistoryId || '').trim();
+        if (id) protectedIds.add(id);
+    }
     const sorted = all.sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
-    const overflow = sorted.slice(0, all.length - limit);
+    const removable = sorted.filter((record) => !protectedIds.has(String(record?.id || '')));
+    const overflow = removable.slice(0, Math.max(0, all.length - limit));
+    if (!overflow.length) return 0;
     return withStore(STORE_NAMES.history, 'readwrite', async (store) => {
         for (const record of overflow) {
             store.delete(record.id);
@@ -657,14 +707,22 @@ export async function clearScenePresets() {
 export function normalizeOutfitCombo(combo = {}) {
     const now = Date.now();
     const name = String(combo?.name || '未命名服装搭配').trim() || '未命名服装搭配';
+    const prompt = String(combo?.prompt || '').trim();
+    const rawCategory = String(combo?.category || '').trim().toLowerCase();
+    const category = rawCategory === 'nsfw'
+        ? 'nsfw'
+        : rawCategory
+            ? 'regular'
+            : (classifyOutfitPart(`${name} ${prompt}`) === 'nsfw' ? 'nsfw' : 'regular');
     return {
         id: String(combo?.id || `ocombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
         name,
+        category,
         style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
         aliases: normalizePresetAliases(combo?.aliases, name),
         dedupSig: combo?.dedupSig && typeof combo.dedupSig === 'object' ? { ...combo.dedupSig } : null,
         items: Array.isArray(combo?.items) ? combo.items.filter((item) => item && (item.text || item.id || item.name)) : [],
-        prompt: String(combo?.prompt || '').trim(),
+        prompt,
         coverBlob: combo?.coverBlob || null,
         coverThumbBlob: combo?.coverThumbBlob || null,
         sourceCharacterId: String(combo?.sourceCharacterId || ''),
@@ -1183,7 +1241,7 @@ function normalizeArray(value, fallback = []) {
 /**
  * Restores data from a backup. Callers should ask for confirmation first.
  */
-export async function restoreDatabaseBackup(backup, { includeHistory = true } = {}) {
+export async function restoreDatabaseBackup(backup, { includeHistory = true, preserveTags = false } = {}) {
     const data = backup && typeof backup === 'object' ? (backup.data || backup) : null;
     if (!data || typeof data !== 'object') {
         throw new Error('备份文件格式不正确：缺少 data 字段。');
@@ -1285,8 +1343,52 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
         });
     }
 
-    await clearStore(STORE_NAMES.categories);
-    await clearStore(STORE_NAMES.tags);
+    let addedCategoryCount = 0;
+    let addedTagCount = 0;
+    if (preserveTags) {
+        const existingCategories = await getAll(STORE_NAMES.categories);
+        const existingTags = await getAll(STORE_NAMES.tags);
+        const normalizeTagNameKey = (en) => String(en || '').trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
+        const catIds = new Set(existingCategories.map((item) => String(item?.id || '')));
+        const catByName = new Map(existingCategories
+            .map((item) => [String(item?.name || '').trim().toLowerCase(), String(item?.id || '')])
+            .filter(([name, id]) => name && id));
+        const catIdMap = new Map();
+        const missingCategories = [];
+        for (const item of categories) {
+            const id = String(item.id);
+            if (catIds.has(id)) continue;
+            const nameKey = String(item.name || '').trim().toLowerCase();
+            if (nameKey && catByName.has(nameKey)) {
+                catIdMap.set(id, catByName.get(nameKey));
+                continue;
+            }
+            missingCategories.push(item);
+            catIds.add(id);
+            if (nameKey) catByName.set(nameKey, id);
+        }
+        const tagIds = new Set(existingTags.map((item) => String(item?.id || '')));
+        const tagNameKeys = new Set(existingTags.map((item) => normalizeTagNameKey(item?.en)).filter(Boolean));
+        const missingTags = [];
+        for (const tag of tags) {
+            const id = String(tag.id);
+            const nameKey = normalizeTagNameKey(tag.en);
+            if (tagIds.has(id) || (nameKey && tagNameKeys.has(nameKey))) continue;
+            const mappedCategoryId = catIdMap.get(String(tag.categoryId || ''));
+            missingTags.push(mappedCategoryId ? { ...tag, categoryId: mappedCategoryId } : tag);
+            tagIds.add(id);
+            if (nameKey) tagNameKeys.add(nameKey);
+        }
+        if (missingCategories.length) await bulkPut(STORE_NAMES.categories, missingCategories);
+        if (missingTags.length) await bulkPut(STORE_NAMES.tags, missingTags);
+        addedCategoryCount = missingCategories.length;
+        addedTagCount = missingTags.length;
+    } else {
+        await clearStore(STORE_NAMES.categories);
+        await clearStore(STORE_NAMES.tags);
+        if (categories.length) await bulkPut(STORE_NAMES.categories, categories);
+        if (tags.length) await bulkPut(STORE_NAMES.tags, tags);
+    }
     await clearStore(STORE_NAMES.promptPresets);
     await clearStore(STORE_NAMES.characters);
     await clearStore(STORE_NAMES.outfits);
@@ -1297,8 +1399,6 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
     if (includeHistory) {
         await clearStore(STORE_NAMES.history);
     }
-    if (categories.length) await bulkPut(STORE_NAMES.categories, categories);
-    if (tags.length) await bulkPut(STORE_NAMES.tags, tags);
     if (promptPresets.length) await bulkPut(STORE_NAMES.promptPresets, promptPresets);
     if (characters.length) await bulkPut(STORE_NAMES.characters, characters);
     if (outfits.length) await bulkPut(STORE_NAMES.outfits, outfits);
@@ -1315,8 +1415,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true } = 
         await setMeta('tagUsageLedger', normalizeTagUsageLedger(data.tagUsageLedger));
     }
     return {
-        categories: categories.length,
-        tags: tags.length,
+        categories: preserveTags ? addedCategoryCount : categories.length,
+        tags: preserveTags ? addedTagCount : tags.length,
         promptPresets: promptPresets.length,
         characters: characters.length,
         outfits: outfits.length,

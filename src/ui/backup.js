@@ -186,11 +186,42 @@ export const backupMethods = {
             toast('这个文件不是 Comfy Prompt Studio 的全量备份，或缺少 settings/database 字段。', 'error');
             return;
         }
-        const confirmed = await confirmDialog({
-            title: '恢复全量备份',
-            message: '导入会覆盖当前扩展设置、配置档案、工作流、固定词、标签库、编辑区预设、全部角色/衣柜/动作/场景/搭配预设与历史。当前数据不会自动备份，建议先导出一次。',
-            confirmText: '覆盖并恢复',
-            danger: true,
+        const confirmed = await new Promise((resolve) => {
+            let settled = false;
+            const finish = (val) => {
+                if (settled) return;
+                settled = true;
+                resolve(val);
+            };
+            const modal = this.openAppDialog({
+                title: '恢复全量备份',
+                subtitle: '导入会覆盖当前扩展设置、配置档案、工作流、固定词、编辑区预设、全部角色/衣柜/动作/场景/搭配预设与历史。当前数据不会自动备份，建议先导出一次。',
+                onClose: () => finish(null),
+                body: `
+                    <div class="cps-export-options">
+                        <label class="cps-check"><input type="checkbox" id="cps-import-preserve-tags"><span>保留当前已安装的词库包与标签（不清空现有词库）</span></label>
+                        <p class="cps-note">勾选后不会清空当前分类与标签，仅把备份中缺失的标签增量补入；扩展设置与其他预设仍按备份恢复。</p>
+                    </div>`,
+            });
+            const cb = modal.body.querySelector('#cps-import-preserve-tags');
+            const footer = document.createElement('div');
+            footer.className = 'cps-form-actions';
+            const cancel = document.createElement('button');
+            cancel.type = 'button';
+            cancel.className = 'cps-btn cps-btn-ghost';
+            cancel.textContent = '取消';
+            cancel.addEventListener('click', () => modal.close());
+            const run = document.createElement('button');
+            run.type = 'button';
+            run.className = 'cps-btn cps-btn-danger';
+            run.textContent = '覆盖并恢复';
+            run.addEventListener('click', () => {
+                finish({ preserveTags: Boolean(cb?.checked) });
+                modal.close();
+            });
+            footer.append(cancel, run);
+            modal.footer.appendChild(footer);
+            modal.footer.hidden = false;
         });
         if (!confirmed) return;
         this.setBusy(true, '恢复全量备份');
@@ -198,7 +229,7 @@ export const backupMethods = {
             replaceSettings(data.settings);
             this.settings = getSettings();
             const includeHistory = data.meta?.includeHistory !== false;
-            await restoreDatabaseBackup({ data: data.database }, { includeHistory });
+            await restoreDatabaseBackup({ data: data.database }, { includeHistory, preserveTags: confirmed.preserveTags === true });
             const [categories, tags, presets, characters, outfits, outfitCombos, posePresets, scenePresets, fullCombos] = await Promise.all([
                 getCategories(),
                 getTags(),
