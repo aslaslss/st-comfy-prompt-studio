@@ -1278,7 +1278,10 @@ export const extractWizardMethods = {
         const info = this.computeExtractRows(state);
         const statsEl = modal.body.querySelector('#cps-x-stats');
         if (statsEl) {
-            statsEl.textContent = this.extractStatsText(state, info);
+            const statsText = this.extractStatsText(state, info);
+            const textEl = statsEl.querySelector('#cps-x-stats-text');
+            if (textEl) textEl.textContent = statsText;
+            else statsEl.textContent = statsText;
             statsEl.classList.toggle('is-token-warning', Boolean(this.extractTokenWarning(state, info)));
         }
         this.updateExtractFooter(state);
@@ -1438,13 +1441,13 @@ export const extractWizardMethods = {
                 </div>
                 ${(() => {
                     if (!typeSet.has('action') && !typeSet.has('scene') && !typeSet.has('outfit') && !typeSet.has('outfitCombo') && !typeSet.has('character')) return '';
-                    const modeDefs = [['auto', '🧠 智能自动'], ['even', '⚖️ 各类平均'], ['custom', '🎯 自选分类']];
+                    const modeDefs = [['auto', '智能自动'], ['even', '各类平均'], ['custom', '自选分类']];
                     const scopeDefs = [['all', '全部'], ['solo', '仅单人'], ['multi', '仅多人']];
                     const charRow = typeSet.has('character')
                         ? `<div class="cps-cat-plan-row">
                                 <span class="cps-cat-plan-tag">人物</span>
                                 <div class="cps-dedup-preset-seg">${modeDefs.map(([id, lbl]) => `<button type="button" class="cps-dedup-preset-btn ${categoryPlan.charRaceMode === id ? 'is-active' : ''}" data-xaction="char-race-mode" data-value="${id}" aria-pressed="${categoryPlan.charRaceMode === id ? 'true' : 'false'}">${lbl}</button>`).join('')}</div>
-                                <label class="cps-check cps-check-compact cps-cat-nsfw-check"><input type="checkbox" data-xcheck="char-exclude-nonhuman" ${categoryPlan.charExcludeNonhuman ? 'checked' : ''}><span>🚫 去除异种（仅人类）</span></label>
+                                <label class="cps-check cps-check-compact cps-cat-nsfw-check"><input type="checkbox" data-xcheck="char-exclude-nonhuman" ${categoryPlan.charExcludeNonhuman ? 'checked' : ''}><span><i class="fa-solid fa-user-check" aria-hidden="true"></i> 去除异种（仅人类）</span></label>
                                 ${categoryPlan.charRaceMode === 'custom' ? `<div class="cps-cat-pill-row">${CHARACTER_RACE_CATEGORIES.map((c) => {
                                     const disabled = categoryPlan.charExcludeNonhuman && CHARACTER_NONHUMAN_RACE_IDS.includes(c.id);
                                     const active = !disabled && categoryPlan.charCustomRaces.includes(c.id);
@@ -1496,7 +1499,7 @@ export const extractWizardMethods = {
                     </div>
                 </div>
                 <div class="cps-extract-config-row cps-extract-stats-row">
-                    <span class="cps-meta ${this.extractTokenWarning(state, info) ? 'is-token-warning' : ''}" id="cps-x-stats">${htmlValue(this.extractStatsText(state, info))}</span>
+                    <span class="cps-meta ${this.extractTokenWarning(state, info) ? 'is-token-warning' : ''}" id="cps-x-stats"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span id="cps-x-stats-text">${htmlValue(this.extractStatsText(state, info))}</span></span>
                     ${state.attachRecent && recent.count ? '<span class="cps-meta cps-extract-recent-note"><i class="fa-solid fa-comments" aria-hidden="true"></i>正文仅作补充参考，与表格/世界书冲突时以最新正文为准</span>' : ''}
                 </div>
                 <div class="cps-extract-config-row cps-extract-style-row">
@@ -1521,7 +1524,7 @@ export const extractWizardMethods = {
                 <div class="cps-extract-prompt-entry cps-jailbreak-card" id="cps-extract-jailbreak-entry">
                     <div class="cps-extract-prompt-entry-head cps-jailbreak-head">
                         <span class="cps-extract-prompt-entry-title">
-                            <label class="cps-check cps-check-compact cps-jailbreak-switch"><input type="checkbox" data-xcheck="jailbreak-enabled" ${state.jailbreakEnabled !== false ? 'checked' : ''}><span><b>🔓 内置破限模块与提示词</b></span></label>
+                            <label class="cps-check cps-check-compact cps-jailbreak-switch"><input type="checkbox" data-xcheck="jailbreak-enabled" ${state.jailbreakEnabled !== false ? 'checked' : ''}><span><i class="fa-solid fa-unlock-keyhole" aria-hidden="true"></i><b>内置破限模块与提示词</b></span></label>
                             <select class="cps-input cps-select cps-select-sm cps-jailbreak-select" data-xfield="jailbreak-preset" aria-label="破限模板">${EXTRACT_JAILBREAK_PRESETS.map((p) => `<option value="${htmlValue(p.id)}" ${(state.jailbreakPresetId || 'standard_nsfw') === p.id ? 'selected' : ''}>${htmlValue(p.label)}</option>`).join('')}</select>
                             <label class="cps-check cps-check-compact" title="向兼容代理请求体附带 Gemini safety_settings 全 BLOCK_NONE；若代理报 400 自动剥离重发"><input type="checkbox" data-xcheck="jailbreak-safety-none" ${state.sendGeminiSafetyNone !== false ? 'checked' : ''}><span>附带 Gemini BLOCK_NONE</span></label>
                         </span>
@@ -3030,10 +3033,12 @@ export const extractWizardMethods = {
         }
         if (action === 'char-custom-race') {
             const val = String(btn.dataset.value || '');
+            const plan = normalizeCategoryPlan(state);
             if (CHARACTER_NONHUMAN_RACE_IDS.includes(val) && normalizeCategoryPlan(state).charExcludeNonhuman) return;
-            const cur = new Set(normalizeCategoryPlan(state).charCustomRaces);
+            const cur = new Set(plan.charCustomRaces);
             if (cur.has(val)) {
-                if (cur.size > 1) cur.delete(val);
+                const visibleActiveCount = Array.from(cur).filter((id) => !(plan.charExcludeNonhuman && CHARACTER_NONHUMAN_RACE_IDS.includes(id))).length;
+                if (visibleActiveCount > 1) cur.delete(val);
             } else if (CHARACTER_RACE_CATEGORIES.some((c) => c.id === val)) {
                 cur.add(val);
             }

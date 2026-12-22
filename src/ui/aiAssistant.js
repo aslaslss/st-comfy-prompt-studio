@@ -482,18 +482,22 @@ export const aiAssistantMethods = {
                 <span class="cps-aa-source-label">挂载知识源</span>
                 <label class="cps-aa-chip-toggle ${s.tags ? 'is-on' : ''}">
                     <input type="checkbox" data-aa-source="tags" ${s.tags ? 'checked' : ''}>
+                    <i class="fa-solid fa-check cps-aa-chip-check" aria-hidden="true"></i>
                     <span>本地标签库 (${tagCount})</span>
                 </label>
                 <label class="cps-aa-chip-toggle ${s.presets ? 'is-on' : ''}">
                     <input type="checkbox" data-aa-source="presets" ${s.presets ? 'checked' : ''}>
+                    <i class="fa-solid fa-check cps-aa-chip-check" aria-hidden="true"></i>
                     <span>已保存预设 (${presetTotal})</span>
                 </label>
                 <label class="cps-aa-chip-toggle ${s.stCard ? 'is-on' : ''}">
                     <input type="checkbox" data-aa-source="stCard" ${s.stCard ? 'checked' : ''}>
+                    <i class="fa-solid fa-check cps-aa-chip-check" aria-hidden="true"></i>
                     <span>角色卡与世界书</span>
                 </label>
                 <label class="cps-aa-chip-toggle ${s.recentChat ? 'is-on' : ''}">
                     <input type="checkbox" data-aa-source="recentChat" ${s.recentChat ? 'checked' : ''}>
+                    <i class="fa-solid fa-check cps-aa-chip-check" aria-hidden="true"></i>
                     <span>最近聊天</span>
                 </label>
                 ${s.recentChat ? `<input type="number" min="1" max="20" step="1" class="cps-input cps-input-xs cps-aa-recent-num" data-aa-source="recentCount" value="${s.recentCount}" aria-label="最近聊天条数">` : ''}
@@ -544,8 +548,11 @@ export const aiAssistantMethods = {
         if (!state.messages.length) {
             const quickHtml = ASSISTANT_QUICK_PROMPTS.map((q, i) => `
                 <button type="button" class="cps-aa-quick-chip" data-aa-action="quick-prompt" data-idx="${i}">
-                    <b>${htmlValue(q.label)}</b>
-                    <span>${htmlValue(q.prompt.slice(0, 44))}${q.prompt.length > 44 ? '…' : ''}</span>
+                    <div class="cps-aa-quick-body">
+                        <b>${htmlValue(q.label)}</b>
+                        <span>${htmlValue(q.prompt.slice(0, 44))}${q.prompt.length > 44 ? '…' : ''}</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right cps-aa-quick-arrow" aria-hidden="true"></i>
                 </button>
             `).join('');
             listEl.innerHTML = `
@@ -597,9 +604,12 @@ export const aiAssistantMethods = {
             wrap.innerHTML = `
                 <aside class="cps-aa-panel" aria-label="插件 AI 助手对话面板">
                     <header class="cps-aa-header">
-                        <div class="cps-aa-title-wrap">
-                            <b><i class="fa-solid fa-sparkles" aria-hidden="true"></i> 插件 AI 助手</b>
-                            <span class="cps-aa-route-badge" id="cps-aa-route-badge">${htmlValue(routeBadge)}</span>
+                        <div class="cps-aa-title-row">
+                            <span class="cps-aa-brand-icon" aria-hidden="true"><i class="fa-solid fa-wand-magic-sparkles"></i></span>
+                            <div class="cps-aa-title-wrap">
+                                <b>插件 AI 助手</b>
+                                <span class="cps-aa-route-badge" id="cps-aa-route-badge">${htmlValue(routeBadge)}</span>
+                            </div>
                         </div>
                         <div class="cps-aa-header-btns">
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs cps-aa-settings-toggle ${state.settingsOpen ? 'is-active' : ''}" data-aa-action="settings-toggle" title="助手设置（温度 / Token / 历史 / 来源 / 附加指令）" aria-expanded="${state.settingsOpen ? 'true' : 'false'}"><i class="fa-solid fa-gear" aria-hidden="true"></i><span>设置</span></button>
@@ -611,10 +621,12 @@ export const aiAssistantMethods = {
                     <div class="cps-aa-sources" id="cps-aa-sources"></div>
                     <div class="cps-aa-messages" id="cps-aa-messages"></div>
                     <footer class="cps-aa-footer">
-                        <textarea id="cps-aa-input" class="cps-input cps-aa-input" rows="2" placeholder="输入指令，如：结合本地标签帮我搭配 3 套雨夜赛博服装并存为预设…（Enter 发送，Shift+Enter 换行）"></textarea>
-                        <button type="button" class="cps-btn cps-btn-primary cps-aa-send-btn" id="cps-aa-send" data-aa-action="send" ${state.busy ? 'disabled' : ''}>
-                            <i class="fa-solid fa-paper-plane" aria-hidden="true"></i><span>发送</span>
-                        </button>
+                        <div class="cps-aa-composer">
+                            <textarea id="cps-aa-input" class="cps-input cps-aa-input" rows="2" placeholder="输入指令，如：结合本地标签帮我搭配 3 套雨夜赛博服装并存为预设…（Enter 发送，Shift+Enter 换行）"></textarea>
+                            <button type="button" class="cps-btn cps-btn-primary cps-aa-send-btn" id="cps-aa-send" data-aa-action="send" ${state.busy ? 'disabled' : ''}>
+                                <i class="fa-solid fa-paper-plane" aria-hidden="true"></i><span>发送</span>
+                            </button>
+                        </div>
                     </footer>
                 </aside>
             `;

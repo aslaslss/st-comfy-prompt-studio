@@ -1484,10 +1484,9 @@ export const wardrobeMethods = {
                         <div class="cps-wardrobe-filters">
                             ${this.characterScopeSegmentHtml()}
                             <div class="cps-filter-scroll cps-char-desktop-chips">
-                                <span class="cps-filter-label">性别</span><div class="cps-filter-chips">${genderChips}</div>
-                                <span class="cps-filter-label">风格</span><div class="cps-filter-chips">${styleChips}</div>
-                                <span class="cps-filter-label">族裔</span><div class="cps-filter-chips">${raceChips}</div>
-                                <label class="cps-check cps-check-compact cps-char-hide-nonhuman"><input type="checkbox" data-char-action="hide-nonhuman" ${hideNonhuman ? 'checked' : ''}><span>隐藏异种</span></label>
+                                <div class="cps-filter-group"><span class="cps-filter-label">性别</span><div class="cps-filter-chips">${genderChips}</div></div>
+                                <div class="cps-filter-group"><span class="cps-filter-label">风格</span><div class="cps-filter-chips">${styleChips}</div></div>
+                                <div class="cps-filter-group"><span class="cps-filter-label">族裔</span><div class="cps-filter-chips">${raceChips}</div><label class="cps-check cps-check-compact cps-char-hide-nonhuman"><input type="checkbox" data-char-action="hide-nonhuman" ${hideNonhuman ? 'checked' : ''}><span>隐藏异种</span></label></div>
                             </div>
                             <div class="cps-char-mobile-selects">
                                 <select class="cps-input cps-select cps-char-mobile-select" data-select-action="character-gender-select" aria-label="按性别筛选">${genderOptions}</select>
@@ -1587,7 +1586,7 @@ export const wardrobeMethods = {
             const coverUrl = cover?.blob ? this.trackUrl(cover.blob, this.wardrobeRenderUrls) : '';
             const imageCount = historyStats.get(character.id)?.count || 0;
             const initial = (character.name || '?').trim().slice(0, 1) || '?';
-            const styleShort = CHARACTER_STYLES.find((item) => item.id === character.style)?.short || styleLabel(character.style);
+            const summaryText = String(character.summary || '').trim();
             const boundKey = characterBoundCardKey(character);
             const isTagSourceUnbound = character.sourceType === 'tag' && !boundKey;
             const ownerName = character.boundCardName || (boundKey ? '已绑定角色卡' : '未绑定全局');
@@ -1600,13 +1599,12 @@ export const wardrobeMethods = {
                             ${coverUrl
         ? `<img class="cps-gallery-img" src="${htmlValue(coverUrl)}" alt="${htmlValue(character.name)} 封面" loading="lazy">`
         : `<span class="cps-gallery-placeholder cps-gallery-placeholder-char"><span class="cps-gallery-initial">${htmlValue(initial)}</span></span>`}
-                            ${bottomBadges}
                             <span class="cps-gallery-overlay">
+                                ${bottomBadges}
                                 <span class="cps-character-title">
                                     <b>${htmlValue(character.name)}</b>
-                                    <span class="cps-badge cps-badge-gender">${htmlValue(genderLabel(character.gender))}</span>
-                                    <span class="cps-badge cps-badge-style">${htmlValue(styleShort)}</span>
                                 </span>
+                                ${summaryText ? `<span class="cps-character-card-summary">${htmlValue(summaryText)}</span>` : ''}
                             </span>
                         </button>
                         <button type="button" class="cps-outfit-select cps-card-select-box" data-action="character-select-toggle" data-id="${htmlValue(character.id)}" aria-pressed="${selected ? 'true' : 'false'}" title="${selected ? '取消选中角色' : '多选角色加入出场槽'}"><i class="${selected ? 'fa-solid fa-check' : 'fa-regular fa-square'}"></i></button>

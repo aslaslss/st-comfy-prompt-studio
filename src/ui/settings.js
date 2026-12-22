@@ -500,25 +500,28 @@ export const settingsMethods = {
         const active = getActiveApiProfile();
         return `
             <div class="cps-api-profile-bar" id="cps-api-profile-bar">
-                <div class="cps-settings-row">
+                <div class="cps-api-profile-main">
                     <div class="cps-field cps-field-grow">
                         <label for="cps-api-profile-select">API 配置档案</label>
                         <select id="cps-api-profile-select" class="cps-input cps-select" data-select-action="api-profile-select">
                             ${profiles.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(active?.id, item.id)}>${htmlValue(item.name)}${item.provider === 'api' && item.model ? ` · ${htmlValue(item.model)}` : ''}</option>`).join('')}
                         </select>
-                        <span class="cps-help">切换配置会立即把该套服务地址、Key、模型缓存与参数写入当前生效的全局 AI 设置。</span>
                     </div>
-                    <div class="cps-btn-row cps-btn-row-wrap">
+                    <div class="cps-btn-row cps-api-profile-primary-actions">
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="api-profile-save"><i class="fa-solid fa-floppy-disk"></i>保存配置</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-save-as"><i class="fa-solid fa-plus"></i>另存为</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-rename"><i class="fa-solid fa-pen"></i>重命名</button>
                         <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-sm" data-action="api-profile-delete"><i class="fa-solid fa-trash-can"></i>删除</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-export"><i class="fa-solid fa-file-export"></i>导出配置文件 (.json)</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-export-all"><i class="fa-solid fa-file-zipper"></i>导出全部配置 (.json)</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="api-profile-import"><i class="fa-solid fa-file-import"></i>导入配置文件 (.json)</button>
                     </div>
                 </div>
-                <div class="cps-api-profile-note">配置文件独立保存服务地址、Key、模型缓存与全部 AI 参数；导出的 .json 文件包含明文 API Key，请妥善保管，不要公开分享。</div>
+                <div class="cps-api-profile-sub">
+                    <span class="cps-api-profile-note">切换配置会立即生效；导出的 JSON 含明文 API Key，请妥善保管。</span>
+                    <div class="cps-btn-row cps-api-profile-io-actions">
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-export" title="导出当前 API 配置文件 (.json)"><i class="fa-solid fa-file-export"></i>导出配置文件 (.json)</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-export-all" title="导出全部 API 配置文件 (.json)"><i class="fa-solid fa-file-zipper"></i>导出全部配置 (.json)</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-import" title="导入 API 配置文件 (.json)"><i class="fa-solid fa-file-import"></i>导入配置文件 (.json)</button>
+                    </div>
+                </div>
             </div>`;
     },
 
@@ -527,9 +530,9 @@ export const settingsMethods = {
         const profiles = Object.values(getApiProfiles());
         const retryOptions = [
             { v: 0, l: '0 次（不重试）' },
-            { v: 1, l: '1 次' },
+            { v: 1, l: '1 次（默认）' },
             { v: 2, l: '2 次' },
-            { v: 3, l: '3 次（默认）' },
+            { v: 3, l: '3 次' },
             { v: 5, l: '5 次' },
         ];
         const featureRows = AI_FEATURES.map((feat) => {
@@ -618,6 +621,7 @@ export const settingsMethods = {
         return this.settingsSection('ai', '全局 AI / 副 API 设置', '插件内所有 AI 功能（剧情生词、自然插图、AI 组词、翻译、提取、风格转换）统一经由本路由层调度。', `
                 ${this.apiProfileBarHtml()}
                 ${this.aiRoutingPanelHtml()}
+                <div class="cps-ai-subhead"><i class="fa-solid fa-plug" aria-hidden="true"></i>基础连接</div>
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
                         <label for="cps-translation-provider">AI 服务模式</label>
@@ -674,6 +678,7 @@ export const settingsMethods = {
                             <span class="cps-help">Key 会以明文写入酒馆的 settings.json、API 配置文件与全量备份；不建议在共享实例中使用。</span>
                         </div>
                     </div>
+                    <div class="cps-ai-subhead"><i class="fa-solid fa-sliders" aria-hidden="true"></i>生成与传输参数</div>
                     <div class="cps-ai-advanced-row">
                         <div class="cps-field">
                             <label for="cps-translation-max-tokens">最大输出 Token (max_tokens)</label>
@@ -688,16 +693,16 @@ export const settingsMethods = {
                             <input id="cps-translation-timeout" class="cps-input" type="number" min="5" max="600" step="5" data-bind="translation.timeoutSec" data-bind-type="number" value="${htmlValue(tr.timeoutSec)}">
                         </div>
                     </div>
-                    <div class="cps-settings-grid cps-settings-grid-2 cps-ai-transport-row">
-                        <div class="cps-field">
+                    <div class="cps-ai-transport-grid">
+                        <div class="cps-ai-option-card">
                             <label class="cps-check"><input type="checkbox" id="cps-translation-stream" data-bind="translation.stream" data-bind-type="boolean" ${checkbox(tr.stream !== false)}><span>流式传输 (SSE，推荐开启防 499/超时)</span></label>
                             <span class="cps-help">逐块读取模型输出并重置空闲超时，避免手机 5G / 代理 / Cloudflare 在 60~100 秒无字节时断连。</span>
                         </div>
-                        <div class="cps-field">
+                        <div class="cps-ai-option-card">
                             <label class="cps-check"><input type="checkbox" id="cps-translation-safety" data-bind="translation.sendSafetySettings" data-bind-type="boolean" ${checkbox(tr.sendSafetySettings !== false)}><span>全局发送 Gemini BLOCK_NONE 安全参数</span></label>
                             <span class="cps-help">对所有 AI 功能生效；若中转站拒绝 safety_settings，会自动剥离后重试一次。</span>
                         </div>
-                        <div class="cps-field">
+                        <div class="cps-ai-option-card cps-field">
                             <label for="cps-translation-thinking">思考强度</label>
                             <select id="cps-translation-thinking" class="cps-input cps-select" data-bind="translation.thinkingMode" data-bind-type="string">
                                 <option value="auto" ${selectedValue(tr.thinkingMode || 'auto', 'auto')}>自动（跟随模型默认）</option>
@@ -708,16 +713,17 @@ export const settingsMethods = {
                             </select>
                             <span class="cps-help">结构化提取 / 测试连接可关闭或调低思考强度以提速并防止思考链耗尽输出 Token。</span>
                         </div>
-                    </div>
-                    <div class="cps-ai-fallback-row">
-                        <label class="cps-check"><input type="checkbox" id="cps-translation-fallback" data-bind="translation.fallbackToLLM" data-bind-type="boolean" ${checkbox(tr.fallbackToLLM)}><span>副 API 失败时自动回退到酒馆当前 LLM</span></label>
-                        <span class="cps-help">默认关闭：副 API 报错时不会静默消耗酒馆主模型额度。开启后失败会自动回退并弹出 Toast 提示。</span>
+                        <div class="cps-ai-option-card cps-ai-fallback-row">
+                            <label class="cps-check"><input type="checkbox" id="cps-translation-fallback" data-bind="translation.fallbackToLLM" data-bind-type="boolean" ${checkbox(tr.fallbackToLLM)}><span>副 API 失败时自动回退到酒馆当前 LLM</span></label>
+                            <span class="cps-help">默认关闭：副 API 报错时不会静默消耗酒馆主模型额度。开启后失败会自动回退并弹出 Toast 提示。</span>
+                        </div>
                     </div>
                     <div class="cps-field cps-field-note">
                         <label>隐私与费用</label>
                         <p class="cps-note">AI 组词会把聊天片段发送给所选服务；世界书 / 数据库提取会把所选条目发送给所选服务。使用外部接口时由你自己负责该服务的隐私与费用。</p>
                     </div>
                 </div>
+                <div class="cps-ai-subhead"><i class="fa-solid fa-comment-dots" aria-hidden="true"></i>提示词与连接测试</div>
                 <div class="cps-field">
                     <label for="cps-translation-system">翻译系统提示词</label>
                     <textarea id="cps-translation-system" class="cps-input cps-textarea-sm" data-bind="translation.systemPrompt" data-bind-type="string">${htmlValue(tr.systemPrompt)}</textarea>

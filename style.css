@@ -747,7 +747,6 @@ body.cps-body-lock .cps-overlay {
 }
 
 .cps-row,
-.cps-input-row,
 .cps-btn-row,
 .cps-inline-field,
 .cps-inline-actions {
@@ -757,8 +756,39 @@ body.cps-body-lock .cps-overlay {
     flex-wrap: wrap;
 }
 
+.cps-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    min-width: 0;
+}
+
 .cps-input-row .cps-input {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    width: 0;
+    min-width: 0;
+}
+
+.cps-input-row .cps-icon-btn {
+    flex: 0 0 auto;
+}
+
+.cps-input-row > .cps-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+@media (max-width: 420px) {
+    .cps-input-row:has(> .cps-btn) {
+        flex-wrap: wrap;
+    }
+    .cps-input-row:has(> .cps-btn) > .cps-btn {
+        padding-inline: 8px;
+    }
+    .cps-input-row:has(> .cps-icon-btn) {
+        flex-wrap: nowrap;
+    }
 }
 
 .cps-btn-row {
@@ -6640,8 +6670,8 @@ html body.cps-light-theme .cps-dialog-overlay .cps-ai-route-badge {
 }
 
 .cps-overlay.cps-theme-light .cps-combo-item.is-active {
-    background: #f0e2d2;
-    color: #7a4219;
+    background: var(--cps-accent-soft);
+    color: var(--cps-accent-strong);
 }
 
 .cps-overlay.cps-theme-light .cps-ai-test-result.is-ok {
@@ -14781,8 +14811,8 @@ html body.cps-light-theme .cps-aa-overlay input:not([type="checkbox"]):not([type
 /* ---- Light Theme High-Contrast Overrides (WCAG AA >= 4.5) ---- */
 html body .cps-overlay.cps-theme-light .cps-ai-routing-panel,
 html body .cps-overlay.cps-theme-light .cps-at-hit-bar {
-    background: #f5f1e8;
-    border-color: #d6cec0;
+    background: var(--cps-panel-2);
+    border-color: var(--cps-line);
 }
 
 html body .cps-overlay.cps-theme-light .cps-ai-routing-row,
@@ -14790,9 +14820,9 @@ html body .cps-overlay.cps-theme-light .cps-connector-pill,
 html body .cps-overlay.cps-theme-light .cps-qp-select,
 html body .cps-overlay.cps-theme-light .cps-qp-seed-btn,
 html body .cps-overlay.cps-theme-light .cps-ci-var-chip {
-    background: #ffffff;
-    border-color: #cfc6b6;
-    color: #1d222b;
+    background: var(--cps-panel);
+    border-color: var(--cps-line);
+    color: var(--cps-ink);
 }
 
 html body .cps-overlay.cps-theme-light .cps-ai-routing-label,
@@ -19654,6 +19684,67 @@ body.cps-light-theme .cps-seed-bm-item,
     min-height: 38px;
 }
 
+/* Character 3:4 card: full-width name + up to 2-line summary + flow badges inside dark gradient */
+.cps-character-card .cps-gallery-overlay {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    justify-content: flex-end !important;
+    gap: 3px;
+    height: auto !important;
+    min-height: 30px;
+    padding: 26px 8px 7px !important;
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0) 0%, rgba(15, 23, 42, 0.58) 32%, rgba(15, 23, 42, 0.92) 100%) !important;
+    overflow: hidden;
+    box-sizing: border-box;
+}
+.cps-character-card .cps-gallery-overlay .cps-card-bottom-badge {
+    position: static !important;
+    bottom: auto !important;
+    left: auto !important;
+    right: auto !important;
+    top: auto !important;
+    max-width: 100% !important;
+    margin-bottom: 1px;
+    align-self: flex-start;
+    flex: 0 0 auto;
+}
+.cps-character-card .cps-gallery-overlay .cps-character-title {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow: hidden;
+}
+.cps-character-card .cps-gallery-overlay .cps-character-title b {
+    display: block;
+    width: 100%;
+    font-size: 12.5px;
+    line-height: 1.25;
+    color: #ffffff;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.cps-character-card-summary {
+    width: 100%;
+    flex: 0 0 auto;
+    font-size: 11px;
+    line-height: 1.38;
+    color: rgba(241, 245, 249, 0.92);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+    text-align: left;
+}
+.cps-character-card .cps-gallery-placeholder-char {
+    padding-bottom: 42%;
+}
+
 .cps-card-owner.cps-card-bottom-badge,
 .cps-card-source-tag.cps-card-bottom-badge {
     position: absolute !important;
@@ -20108,4 +20199,587 @@ html body.cps-light-theme .cps-dialog-overlay .cps-filter-chip.is-nsfw.is-active
     line-height: 1.6;
     white-space: pre-wrap;
     word-break: break-word;
+}
+
+/* ==========================================================================
+   v1.14.0 UI Polish: Extract Wizard, Global AI Settings, AI Assistant, Header
+   ========================================================================== */
+
+/* --- Module 1: Extract Wizard unified segmented controls & visual rhythm --- */
+.cps-cat-plan-tag {
+    min-width: 36px;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--cps-muted);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 28px;
+    text-align: left;
+}
+.cps-cat-plan-tag-sub {
+    min-width: auto;
+    margin-left: 8px;
+    opacity: 0.9;
+}
+.cps-cat-nsfw-check i {
+    margin-right: 3px;
+    color: var(--cps-accent);
+    font-size: 11px;
+}
+
+.cps-extract-mode-seg {
+    border-radius: 10px;
+    padding: 3px;
+    height: auto;
+    gap: 2px;
+    background: var(--cps-panel-2);
+    border: 1px solid var(--cps-line);
+}
+.cps-extract-mode-btn {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+/* Unify 4 segmented control groups: target-per-type, batch-preset, gender-filter, attach-count */
+.cps-extract-config .cps-attach-chips,
+.cps-extract-config .cps-batch-chips,
+.cps-extract-controls-row .cps-filter-chips {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-2);
+    flex-wrap: wrap;
+}
+.cps-extract-config .cps-attach-chip,
+.cps-extract-config .cps-batch-chip,
+.cps-extract-controls-row .cps-filter-chip {
+    height: 24px;
+    min-height: 24px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--cps-ink-soft);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+}
+.cps-extract-config .cps-attach-chip:hover,
+.cps-extract-config .cps-batch-chip:hover,
+.cps-extract-controls-row .cps-filter-chip:hover {
+    color: var(--cps-ink);
+    background: var(--cps-panel-3);
+}
+.cps-extract-config .cps-attach-chip.is-active,
+.cps-extract-config .cps-batch-chip.is-active,
+.cps-extract-controls-row .cps-filter-chip.is-active {
+    border-color: var(--cps-accent);
+    background: var(--cps-accent);
+    color: var(--cps-accent-ink, #ffffff);
+    font-weight: 600;
+}
+.cps-extract-config .cps-attach-num input[type="number"] {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 7px;
+    font-size: 12px;
+}
+
+/* Fix batch tag limit horizontal alignment */
+.cps-batch-limit-field {
+    display: inline-flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 6px;
+    white-space: nowrap;
+    margin: 0;
+}
+.cps-batch-limit-field > span {
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--cps-muted);
+}
+.cps-batch-limit-field select {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 24px 0 8px;
+    font-size: 12px;
+    max-width: 165px;
+}
+
+/* Compact attach-recent checkbox */
+.cps-extract-attach-group .cps-attach-switch {
+    padding: 0 4px;
+    font-size: 11.5px;
+    color: var(--cps-muted);
+}
+
+/* Cleaner stats info bar */
+.cps-extract-stats-row {
+    padding: 7px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--cps-line-soft);
+    background: var(--cps-panel-2);
+    gap: 6px 12px;
+}
+#cps-x-stats {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--cps-ink-soft);
+}
+#cps-x-stats > i {
+    color: var(--cps-accent);
+    font-size: 12px;
+    flex: 0 0 auto;
+}
+
+/* Unified 3 bottom config cards */
+.cps-dedup-config-row,
+.cps-jailbreak-card,
+#cps-extract-prompt-entry {
+    border-radius: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-2);
+}
+.cps-jailbreak-switch i {
+    margin-right: 5px;
+    color: var(--cps-accent);
+}
+
+/* --- Module 2: Global AI / Secondary API Settings --- */
+.cps-ai-subhead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 14px 0 8px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid var(--cps-line-soft);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--cps-ink-soft);
+    letter-spacing: 0.02em;
+}
+.cps-ai-subhead i {
+    color: var(--cps-accent);
+    font-size: 11.5px;
+}
+
+/* Matched height & crisp border for API Key eye toggle and Model dropdown button */
+.cps-input-row .cps-icon-btn,
+.cps-ai-combo-row .cps-ai-combo-toggle {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+    border: 1px solid var(--cps-line);
+    border-radius: 9px;
+    background: var(--cps-panel-2);
+    color: var(--cps-ink-soft);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.cps-input-row .cps-icon-btn:hover,
+.cps-ai-combo-row .cps-ai-combo-toggle:hover {
+    border-color: var(--cps-accent);
+    background: var(--cps-accent-soft);
+    color: var(--cps-accent);
+}
+
+/* Two-tier API profile bar */
+.cps-api-profile-bar {
+    border-style: solid;
+    gap: 10px;
+}
+.cps-api-profile-main {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.cps-api-profile-main .cps-field {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+.cps-api-profile-primary-actions {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 6px;
+}
+.cps-api-profile-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid var(--cps-line-soft);
+}
+.cps-api-profile-io-actions {
+    flex: 0 0 auto;
+    gap: 5px;
+}
+
+/* 2x2 transport & fallback option cards */
+.cps-ai-transport-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 10px;
+}
+.cps-ai-option-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px 12px;
+    border: 1px solid var(--cps-line);
+    border-radius: 11px;
+    background: var(--cps-panel-2);
+    min-width: 0;
+}
+.cps-ai-option-card.cps-ai-fallback-row {
+    border-style: dashed;
+    margin: 0;
+}
+
+/* --- Module 3: AI Assistant Floating Drawer Alignment --- */
+.cps-aa-panel {
+    width: min(460px, calc(100vw - 24px));
+    height: calc(100dvh - 24px);
+    max-height: calc(100dvh - 24px);
+    margin: 12px 12px 12px 0;
+    border-radius: 18px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-bg);
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
+}
+body.cps-light-theme .cps-aa-panel {
+    background: var(--cps-bg);
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.16);
+}
+.cps-aa-header {
+    padding: 12px 14px;
+    background: var(--cps-panel);
+    border-bottom: 1px solid var(--cps-line);
+}
+.cps-aa-title-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.cps-aa-brand-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: var(--cps-accent-soft);
+    color: var(--cps-accent);
+    border: 1px solid color-mix(in srgb, var(--cps-accent) 26%, transparent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    flex: 0 0 auto;
+}
+.cps-aa-route-badge {
+    display: inline-block;
+    max-width: 100%;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--cps-panel-2);
+    border: 1px solid var(--cps-line-soft);
+    font-size: 10.5px;
+    color: var(--cps-muted);
+}
+.cps-aa-header-btns .cps-btn,
+.cps-aa-header-btns .cps-icon-btn {
+    border-radius: 9px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-2);
+    color: var(--cps-ink-soft);
+}
+.cps-aa-header-btns .cps-btn:hover,
+.cps-aa-header-btns .cps-icon-btn:hover {
+    border-color: var(--cps-accent);
+    color: var(--cps-ink);
+}
+
+/* Modern pill toggles for knowledge sources (hide native checkbox visually) */
+.cps-aa-chip-toggle {
+    position: relative;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-2);
+    color: var(--cps-ink-soft);
+    font-size: 11.5px;
+    transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.cps-aa-chip-toggle input[type="checkbox"] {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+}
+.cps-aa-chip-toggle:focus-within {
+    outline: 2px solid var(--cps-accent);
+    outline-offset: 1px;
+}
+.cps-aa-chip-check {
+    font-size: 10px;
+    opacity: 0;
+    width: 0;
+    overflow: hidden;
+    transition: width 140ms ease, opacity 140ms ease;
+}
+.cps-aa-chip-toggle.is-on {
+    border-color: var(--cps-accent);
+    background: var(--cps-accent-soft);
+    color: var(--cps-accent-strong, var(--cps-accent));
+    font-weight: 600;
+}
+.cps-aa-chip-toggle.is-on .cps-aa-chip-check {
+    opacity: 1;
+    width: 11px;
+}
+
+/* Quick prompt cards with right chevron */
+.cps-aa-quick-chip {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--cps-panel);
+    border: 1px solid var(--cps-line);
+}
+.cps-aa-quick-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.cps-aa-quick-body span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.cps-aa-quick-arrow {
+    flex: 0 0 auto;
+    font-size: 11px;
+    color: var(--cps-muted);
+    transition: transform 140ms ease, color 140ms ease;
+}
+.cps-aa-quick-chip:hover .cps-aa-quick-arrow {
+    transform: translateX(2px);
+    color: var(--cps-accent);
+}
+
+/* Unified composer footer */
+.cps-aa-footer {
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--cps-panel);
+    border-top: 1px solid var(--cps-line);
+}
+.cps-aa-composer {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    width: 100%;
+    padding: 6px;
+    border-radius: 14px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-2);
+    box-sizing: border-box;
+}
+.cps-aa-composer:focus-within {
+    border-color: var(--cps-accent);
+}
+.cps-aa-composer .cps-aa-input,
+body.cps-light-theme .cps-aa-composer .cps-aa-input {
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    padding: 6px 8px;
+}
+.cps-aa-composer .cps-aa-send-btn {
+    height: 38px;
+    border-radius: 10px;
+    padding: 0 14px;
+}
+
+/* --- Module 4: Character Filter Grouping & Light Theme Header Crispness --- */
+.cps-filter-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.cps-overlay.cps-theme-light .cps-header .cps-icon-btn,
+.cps-overlay.cps-theme-light .cps-header .cps-header-btn:not(.cps-aa-trigger-btn):not(.is-on) {
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel);
+    color: var(--cps-ink-soft);
+    box-shadow: none;
+}
+.cps-overlay.cps-theme-light .cps-header .cps-icon-btn:hover,
+.cps-overlay.cps-theme-light .cps-header .cps-header-btn:not(.cps-aa-trigger-btn):not(.is-on):hover {
+    border-color: var(--cps-accent);
+    background: var(--cps-accent-soft);
+    color: var(--cps-accent);
+}
+.cps-overlay.cps-theme-light .cps-header .cps-header-btn.cps-aa-trigger-btn {
+    border: 1px solid rgba(37, 99, 235, 0.4);
+    background: rgba(37, 99, 235, 0.1);
+    color: #1d4ed8;
+    box-shadow: none;
+}
+.cps-overlay.cps-theme-light .cps-header .cps-header-btn.cps-aa-trigger-btn:hover {
+    border-color: #2563eb;
+    background: #2563eb;
+    color: #ffffff;
+}
+.cps-overlay.cps-theme-light .cps-header .cps-header-btn.cps-ci-light-btn.is-on {
+    border: 1px solid rgba(37, 99, 235, 0.4);
+    background: rgba(37, 99, 235, 0.1);
+    color: #1d4ed8;
+    box-shadow: none;
+}
+.cps-overlay.cps-theme-light .cps-header .cps-icon-btn:focus:not(:focus-visible),
+.cps-overlay.cps-theme-light .cps-header .cps-header-btn:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+
+/* --- Responsive Mobile Polishing (<= 768px / 390px / 360px) --- */
+@media (max-width: 768px) {
+    .cps-cat-plan-row {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 5px;
+    }
+    .cps-cat-plan-tag {
+        line-height: 1.3;
+    }
+    .cps-extract-config .cps-attach-chips,
+    .cps-extract-config .cps-batch-chips {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        max-width: 100%;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+    .cps-extract-config .cps-attach-chips::-webkit-scrollbar,
+    .cps-extract-config .cps-batch-chips::-webkit-scrollbar {
+        display: none;
+    }
+    .cps-extract-config .cps-attach-chip,
+    .cps-extract-config .cps-batch-chip {
+        flex: 0 0 auto;
+    }
+    .cps-extract-mode-seg {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        width: 100%;
+        gap: 2px;
+        padding: 3px;
+    }
+    .cps-extract-mode-btn {
+        height: 34px;
+        padding: 0 4px;
+        font-size: 11.5px;
+        text-align: center;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .cps-extract-config .cps-attach-chip,
+    .cps-extract-config .cps-batch-chip,
+    .cps-extract-controls-row .cps-filter-chip {
+        height: 32px;
+        min-height: 32px;
+        padding: 0 10px;
+        font-size: 12px;
+    }
+    .cps-extract-config .cps-attach-num input[type="number"] {
+        height: 34px;
+        min-height: 34px;
+        font-size: 15px;
+    }
+    .cps-batch-limit-field {
+        width: 100%;
+    }
+    .cps-batch-limit-field select {
+        flex: 1 1 auto;
+        max-width: 100%;
+    }
+    .cps-input-row .cps-icon-btn,
+    .cps-ai-combo-row .cps-ai-combo-toggle {
+        width: 38px;
+        min-width: 38px;
+        height: 38px;
+        min-height: 38px;
+    }
+    .cps-api-profile-main {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .cps-api-profile-primary-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+    }
+    .cps-api-profile-primary-actions .cps-btn {
+        justify-content: center;
+    }
+    .cps-api-profile-sub {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .cps-api-profile-io-actions {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        width: 100%;
+    }
+    .cps-api-profile-io-actions .cps-btn {
+        justify-content: center;
+        padding-inline: 4px;
+        min-width: 0;
+        gap: 0;
+        font-size: 9.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .cps-api-profile-io-actions .cps-btn > i {
+        display: none;
+    }
+    .cps-ai-transport-grid {
+        grid-template-columns: 1fr;
+    }
+    .cps-aa-panel {
+        margin: 0 !important;
+        width: 100vw !important;
+        max-width: 100vw !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
+        border-radius: 0 !important;
+        border: 0 !important;
+    }
+    .cps-aa-header {
+        padding-top: max(12px, env(safe-area-inset-top));
+    }
 }
