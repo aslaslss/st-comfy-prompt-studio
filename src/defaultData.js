@@ -90,6 +90,9 @@ export const DEFAULT_TRANSLATION = {
     pathMode: 'auto', // 'auto' | 'none' | 'v1'
     apiPathStyle: '', // 自动探测成功后记住的路径规则：'' | 'none' | 'v1'
     fallbackToLLM: false,
+    stream: true, // 真流式 SSE（默认开启，防 499/代理断连）
+    sendSafetySettings: true, // 全局发送 Gemini BLOCK_NONE 安全参数
+    thinkingMode: 'auto', // 'auto' | 'off' | 'low' | 'medium' | 'high'
     maxTokens: 2048,
     temperature: 0.3,
     timeoutSec: 180,
@@ -112,6 +115,9 @@ export const DEFAULT_API_PROFILE = {
     apiKey: '',
     model: '',
     cachedModels: [],
+    stream: true,
+    sendSafetySettings: true,
+    thinkingMode: 'auto',
     maxTokens: 2048,
     temperature: 0.3,
     timeoutSec: 180,
@@ -129,7 +135,7 @@ export const DEFAULT_API_PROFILE = {
  */
 export const DEFAULT_AI_ROUTING = {
     mode: 'default',
-    maxRetries: 3,
+    maxRetries: 1,
     features: {
         storyPrompt: { target: 'default', retry: true },
         chatIllustration: { target: 'default', retry: true },

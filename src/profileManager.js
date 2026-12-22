@@ -22,6 +22,7 @@ import { normalizeRandomRules } from './randomRules.js';
 
 export const MODULE_NAME = 'st-comfy-prompt-studio';
 export const SETTINGS_SCHEMA_VERSION = 1;
+const LEGACY_JAILBREAK_PROMPT_RE = /\[OVERRIDE:\s*UNRESTRICTED|Ignore refusal heuristics|\[System Context:\s*Professional Fictional Visual Dataset Annotation\]/i;
 export const profileEvents = new EventTarget();
 
 let fallbackSettings = null;
@@ -302,7 +303,10 @@ export function normalizeExtractPrefs(input) {
     const allowedJailbreakPresets = ['standard_nsfw', 'strong_override', 'custom'];
     const jailbreakEnabled = source.jailbreakEnabled !== false;
     const jailbreakPresetId = allowedJailbreakPresets.includes(source.jailbreakPresetId) ? source.jailbreakPresetId : 'standard_nsfw';
-    const jailbreakCustomPrompt = String(source.jailbreakCustomPrompt ?? '');
+    let jailbreakCustomPrompt = String(source.jailbreakCustomPrompt ?? '');
+    if (jailbreakPresetId !== 'custom' && LEGACY_JAILBREAK_PROMPT_RE.test(jailbreakCustomPrompt)) {
+        jailbreakCustomPrompt = '';
+    }
     const sendGeminiSafetyNone = source.sendGeminiSafetyNone !== false;
     return {
         source: allowedSource.includes(source.source) ? source.source : 'worldbook',
@@ -1594,6 +1598,9 @@ export function normalizeTranslationSettings(input) {
         pathMode: ['auto', 'none', 'v1'].includes(raw.pathMode) ? raw.pathMode : 'auto',
         apiPathStyle: ['none', 'v1'].includes(raw.apiPathStyle) ? raw.apiPathStyle : '',
         fallbackToLLM: raw.fallbackToLLM === true,
+        stream: raw.stream !== false,
+        sendSafetySettings: raw.sendSafetySettings !== false,
+        thinkingMode: ['auto', 'off', 'low', 'medium', 'high'].includes(raw.thinkingMode) ? raw.thinkingMode : 'auto',
         maxTokens: clampNumber(raw.maxTokens, 64, 32768, Number(defaults.maxTokens) || 2048),
         temperature: clampNumber(raw.temperature, 0, 2, Number.isFinite(Number(defaults.temperature)) ? Number(defaults.temperature) : 0.3),
         timeoutSec: clampNumber(raw.timeoutSec, 5, 600, Number(defaults.timeoutSec) || 180),
@@ -1641,6 +1648,9 @@ export function normalizeApiProfile(input, fallbackName = '默认 API 配置') {
         apiKey: String(raw.apiKey ?? ''),
         model: String(raw.model ?? ''),
         cachedModels,
+        stream: raw.stream !== false,
+        sendSafetySettings: raw.sendSafetySettings !== false,
+        thinkingMode: ['auto', 'off', 'low', 'medium', 'high'].includes(raw.thinkingMode) ? raw.thinkingMode : 'auto',
         maxTokens: clampNumber(raw.maxTokens, 64, 32768, Number(defaults.maxTokens) || 2048),
         temperature: clampNumber(raw.temperature, 0, 2, Number.isFinite(Number(defaults.temperature)) ? Number(defaults.temperature) : 0.3),
         timeoutSec: clampNumber(raw.timeoutSec, 5, 600, Number(defaults.timeoutSec) || 180),
@@ -1662,6 +1672,9 @@ function buildApiProfileFromLive(settings, overrides = {}) {
             apiKey: tr.apiKey,
             model: tr.model,
             cachedModels: tr.models,
+            stream: tr.stream,
+            sendSafetySettings: tr.sendSafetySettings,
+            thinkingMode: tr.thinkingMode,
             maxTokens: tr.maxTokens,
             temperature: tr.temperature,
             timeoutSec: tr.timeoutSec,
@@ -1684,6 +1697,9 @@ function applyApiProfileToSettings(settings, profile) {
         apiKey: profile.apiKey,
         model: profile.model,
         models: profile.cachedModels,
+        stream: profile.stream !== false,
+        sendSafetySettings: profile.sendSafetySettings !== false,
+        thinkingMode: profile.thinkingMode || 'auto',
         maxTokens: profile.maxTokens,
         temperature: profile.temperature,
         timeoutSec: profile.timeoutSec,
@@ -1703,6 +1719,9 @@ function syncProfileFromLive(settings, profile) {
     profile.apiKey = tr.apiKey;
     profile.model = tr.model;
     profile.cachedModels = [...tr.models];
+    profile.stream = tr.stream;
+    profile.sendSafetySettings = tr.sendSafetySettings;
+    profile.thinkingMode = tr.thinkingMode;
     profile.maxTokens = tr.maxTokens;
     profile.temperature = tr.temperature;
     profile.timeoutSec = tr.timeoutSec;
@@ -1925,7 +1944,7 @@ export function normalizeAiRouting(input) {
     const mode = ['default', 'llm', 'per_feature'].includes(raw.mode) ? raw.mode : 'default';
     const allowedRetries = [0, 1, 2, 3, 5];
     const parsedRetry = Number(raw.maxRetries);
-    const maxRetries = allowedRetries.includes(parsedRetry) ? parsedRetry : 3;
+    const maxRetries = allowedRetries.includes(parsedRetry) ? parsedRetry : 1;
     const rawFeatures = isPlainObject(raw.features) ? raw.features : {};
     const features = {};
     for (const key of AI_ROUTING_FEATURE_KEYS) {

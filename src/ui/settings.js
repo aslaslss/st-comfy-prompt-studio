@@ -688,6 +688,27 @@ export const settingsMethods = {
                             <input id="cps-translation-timeout" class="cps-input" type="number" min="5" max="600" step="5" data-bind="translation.timeoutSec" data-bind-type="number" value="${htmlValue(tr.timeoutSec)}">
                         </div>
                     </div>
+                    <div class="cps-settings-grid cps-settings-grid-2 cps-ai-transport-row">
+                        <div class="cps-field">
+                            <label class="cps-check"><input type="checkbox" id="cps-translation-stream" data-bind="translation.stream" data-bind-type="boolean" ${checkbox(tr.stream !== false)}><span>流式传输 (SSE，推荐开启防 499/超时)</span></label>
+                            <span class="cps-help">逐块读取模型输出并重置空闲超时，避免手机 5G / 代理 / Cloudflare 在 60~100 秒无字节时断连。</span>
+                        </div>
+                        <div class="cps-field">
+                            <label class="cps-check"><input type="checkbox" id="cps-translation-safety" data-bind="translation.sendSafetySettings" data-bind-type="boolean" ${checkbox(tr.sendSafetySettings !== false)}><span>全局发送 Gemini BLOCK_NONE 安全参数</span></label>
+                            <span class="cps-help">对所有 AI 功能生效；若中转站拒绝 safety_settings，会自动剥离后重试一次。</span>
+                        </div>
+                        <div class="cps-field">
+                            <label for="cps-translation-thinking">思考强度</label>
+                            <select id="cps-translation-thinking" class="cps-input cps-select" data-bind="translation.thinkingMode" data-bind-type="string">
+                                <option value="auto" ${selectedValue(tr.thinkingMode || 'auto', 'auto')}>自动（跟随模型默认）</option>
+                                <option value="off" ${selectedValue(tr.thinkingMode, 'off')}>关闭思考</option>
+                                <option value="low" ${selectedValue(tr.thinkingMode, 'low')}>低</option>
+                                <option value="medium" ${selectedValue(tr.thinkingMode, 'medium')}>中</option>
+                                <option value="high" ${selectedValue(tr.thinkingMode, 'high')}>高</option>
+                            </select>
+                            <span class="cps-help">结构化提取 / 测试连接可关闭或调低思考强度以提速并防止思考链耗尽输出 Token。</span>
+                        </div>
+                    </div>
                     <div class="cps-ai-fallback-row">
                         <label class="cps-check"><input type="checkbox" id="cps-translation-fallback" data-bind="translation.fallbackToLLM" data-bind-type="boolean" ${checkbox(tr.fallbackToLLM)}><span>副 API 失败时自动回退到酒馆当前 LLM</span></label>
                         <span class="cps-help">默认关闭：副 API 报错时不会静默消耗酒馆主模型额度。开启后失败会自动回退并弹出 Toast 提示。</span>

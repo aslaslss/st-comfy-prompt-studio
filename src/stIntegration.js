@@ -405,6 +405,9 @@ function apiProfileToConfig(profile, baseTr) {
         apiKey: profile.apiKey,
         model: profile.model,
         models: profile.cachedModels,
+        stream: profile.stream !== false,
+        sendSafetySettings: profile.sendSafetySettings !== false,
+        thinkingMode: profile.thinkingMode || 'auto',
         maxTokens: profile.maxTokens,
         temperature: profile.temperature,
         timeoutSec: profile.timeoutSec,
@@ -420,7 +423,7 @@ export function resolveFeatureAiRoute(featureKey = '', { config = null, routing 
     const baseCfg = config || getTranslationSettings();
     const routeCfg = routing || getAiRoutingSettings();
     const profiles = apiProfiles || getApiProfiles();
-    const maxRetries = Math.max(0, Math.min(5, Number(routeCfg?.maxRetries ?? 3) || 0));
+    const maxRetries = Math.max(0, Math.min(5, Number(routeCfg?.maxRetries ?? 1) || 0));
     const featureMeta = AI_FEATURES.find((item) => item.key === featureKey) || null;
     const featureEntry = (featureKey && routeCfg?.features?.[featureKey]) || { target: 'default', retry: true };
     const retryEnabled = featureEntry.retry !== false;
@@ -565,6 +568,15 @@ export function normalizeModelListPayload(payload) {
 
 export function classifySecondaryApiHttpError(status, text, url = '') {
     const snippet = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    if (status === 499 || /(?:^|\b)499\b|cancelled|client closed/i.test(snippet)) {
+        return new IntegrationError('连接被代理或网络中途断开（499 / cancelled）。', {
+            code: 'client-cancelled',
+            status: 499,
+            url,
+            details: snippet,
+            hint: '建议保持开启流式传输或减小单批词池后重试。',
+        });
+    }
     if (status === 401 || status === 403) {
         return new IntegrationError(`副 API 鉴权失败（HTTP ${status}）：Key 无效或无权限。`, {
             code: 'auth',
@@ -581,6 +593,24 @@ export function classifySecondaryApiHttpError(status, text, url = '') {
             url,
             details: snippet,
             hint: '在「全局 AI / 副 API 设置」里切换「路径模式」：自动探测 / 不补 /v1 / 自动补 /v1。',
+        });
+    }
+    if (status === 429) {
+        return new IntegrationError(`副 API 限流（HTTP 429）：${snippet || '请求过于频繁'}`, {
+            code: 'rate-limit',
+            status: 429,
+            url,
+            details: snippet,
+            hint: '请稍后重试，或减小单批词池 / 并发。',
+        });
+    }
+    if (!EXTENSION_FIELD_ERROR_RE.test(snippet) && SAFETY_REASON_RE.test(snippet)) {
+        return new IntegrationError(`模型安全拦截（HTTP ${status}）：${snippet || '安全策略拦截'}`, {
+            code: 'safety-blocked',
+            status,
+            url,
+            details: snippet,
+            hint: '建议切换到「多轮预填破限（专治 Gemini 空回）」或减小单批词池后重试。',
         });
     }
     return new IntegrationError(`副 API 返回 HTTP ${status}：${snippet || '无响应内容'}`, {
@@ -722,8 +752,41 @@ const GEMINI_SAFETY_SETTINGS_BLOCK_NONE = [
     { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
     { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
     { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
-    { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'BLOCK_NONE' },
 ];
+
+const THINK_TAG_RE = /<(think|thought)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+const THINK_TAG_OPEN_CLOSE_RE = /<\/?(?:think|thought)\b[^>]*>/gi;
+const SAFETY_REASON_RE = /PROHIBITED_CONTENT|CONTENT_FILTER|SAFETY|RECITATION|BLOCKLIST|SPII|OTHER_SAFETY|REFUSAL|POLICY|MODERATION/i;
+const EXTENSION_FIELD_ERROR_RE = /unknown field|extra_forbidden|unsupported|invalid parameter|safety_settings|reasoning_effort|thinking/i;
+
+function normalizeThinkingMode(value) {
+    return ['auto', 'off', 'low', 'medium', 'high'].includes(value) ? value : 'auto';
+}
+
+function stripThinkTags(text) {
+    let out = String(text ?? '').replace(THINK_TAG_RE, '');
+    const unclosedOpen = /<(?:think|thought)\b[^>]*>/i.exec(out);
+    if (unclosedOpen) out = out.slice(0, unclosedOpen.index);
+    return out.replace(THINK_TAG_OPEN_CLOSE_RE, '');
+}
+
+function extractThinkTagText(text) {
+    let raw = String(text ?? '');
+    const chunks = [];
+    THINK_TAG_RE.lastIndex = 0;
+    let match;
+    while ((match = THINK_TAG_RE.exec(raw))) {
+        if (match[2]) chunks.push(match[2]);
+    }
+    THINK_TAG_RE.lastIndex = 0;
+    raw = raw.replace(THINK_TAG_RE, '');
+    const unclosed = /<(?:think|thought)\b[^>]*>/i.exec(raw);
+    if (unclosed) {
+        const rest = raw.slice(unclosed.index + unclosed[0].length);
+        if (rest) chunks.push(rest);
+    }
+    return chunks.join('');
+}
 
 function extractTextFromContentParts(parts) {
     if (typeof parts === 'string') return parts;
@@ -743,6 +806,93 @@ function extractTextFromContentParts(parts) {
         else if (typeof part.content === 'string') out.push(part.content);
     }
     return out.join('');
+}
+
+function extractGeminiParts(parts) {
+    if (typeof parts === 'string') return { text: parts, reasoning: '' };
+    if (!Array.isArray(parts)) return { text: '', reasoning: '' };
+    let text = '';
+    let reasoning = '';
+    for (const part of parts) {
+        if (typeof part === 'string') {
+            text += part;
+            continue;
+        }
+        if (!part || typeof part !== 'object') continue;
+        const pType = String(part.type || '').toLowerCase();
+        const isThought = part.thought === true || pType === 'thinking' || pType === 'reasoning' || pType === 'reasoning_content';
+        const value = typeof part.text === 'string' ? part.text : (typeof part.thinking === 'string' ? part.thinking : (typeof part.content === 'string' ? part.content : ''));
+        if (!value) continue;
+        if (isThought) reasoning += value;
+        else text += value;
+    }
+    return { text, reasoning };
+}
+
+function extractReasoningFromCandidate(candidate) {
+    if (!candidate || typeof candidate !== 'object') return '';
+    return extractGeminiParts(candidate.content?.parts).reasoning;
+}
+
+function buildChatMessages({ systemPrompt = '', userPrompt = '', prefillMessages = null } = {}) {
+    const messages = [];
+    const system = String(systemPrompt ?? '').trim();
+    if (system) messages.push({ role: 'system', content: system });
+    if (Array.isArray(prefillMessages)) {
+        for (const item of prefillMessages) {
+            if (!item || typeof item !== 'object') continue;
+            const role = ['system', 'user', 'assistant'].includes(item.role) ? item.role : '';
+            const content = String(item.content ?? '');
+            if (!role || !content.trim()) continue;
+            messages.push({ role, content });
+        }
+    }
+    messages.push({ role: 'user', content: String(userPrompt ?? '') });
+    return messages;
+}
+
+function classifyApiErrorPayload(obj, url = '', status = 200) {
+    const rawError = obj && typeof obj === 'object' ? (obj.error ?? obj.error_response ?? null) : null;
+    if (!rawError) return null;
+    const errObj = typeof rawError === 'object' ? rawError : { message: String(rawError) };
+    const message = String(errObj.message || errObj.msg || errObj.detail || errObj.type || rawError || '未知错误');
+    const codeRaw = String(errObj.code || errObj.type || errObj.status || '');
+    const statusNum = Number(errObj.status || errObj.status_code || errObj.code) || Number(status) || 0;
+    const combined = `${message} ${codeRaw}`;
+    const snippet = String(JSON.stringify(rawError)).slice(0, 300);
+    if (!EXTENSION_FIELD_ERROR_RE.test(combined) && SAFETY_REASON_RE.test(combined)) {
+        return new IntegrationError(`模型安全拦截：${message}`, {
+            code: 'safety-blocked',
+            status: statusNum || 200,
+            url,
+            details: snippet,
+            hint: '建议切换到「多轮预填破限（专治 Gemini 空回）」或减小单批词池后重试。',
+        });
+    }
+    if (statusNum === 429 || /rate.?limit|too many requests|quota/i.test(combined)) {
+        return new IntegrationError(`副 API 限流（429）：${message}`, {
+            code: 'rate-limit',
+            status: 429,
+            url,
+            details: snippet,
+            hint: '请求过于频繁或额度不足，请稍后重试或减小单批词池。',
+        });
+    }
+    if (statusNum === 499 || /499|cancelled|client closed/i.test(combined)) {
+        return new IntegrationError('连接被代理或网络中途断开（499 / cancelled）。', {
+            code: 'client-cancelled',
+            status: 499,
+            url,
+            details: snippet,
+            hint: '建议保持开启流式传输或减小单批词池后重试。',
+        });
+    }
+    return new IntegrationError(`副 API 返回错误：${message}`, {
+        code: 'api-http',
+        status: statusNum || 200,
+        url,
+        details: snippet,
+    });
 }
 
 function extractReasoningFromChoice(choice) {
@@ -788,12 +938,15 @@ function tryExtractJsonFromReasoning(reasoningText) {
  */
 export function parseSseChatCompletionText(rawText) {
     const raw = String(rawText ?? '');
-    if (!raw.includes('data:')) return { text: '', reasoning: '', finishReason: '', isSse: false };
+    if (!raw.includes('data:')) return { text: '', reasoning: '', finishReason: '', refusal: '', blockReason: '', error: null, isSse: false };
     const lines = raw.split(/\r?\n/);
     let sawData = false;
     let text = '';
     let reasoning = '';
     let finishReason = '';
+    let refusal = '';
+    let blockReason = '';
+    let error = null;
     for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed.startsWith('data:')) continue;
@@ -806,9 +959,16 @@ export function parseSseChatCompletionText(rawText) {
         } catch {
             continue;
         }
+        if (obj?.error || obj?.error_response) {
+            error = obj.error || obj.error_response;
+            continue;
+        }
+        if (obj?.promptFeedback?.blockReason) blockReason = String(obj.promptFeedback.blockReason);
         const choice = obj?.choices?.[0];
         if (choice) {
             if (choice.finish_reason) finishReason = String(choice.finish_reason);
+            const refusalPiece = choice.delta?.refusal ?? choice.message?.refusal ?? choice.refusal;
+            if (refusalPiece) refusal += String(refusalPiece);
             const deltaContent = choice.delta?.content;
             const msgContent = choice.message?.content;
             const piece = deltaContent !== undefined
@@ -824,21 +984,26 @@ export function parseSseChatCompletionText(rawText) {
         } else if (Array.isArray(obj?.candidates)) {
             const cand = obj.candidates[0];
             if (cand?.finishReason) finishReason = String(cand.finishReason);
-            const parts = cand?.content?.parts;
-            if (Array.isArray(parts)) {
-                text += extractTextFromContentParts(parts);
-            }
+            const partsInfo = extractGeminiParts(cand?.content?.parts);
+            if (partsInfo.text) text += partsInfo.text;
+            if (partsInfo.reasoning) reasoning += partsInfo.reasoning;
         }
     }
-    return { text, reasoning, finishReason, isSse: sawData };
+    return { text, reasoning, finishReason, refusal, blockReason, error, isSse: sawData };
 }
 
 export function extractChatCompletionText(payload) {
     const choice = payload?.choices?.[0];
     if (choice) {
         const rawContent = choice.message?.content ?? choice.delta?.content ?? choice.text ?? '';
-        const text = extractTextFromContentParts(rawContent);
-        if (String(text || '').trim()) return text;
+        const rawText = extractTextFromContentParts(rawContent);
+        const cleaned = stripThinkTags(rawText).trim();
+        if (cleaned) return cleaned;
+        const inlineThink = extractThinkTagText(rawText);
+        if (inlineThink) {
+            const fallbackJson = tryExtractJsonFromReasoning(inlineThink);
+            if (fallbackJson) return fallbackJson;
+        }
         const reasoning = extractReasoningFromChoice(choice);
         const fallbackJson = tryExtractJsonFromReasoning(reasoning);
         if (fallbackJson) return fallbackJson;
@@ -846,33 +1011,55 @@ export function extractChatCompletionText(payload) {
     }
     const candidate = payload?.candidates?.[0];
     if (candidate?.content?.parts) {
-        return extractTextFromContentParts(candidate.content.parts);
+        const rawText = extractTextFromContentParts(candidate.content.parts);
+        const cleaned = stripThinkTags(rawText).trim();
+        if (cleaned) return cleaned;
+        const inlineThink = extractThinkTagText(rawText) || extractReasoningFromCandidate(candidate);
+        if (inlineThink) {
+            const fallbackJson = tryExtractJsonFromReasoning(inlineThink);
+            if (fallbackJson) return fallbackJson;
+        }
+        return '';
     }
     return '';
 }
 
-function diagnoseEmptyCompletion({ payload = null, reasoning = '', finishReason = '', url = '', rawText = '' } = {}) {
+function diagnoseEmptyCompletion({ payload = null, reasoning = '', finishReason = '', refusal = '', url = '', rawText = '' } = {}) {
     const choice = payload?.choices?.[0];
     const candidate = payload?.candidates?.[0];
+    const blockReason = String(payload?.promptFeedback?.blockReason || payload?.promptFeedback?.block_reason || '').trim();
+    const effectiveRefusal = String(refusal || choice?.message?.refusal || choice?.refusal || payload?.refusal || '').trim();
     const effectiveFinish = String(
         finishReason
         || choice?.finish_reason
         || candidate?.finishReason
-        || payload?.promptFeedback?.blockReason
+        || blockReason
         || '',
     ).trim();
-    const effectiveReasoning = String(reasoning || (choice ? extractReasoningFromChoice(choice) : '') || '').trim();
+    const effectiveReasoning = String(
+        reasoning
+        || (choice ? extractReasoningFromChoice(choice) : '')
+        || (candidate ? extractReasoningFromCandidate(candidate) : '')
+        || '',
+    ).trim();
     const upperFinish = effectiveFinish.toUpperCase();
+    const safetyProbe = `${upperFinish} ${blockReason} ${effectiveRefusal}`.trim();
+    if (effectiveRefusal || SAFETY_REASON_RE.test(safetyProbe)) {
+        const reasonText = effectiveRefusal || blockReason || effectiveFinish || '安全策略拦截';
+        return new IntegrationError(
+            `触发了模型安全审查被拦截（${reasonText}），未返回有效正文。`,
+            {
+                code: 'safety-blocked',
+                url,
+                details: rawText.slice(0, 300),
+                hint: '建议切换到「多轮预填破限（专治 Gemini 空回）」或减小单批词池后重试。',
+            },
+        );
+    }
     if (upperFinish === 'LENGTH' && effectiveReasoning) {
         return new IntegrationError(
             '思考链耗尽了 max_tokens 导致正文为空，请调大最大输出 Token（建议 ≥ 8192）或关闭思考。',
-            { code: 'empty-response', url, details: rawText.slice(0, 300) },
-        );
-    }
-    if (/CONTENT_FILTER|SAFETY|PROHIBITED_CONTENT|RECITATION|BLOCKLIST|SPII|OTHER_SAFETY/.test(upperFinish)) {
-        return new IntegrationError(
-            `触发了模型安全审查被空回（${effectiveFinish}），建议开启提取弹窗里的「内置破限模块」后重试。`,
-            { code: 'empty-response', url, details: rawText.slice(0, 300) },
+            { code: 'thinking-exhausted', url, details: rawText.slice(0, 300) },
         );
     }
     if (effectiveFinish) {
@@ -901,8 +1088,12 @@ async function callSecondaryApi({
     config = null,
     hooks = null,
     taskName = 'AI',
-    sendSafetySettings = false,
+    sendSafetySettings = null,
     signal = null,
+    stream = null,
+    thinkingMode = null,
+    prefillMessages = null,
+    strictMaxTokens = false,
 } = {}) {
     if (signal?.aborted) {
         throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
@@ -925,47 +1116,89 @@ async function callSecondaryApi({
     }
     const seconds = Math.max(5, Math.min(600, Number(cfg.timeoutSec) || 180));
     const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : seconds * 1000;
+    const effectiveStream = stream === null || stream === undefined ? cfg.stream !== false : Boolean(stream);
+    const effectiveSafety = sendSafetySettings === null || sendSafetySettings === undefined
+        ? cfg.sendSafetySettings !== false
+        : Boolean(sendSafetySettings);
+    const effectiveThinkingMode = normalizeThinkingMode(thinkingMode ?? cfg.thinkingMode);
+    const requestedMax = resolveMaxTokens(maxTokens ?? cfg.maxTokens, 2048);
+    const cfgMax = resolveMaxTokens(cfg.maxTokens, 2048);
+    const effectiveMaxTokens = strictMaxTokens ? requestedMax : Math.max(requestedMax, cfgMax);
+    const messages = buildChatMessages({ systemPrompt, userPrompt, prefillMessages });
     const baseBody = {
         model,
-        stream: false,
-        messages: [
-            ...(String(systemPrompt || '').trim() ? [{ role: 'system', content: String(systemPrompt).trim() }] : []),
-            { role: 'user', content: String(userPrompt ?? '') },
-        ],
+        stream: effectiveStream,
+        messages,
         temperature: clampTemperature(temperature ?? cfg.temperature, 0.3),
-        max_tokens: resolveMaxTokens(maxTokens ?? cfg.maxTokens, 2048),
+        max_tokens: effectiveMaxTokens,
     };
-    const buildBody = (withSafety) => (withSafety ? { ...baseBody, safety_settings: GEMINI_SAFETY_SETTINGS_BLOCK_NONE } : { ...baseBody });
+    const buildBody = ({ withSafety, withThinking }) => {
+        const body = { ...baseBody, messages: messages.map((m) => ({ ...m })) };
+        if (withThinking && effectiveThinkingMode !== 'auto') {
+            body.reasoning_effort = effectiveThinkingMode === 'off' ? 'none' : effectiveThinkingMode;
+        }
+        if (withSafety) body.safety_settings = GEMINI_SAFETY_SETTINGS_BLOCK_NONE;
+        return body;
+    };
+    const extensionErrorRe = EXTENSION_FIELD_ERROR_RE;
     let lastError = null;
     for (let index = 0; index < resolved.candidates.length; index += 1) {
         const candidate = resolved.candidates[index];
         const hasNext = index < resolved.candidates.length - 1;
-        let useSafety = Boolean(sendSafetySettings);
+        let useSafety = effectiveSafety;
+        let useThinking = effectiveThinkingMode !== 'auto';
         let retriedWithoutSafety = false;
+        let retriedWithoutThinking = false;
         while (true) {
             if (signal?.aborted) {
                 throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
             }
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), effectiveTimeout);
-            const onExternalAbort = () => controller.abort();
+            let timedOut = false;
+            let timer = null;
+            const armTimer = (ms) => {
+                if (timer) clearTimeout(timer);
+                timer = setTimeout(() => {
+                    timedOut = true;
+                    controller.abort();
+                }, ms);
+            };
+            armTimer(effectiveTimeout);
+            let activeReader = null;
+            const onExternalAbort = () => {
+                try {
+                    activeReader?.cancel?.();
+                } catch {
+                    // ignore cancel errors
+                }
+                controller.abort();
+            };
             if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
+            const startedAt = Date.now();
             try {
                 const response = await fetch(candidate.chatUrl, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        Accept: 'application/json',
+                        Accept: effectiveStream ? 'text/event-stream, application/json' : 'application/json',
                         ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
                     },
-                    body: JSON.stringify(buildBody(useSafety)),
+                    body: JSON.stringify(buildBody({ withSafety: useSafety, withThinking: useThinking })),
                     signal: controller.signal,
                     credentials: 'omit',
                 });
-                const text = await response.text();
+                const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
                 if (!response.ok) {
-                    // Auto-strip Gemini `safety_settings` once if a strict OpenAI proxy rejects unknown fields with HTTP 400
-                    if (response.status === 400 && useSafety && !retriedWithoutSafety) {
+                    const text = typeof response.text === 'function' ? await response.text() : '';
+                    const canDowngrade = response.status === 400
+                        || response.status === 422
+                        || (response.status === 500 && extensionErrorRe.test(text));
+                    if (canDowngrade && useThinking && !retriedWithoutThinking) {
+                        useThinking = false;
+                        retriedWithoutThinking = true;
+                        continue;
+                    }
+                    if (canDowngrade && useSafety && !retriedWithoutSafety) {
                         useSafety = false;
                         retriedWithoutSafety = true;
                         continue;
@@ -977,27 +1210,251 @@ async function callSecondaryApi({
                     }
                     throw error;
                 }
-                let payload = null;
+                const wantsStreamRead = Boolean(response.body && typeof response.body.getReader === 'function')
+                    && (contentType.includes('text/event-stream') || (effectiveStream && !contentType.includes('application/json')));
                 let content = '';
-                let sseReasoning = '';
-                let sseFinish = '';
-                try {
-                    payload = JSON.parse(text);
-                    content = extractChatCompletionText(payload);
-                } catch {
-                    if (text.includes('data:')) {
+                let reasoning = '';
+                let finishReason = '';
+                let refusal = '';
+                let blockReason = '';
+                let rawText = '';
+                let payload = null;
+                if (wantsStreamRead) {
+                    const reader = response.body.getReader();
+                    activeReader = reader;
+                    const decoder = new TextDecoder();
+                    let lineBuffer = '';
+                    let pendingDataLines = [];
+                    let sawSse = false;
+                    let sawDataLine = false;
+                    let lastProgressAt = 0;
+                    const emitProgress = (stage, force = false) => {
+                        const now = Date.now();
+                        if (!force && now - lastProgressAt < 250) return;
+                        lastProgressAt = now;
+                        try {
+                            hooks?.onStreamProgress?.({
+                                contentChars: content.length,
+                                reasoningChars: reasoning.length,
+                                elapsedMs: now - startedAt,
+                                stage,
+                            });
+                        } catch {
+                            // progress hooks must never break streaming
+                        }
+                    };
+                    const applyParsedEvent = (obj) => {
+                        const apiErr = classifyApiErrorPayload(obj, candidate.chatUrl, 200);
+                        if (apiErr) throw apiErr;
+                        if (obj?.promptFeedback?.blockReason) blockReason = String(obj.promptFeedback.blockReason);
+                        const choice = obj?.choices?.[0];
+                        if (choice) {
+                            if (choice.finish_reason) finishReason = String(choice.finish_reason);
+                            const deltaContent = choice.delta?.content ?? choice.message?.content ?? choice.text;
+                            if (deltaContent !== undefined) {
+                                const piece = extractTextFromContentParts(deltaContent);
+                                if (piece) content += piece;
+                            }
+                            const rPiece = extractReasoningFromChoice(choice);
+                            if (rPiece) reasoning += rPiece;
+                            const refusalPiece = choice.delta?.refusal ?? choice.message?.refusal ?? choice.refusal;
+                            if (refusalPiece) refusal += String(refusalPiece);
+                        }
+                        const cand = obj?.candidates?.[0];
+                        if (cand) {
+                            if (cand.finishReason) finishReason = String(cand.finishReason);
+                            const partsInfo = extractGeminiParts(cand.content?.parts);
+                            if (partsInfo.text) content += partsInfo.text;
+                            if (partsInfo.reasoning) reasoning += partsInfo.reasoning;
+                        }
+                        emitProgress(reasoning.length > 0 && content.length === 0 ? 'thinking' : content.length > 0 ? 'writing' : 'waiting');
+                    };
+                    const flushPendingDataLines = () => {
+                        if (!pendingDataLines.length) return;
+                        const joined = pendingDataLines.join('\n');
+                        pendingDataLines = [];
+                        if (!joined || joined === '[DONE]') return;
+                        let obj = null;
+                        try {
+                            obj = JSON.parse(joined);
+                        } catch {
+                            return;
+                        }
+                        applyParsedEvent(obj);
+                    };
+                    const processSseLine = (line) => {
+                        const trimmed = String(line || '').trim();
+                        if (!trimmed) {
+                            flushPendingDataLines();
+                            return;
+                        }
+                        if (trimmed.startsWith(':') || !trimmed.startsWith('data:')) return;
+                        sawDataLine = true;
+                        const dataStr = trimmed.slice(5).trim();
+                        if (!dataStr) return;
+                        if (dataStr === '[DONE]') {
+                            pendingDataLines = [];
+                            return;
+                        }
+                        if (!pendingDataLines.length) {
+                            let obj = null;
+                            try {
+                                obj = JSON.parse(dataStr);
+                            } catch {
+                                obj = null;
+                            }
+                            if (obj !== null) {
+                                applyParsedEvent(obj);
+                                return;
+                            }
+                            pendingDataLines.push(dataStr);
+                            return;
+                        }
+                        const joined = [...pendingDataLines, dataStr].join('\n');
+                        let joinedObj = null;
+                        try {
+                            joinedObj = JSON.parse(joined);
+                        } catch {
+                            joinedObj = null;
+                        }
+                        if (joinedObj !== null) {
+                            pendingDataLines = [];
+                            applyParsedEvent(joinedObj);
+                            return;
+                        }
+                        let soloObj = null;
+                        try {
+                            soloObj = JSON.parse(dataStr);
+                        } catch {
+                            soloObj = null;
+                        }
+                        if (soloObj !== null) {
+                            pendingDataLines = [];
+                            applyParsedEvent(soloObj);
+                            return;
+                        }
+                        pendingDataLines.push(dataStr);
+                    };
+                    const processLineBuffer = (flush = false) => {
+                        if (flush) {
+                            if (lineBuffer) {
+                                processSseLine(lineBuffer);
+                                lineBuffer = '';
+                            }
+                            return;
+                        }
+                        const lines = lineBuffer.split(/\r?\n/);
+                        lineBuffer = lines.pop() || '';
+                        for (const line of lines) processSseLine(line);
+                    };
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (signal?.aborted) {
+                            throw new IntegrationError('已取消提取。', { code: 'aborted' });
+                        }
+                        if (done) break;
+                        if (value && value.length) armTimer(effectiveTimeout);
+                        const chunk = decoder.decode(value, { stream: true });
+                        if (!chunk) continue;
+                        rawText += chunk;
+                        lineBuffer += chunk;
+                        if (rawText.includes('data:') || contentType.includes('text/event-stream')) sawSse = true;
+                        if (sawSse) processLineBuffer(false);
+                    }
+                    if (signal?.aborted) {
+                        throw new IntegrationError('已取消提取。', { code: 'aborted' });
+                    }
+                    const tail = decoder.decode();
+                    if (tail) {
+                        rawText += tail;
+                        lineBuffer += tail;
+                    }
+                    if (sawSse) {
+                        processLineBuffer(true);
+                        flushPendingDataLines();
+                    }
+                    if (!sawDataLine && rawText.trim()) {
+                        try {
+                            payload = JSON.parse(rawText);
+                        } catch {
+                            payload = null;
+                        }
+                        if (payload) {
+                            const apiErr = classifyApiErrorPayload(payload, candidate.chatUrl, 200);
+                            if (apiErr) throw apiErr;
+                            content = extractChatCompletionText(payload) || '';
+                            reasoning = extractReasoningFromChoice(payload?.choices?.[0]) || extractReasoningFromCandidate(payload?.candidates?.[0]) || '';
+                            finishReason = payload?.choices?.[0]?.finish_reason || payload?.candidates?.[0]?.finishReason || '';
+                            blockReason = payload?.promptFeedback?.blockReason || '';
+                            refusal = payload?.choices?.[0]?.message?.refusal || '';
+                        }
+                    }
+                    activeReader = null;
+                    const thinkText = extractThinkTagText(content);
+                    let cleanContent = stripThinkTags(content).trim();
+                    if (!cleanContent && thinkText) cleanContent = tryExtractJsonFromReasoning(thinkText);
+                    if (!cleanContent && reasoning) cleanContent = tryExtractJsonFromReasoning(reasoning);
+                    emitProgress('done', true);
+                    if (!cleanContent) {
+                        throw diagnoseEmptyCompletion({
+                            payload,
+                            reasoning: reasoning || thinkText,
+                            finishReason: finishReason || blockReason,
+                            refusal,
+                            url: candidate.chatUrl,
+                            rawText,
+                        });
+                    }
+                    content = cleanContent;
+                } else {
+                    const text = typeof response.text === 'function' ? await response.text() : '';
+                    if (signal?.aborted) {
+                        throw new IntegrationError('已取消提取。', { code: 'aborted' });
+                    }
+                    rawText = text;
+                    let thinkText = '';
+                    if (!text.trim()) {
+                        throw diagnoseEmptyCompletion({ payload: null, reasoning: '', finishReason: '', url: candidate.chatUrl, rawText: text });
+                    }
+                    let parsedJson = null;
+                    try {
+                        parsedJson = JSON.parse(text);
+                    } catch {
+                        parsedJson = null;
+                    }
+                    if (parsedJson) {
+                        const apiErr = classifyApiErrorPayload(parsedJson, candidate.chatUrl, 200);
+                        if (apiErr) throw apiErr;
+                        payload = parsedJson;
+                        content = extractChatCompletionText(parsedJson) || '';
+                        reasoning = extractReasoningFromChoice(parsedJson?.choices?.[0]) || extractReasoningFromCandidate(parsedJson?.candidates?.[0]) || '';
+                        finishReason = parsedJson?.choices?.[0]?.finish_reason || parsedJson?.candidates?.[0]?.finishReason || '';
+                        blockReason = parsedJson?.promptFeedback?.blockReason || '';
+                        refusal = parsedJson?.choices?.[0]?.message?.refusal || '';
+                        const rawContent = parsedJson?.choices?.[0]?.message?.content ?? parsedJson?.choices?.[0]?.delta?.content ?? parsedJson?.candidates?.[0]?.content?.parts ?? '';
+                        thinkText = extractThinkTagText(extractTextFromContentParts(rawContent)) || extractThinkTagText(text);
+                    } else if (text.includes('data:')) {
                         const sse = parseSseChatCompletionText(text);
-                        if (sse.isSse) {
-                            content = sse.text || tryExtractJsonFromReasoning(sse.reasoning);
-                            sseReasoning = sse.reasoning;
-                            sseFinish = sse.finishReason;
-                        } else {
+                        if (!sse.isSse) {
                             throw new IntegrationError('副 API 返回的不是 JSON。', {
                                 code: 'api-http',
                                 url: candidate.chatUrl,
                                 details: text.slice(0, 300),
                             });
                         }
+                        if (sse.error) {
+                            const apiErr = classifyApiErrorPayload({ error: sse.error }, candidate.chatUrl, 200);
+                            if (apiErr) throw apiErr;
+                        }
+                        thinkText = extractThinkTagText(sse.text);
+                        content = stripThinkTags(sse.text).trim()
+                            || (thinkText ? tryExtractJsonFromReasoning(thinkText) : '')
+                            || tryExtractJsonFromReasoning(sse.reasoning)
+                            || '';
+                        reasoning = sse.reasoning;
+                        finishReason = sse.finishReason;
+                        refusal = sse.refusal;
+                        blockReason = sse.blockReason;
                     } else {
                         throw new IntegrationError('副 API 返回的不是 JSON。', {
                             code: 'api-http',
@@ -1005,15 +1462,16 @@ async function callSecondaryApi({
                             details: text.slice(0, 300),
                         });
                     }
-                }
-                if (!String(content || '').trim()) {
-                    throw diagnoseEmptyCompletion({
-                        payload,
-                        reasoning: sseReasoning,
-                        finishReason: sseFinish,
-                        url: candidate.chatUrl,
-                        rawText: text,
-                    });
+                    if (!String(content || '').trim()) {
+                        throw diagnoseEmptyCompletion({
+                            payload,
+                            reasoning: reasoning || thinkText,
+                            finishReason: finishReason || blockReason,
+                            refusal,
+                            url: candidate.chatUrl,
+                            rawText: text,
+                        });
+                    }
                 }
                 if (hooks?.onPathResolved && resolved.mode === 'auto' && resolved.candidates.length > 1 && candidate.style !== cfg.apiPathStyle) {
                     try {
@@ -1027,7 +1485,31 @@ async function callSecondaryApi({
                 if (signal?.aborted) {
                     throw new IntegrationError('已取消提取。', { code: 'aborted', cause: error });
                 }
+                if (timedOut) {
+                    throw new IntegrationError(
+                        `副 API 请求超时（${Math.round(effectiveTimeout / 1000)} 秒${effectiveStream ? '，流式读取期间长时间未收到新数据' : ''}）。`,
+                        {
+                            code: 'timeout',
+                            url: candidate.chatUrl,
+                            cause: error,
+                            hint: '可在「全局 AI / 副 API 设置」中调大「请求超时（秒）」，或保持流式传输开启。',
+                        },
+                    );
+                }
                 if (error instanceof IntegrationError) {
+                    const extensionErrorText = `${error.message || ''} ${error.details || ''}`;
+                    if (error.code === 'api-http' && extensionErrorRe.test(extensionErrorText)) {
+                        if (useThinking && !retriedWithoutThinking) {
+                            useThinking = false;
+                            retriedWithoutThinking = true;
+                            continue;
+                        }
+                        if (useSafety && !retriedWithoutSafety) {
+                            useSafety = false;
+                            retriedWithoutSafety = true;
+                            continue;
+                        }
+                    }
                     if (error.code === 'path-not-found' && hasNext) {
                         lastError = error;
                         break;
@@ -1045,8 +1527,15 @@ async function callSecondaryApi({
                 }
                 throw wrapped;
             } finally {
-                clearTimeout(timer);
+                if (timer) clearTimeout(timer);
                 if (signal) signal.removeEventListener('abort', onExternalAbort);
+                if (activeReader && signal?.aborted) {
+                    try {
+                        await activeReader.cancel();
+                    } catch {
+                        // ignore cancel errors
+                    }
+                }
             }
         }
     }
@@ -1076,12 +1565,12 @@ function resolveResponseLength(responseLength, maxTokens) {
 function isRetryableAiError(error) {
     if (!error) return false;
     const code = String(error.code || '');
-    if (['aborted', 'auth', 'translation-config', 'no-llm'].includes(code)) return false;
+    if (['aborted', 'auth', 'translation-config', 'no-llm', 'safety-blocked', 'thinking-exhausted'].includes(code)) return false;
     const status = Number(error.status || 0);
     if (status === 401 || status === 403 || status === 400 || status === 404) return false;
-    if (status === 429 || status >= 500) return true;
-    if (['network', 'timeout', 'empty-response', 'bad-json', 'api-http', 'llm'].includes(code)) return true;
-    return true;
+    if (status === 429 || status === 502 || status === 503 || status === 504 || status >= 500) return true;
+    if (['network', 'timeout', 'empty-response', 'bad-json', 'api-http', 'llm', 'client-cancelled', 'rate-limit'].includes(code)) return true;
+    return false;
 }
 
 function sleepMs(ms, signal = null) {
@@ -1116,9 +1605,13 @@ export async function requestAiCompletion({
     allowFallback = true,
     retryOverride = null,
     retryDelayMs = 600,
-    sendSafetySettings = false,
+    sendSafetySettings = null,
     hooks = null,
     signal = null,
+    stream = null,
+    thinkingMode = null,
+    prefillMessages = null,
+    strictMaxTokens = false,
 } = {}) {
     if (signal?.aborted) {
         throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
@@ -1127,6 +1620,9 @@ export async function requestAiCompletion({
     const cfg = route.config;
     const provider = route.provider;
     const maxRetries = typeof retryOverride === 'number' ? Math.max(0, Math.min(5, retryOverride)) : route.maxRetries;
+    const effectiveSendSafety = sendSafetySettings === null || sendSafetySettings === undefined
+        ? cfg?.sendSafetySettings !== false
+        : Boolean(sendSafetySettings);
     const system = String(systemPrompt ?? '').trim();
     const user = String(userPrompt ?? '').trim();
     const prompt = [system, user].filter(Boolean).join('\n\n');
@@ -1136,7 +1632,22 @@ export async function requestAiCompletion({
             throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
         }
         if (provider === 'api') {
-            return callSecondaryApi({ systemPrompt: system, userPrompt: user, temperature, maxTokens, timeoutMs, config: cfg, hooks, taskName, sendSafetySettings, signal });
+            return callSecondaryApi({
+                systemPrompt: system,
+                userPrompt: user,
+                temperature,
+                maxTokens,
+                timeoutMs,
+                config: cfg,
+                hooks,
+                taskName,
+                sendSafetySettings: effectiveSendSafety,
+                signal,
+                stream,
+                thinkingMode,
+                prefillMessages,
+                strictMaxTokens,
+            });
         }
         const result = await generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
         if (signal?.aborted) {
@@ -1155,7 +1666,12 @@ export async function requestAiCompletion({
                 if (error?.code === 'aborted') throw error;
                 throw new IntegrationError('已取消提取。', { code: 'aborted', cause: error });
             }
-            const canRetry = attempt < maxRetries && isRetryableAiError(error);
+            const errorCode = String(error?.code || '');
+            const status = Number(error?.status || 0);
+            const retryCap = (errorCode === 'client-cancelled' || errorCode === 'timeout' || status === 499)
+                ? Math.min(maxRetries, 1)
+                : maxRetries;
+            const canRetry = attempt < retryCap && isRetryableAiError(error);
             if (canRetry) {
                 const wait = Math.min(4000, Math.max(0, Number(retryDelayMs) || 0) * Math.pow(2, attempt));
                 try {
@@ -1250,11 +1766,16 @@ export async function testAiConnection({ config = null, hooks = null } = {}) {
     const cfg = config || getTranslationSettings();
     const route = describeAiRoute(cfg);
     const started = Date.now();
+    const cfgThinking = normalizeThinkingMode(cfg?.thinkingMode);
+    const testThinkingMode = cfgThinking === 'auto' ? 'off' : cfgThinking;
+    const testMaxTokens = Math.max(256, Math.min(2048, Number(cfg?.maxTokens) || 512));
     const text = await requestAiCompletion({
         systemPrompt: 'You are a connectivity test. Reply with OK only.',
         userPrompt: 'ping',
         temperature: 0,
-        maxTokens: 32,
+        maxTokens: testMaxTokens,
+        strictMaxTokens: true,
+        thinkingMode: testThinkingMode,
         timeoutMs: Math.min(60000, Math.max(5000, (Number(cfg?.timeoutSec) || 60) * 1000)),
         taskName: '连接测试',
         config: cfg,

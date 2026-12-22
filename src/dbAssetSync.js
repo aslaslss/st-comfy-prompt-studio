@@ -24,6 +24,7 @@ import {
     getSTContext,
     getActiveStCardInfo,
     requestAiCompletion,
+    resolveFeatureAiRoute,
 } from './stIntegration.js';
 import {
     getShujukuApi,
@@ -561,16 +562,18 @@ export const dbAssetSyncMethods = {
                     )).join('\n\n');
                     const userPrompt = `请将以下角色的中文外貌与身材描述转换为英文绘图外貌提示词（只提取客观视觉外貌，严禁混入服装，严格按系统 JSON Schema 输出 characters 数组）：\n\n${rowsText}`;
                     stats.llmCalls += 1;
+                    const routeCfg = resolveFeatureAiRoute('extractWardrobe').config;
                     const rawReply = typeof llmOverride === 'function'
                         ? await llmOverride({ systemPrompt, userPrompt, style: resolvedStyle, pendingList })
                         : await requestAiCompletion({
                             systemPrompt,
                             userPrompt,
                             temperature: 0.35,
-                            maxTokens: Math.max(8192, Number(getTranslationSettings().maxTokens) || 8192),
-                            timeoutMs: Math.max(180000, (Number(getTranslationSettings().timeoutSec) || 180) * 1000),
+                            maxTokens: Math.max(8192, Number(routeCfg.maxTokens) || 8192),
+                            timeoutMs: Math.max(180000, (Number(routeCfg.timeoutSec) || 180) * 1000),
                             taskName: '数据库外貌转译',
                             featureKey: 'extractWardrobe',
+                            config: routeCfg,
                             quietName: 'Comfy Prompt Studio DB Sync',
                             hooks: this.aiHooks?.(),
                         });
@@ -663,16 +666,18 @@ export const dbAssetSyncMethods = {
         const style = this.resolveDbSyncStyle();
         const systemPrompt = buildExtractSystemPrompt({ style, types: ['character'] });
         const userPrompt = `请将以下角色的中文外貌与身材描述转换为英文绘图外貌提示词（严禁混入服装，严格按系统 JSON Schema 输出 characters 数组）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${zhSource}\n简介：${target.summary || '无'}`;
+        const routeCfg = resolveFeatureAiRoute('extractWardrobe').config;
         const rawReply = typeof llmOverride === 'function'
             ? await llmOverride({ systemPrompt, userPrompt, style, target })
             : await requestAiCompletion({
                 systemPrompt,
                 userPrompt,
                 temperature: 0.35,
-                maxTokens: Math.max(8192, Number(getTranslationSettings().maxTokens) || 8192),
-                timeoutMs: Math.max(180000, (Number(getTranslationSettings().timeoutSec) || 180) * 1000),
+                maxTokens: Math.max(8192, Number(routeCfg.maxTokens) || 8192),
+                timeoutMs: Math.max(180000, (Number(routeCfg.timeoutSec) || 180) * 1000),
                 taskName: '数据库外貌转译',
                 featureKey: 'extractWardrobe',
+                config: routeCfg,
                 quietName: 'Comfy Prompt Studio DB Sync',
                 hooks: this.aiHooks?.(),
             });

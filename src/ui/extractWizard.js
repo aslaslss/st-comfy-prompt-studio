@@ -7,7 +7,6 @@
  * via Object.assign.
  */
 import {
-    getTranslationSettings,
     getExtractPrefs,
     saveExtractPrefs,
     getEngineRules,
@@ -46,6 +45,7 @@ import {
     getSTContext,
     requestAiCompletion,
     describeAiRoute,
+    resolveFeatureAiRoute,
 } from '../stIntegration.js';
 import {
     OUTFIT_PARTS,
@@ -174,6 +174,9 @@ export const extractWizardMethods = {
                 tagPastedText: '',
                 batchProgress: null,
                 batchAbortRequested: false,
+                streamProgress: null,
+                diagnostics: null,
+                estimatedInputTokens: 0,
                 tagAvoidOverused: prefs.tagAvoidOverused !== false,
                 tagDedupMode: ['soft', 'skip_used', 'skip_scanned', 'off'].includes(prefs.tagDedupMode)
                     ? prefs.tagDedupMode
@@ -254,7 +257,7 @@ export const extractWizardMethods = {
         }).catch(() => {});
         const headWrap = modal.dialog.querySelector('.cps-dialog-title-wrap');
         if (headWrap) {
-            const routeText = describeAiRoute(getTranslationSettings()).text.replace(/^当前 AI：/, '');
+            const routeText = describeAiRoute(null, 'extractWardrobe').text.replace(/^当前 AI：/, '');
             const chip = document.createElement('span');
             chip.className = 'cps-extract-head-route';
             chip.id = 'cps-x-head-route';
@@ -1158,10 +1161,102 @@ export const extractWizardMethods = {
         }
     },
 
+    extractEstimatedInputTokens(state, info = null) {
+        const resolved = info || this.computeExtractRows(state);
+        if (state.source === 'tags') {
+            const batchInfo = this.extractBatchPlan(state);
+            const picked = Number(batchInfo?.pickedCount) || 0;
+            const limit = Number(batchInfo?.plan?.batchTagLimit) || picked;
+            const actualPerBatch = picked > 0 ? Math.min(picked, limit) : 0;
+            const estChars = actualPerBatch > 0 ? Math.round(actualPerBatch * 18 + (resolved?.recent?.chars || 0)) : 0;
+            return { tokens: Math.ceil(estChars / 2.2), picked, actualPerBatch, estChars };
+        }
+        const estChars = Number(resolved?.totalChars) || 0;
+        return { tokens: Math.ceil(estChars / 2.2), picked: 0, actualPerBatch: 0, estChars };
+    },
+
+    extractTokenWarning(state, info = null) {
+        const est = this.extractEstimatedInputTokens(state, info);
+        const batchInfo = state.source === 'tags' ? this.extractBatchPlan(state) : null;
+        const manualSingleBatch = Number(state.manualBatches) === 1 || Number(batchInfo?.plan?.manualBatches) === 1;
+        const tagSingleBatch = state.source === 'tags' && est.picked > 1500 && manualSingleBatch;
+        if (est.tokens > 15000 || tagSingleBatch) {
+            return `⚠️ 单批估算约 ${est.tokens.toLocaleString('en-US')} tokens，过大输入易触发公益站限流或安全空回，建议减小「每批词池」或增加分批数`;
+        }
+        return '';
+    },
+
+    formatStreamProgress(progress) {
+        if (!progress) return '';
+        const contentChars = Number(progress.contentChars) || 0;
+        const reasoningChars = Number(progress.reasoningChars) || 0;
+        const totalChars = contentChars + reasoningChars;
+        const stage = reasoningChars > 0 && contentChars === 0
+            ? '思考中'
+            : contentChars > 0
+                ? (reasoningChars > 0 ? '思考中 / 正在输出 JSON' : '正在输出 JSON')
+                : '等待响应';
+        const elapsedSec = Math.max(0, Math.round((Number(progress.elapsedMs) || 0) / 1000));
+        return `已接收 ${totalChars.toLocaleString('en-US')} 字（${stage}）· 已耗时 ${elapsedSec}s`;
+    },
+
+    extractAiHooks(state) {
+        const base = this.aiHooks?.() || {};
+        return {
+            ...base,
+            onStreamProgress: (progress) => {
+                if (!progress) return;
+                state.streamProgress = progress;
+                if (!state.modal || !state.running) return;
+                const el = state.modal.body?.querySelector('#cps-x-stream-progress');
+                if (el) el.textContent = this.formatStreamProgress(progress);
+            },
+        };
+    },
+
+    buildExtractDiagnostics(state, error, cfg = null, startedAt = Date.now()) {
+        const routeText = describeAiRoute(null, 'extractWardrobe').text.replace(/^当前 AI：/, '');
+        return {
+            route: routeText,
+            stream: cfg?.stream !== false ? '开启（SSE）' : '关闭',
+            elapsedMs: Math.max(0, Date.now() - (Number(startedAt) || Date.now())),
+            estTokens: Number(state?.estimatedInputTokens) || 0,
+            httpStatus: error?.status || '',
+            code: error?.code || '',
+            rawSnippet: String(error?.details || error?.message || '').slice(0, 300),
+            hint: error?.hint || '',
+        };
+    },
+
+    formatExtractErrorMessage(state, error) {
+        let message = error?.message || String(error);
+        if (error?.code === 'safety-blocked' && state?.jailbreakEnabled !== false && (state?.jailbreakPresetId || 'standard_nsfw') === 'standard_nsfw') {
+            const hint = '建议：切换到「多轮预填破限（专治 Gemini 空回）」或减小单批词池后重试。';
+            if (!message.includes(hint)) message += ` ${hint}`;
+        }
+        return message;
+    },
+
+    extractDiagnosticsHtml(diag) {
+        if (!diag || typeof diag !== 'object') return '';
+        const rows = [
+            ['路由模型', diag.route || '—'],
+            ['流式状态', diag.stream || '—'],
+            ['耗时', diag.elapsedMs !== undefined ? `${(Number(diag.elapsedMs) / 1000).toFixed(1)}s` : '—'],
+            ['估算输入 Token', diag.estTokens !== undefined ? `约 ${Number(diag.estTokens || 0).toLocaleString('en-US')} tokens` : '—'],
+            ['HTTP 状态码', diag.httpStatus || '—'],
+            ['错误码', diag.code || '—'],
+            ['原始响应片段', diag.rawSnippet || '—'],
+        ];
+        return `<details class="cps-extract-diagnostic"><summary>查看诊断详情 ▾</summary><div class="cps-extract-diagnostic-body">${rows.map(([label, value]) => `<div class="cps-extract-diagnostic-row"><span class="cps-extract-diagnostic-label">${htmlValue(label)}</span><span class="cps-extract-diagnostic-value">${htmlValue(String(value ?? '—'))}</span></div>`).join('')}</div></details>`;
+    },
+
     extractStatsText(state, info) {
         const recent = info?.recent || { count: 0, chars: 0 };
         const recentText = state.attachRecent ? ` · 附加正文 ${recent.count} 条（约 ${recent.chars} 字符）` : '';
         const genderText = info?.skipped?.gender ? ` · 已按性别跳过 ${info.skipped.gender} 行` : '';
+        const tokenWarning = this.extractTokenWarning(state, info);
+        const warningSuffix = tokenWarning ? ` · ${tokenWarning}` : '';
         if (state.source === 'tags') {
             const batchInfo = this.extractBatchPlan(state);
             const picked = Number(batchInfo?.pickedCount) || 0;
@@ -1169,11 +1264,11 @@ export const extractWizardMethods = {
             const actualPerBatch = picked > 0 ? Math.min(picked, limit) : 0;
             const estChars = actualPerBatch > 0 ? Math.round(actualPerBatch * 18 + (info?.recent?.chars || 0)) : 0;
             if (picked > 0) {
-                return `已选 ${picked} 个 Tag · 每批实际送入 ${actualPerBatch} 个 · 预计单批约 ${estChars} 字${recentText}${genderText}`;
+                return `已选 ${picked} 个 Tag · 每批实际送入 ${actualPerBatch} 个 · 预计单批约 ${estChars} 字${recentText}${genderText}${warningSuffix}`;
             }
         }
-        if (info?.rows?.length) return `将发送 ${info.rows.length} 条资料 · 约 ${info.totalChars} 字符${recentText}${genderText}`;
-        if (state.attachRecent && recent.count) return `当前没有选中的资料，仅附加正文 ${recent.count} 条（约 ${recent.chars} 字符）${genderText}`;
+        if (info?.rows?.length) return `将发送 ${info.rows.length} 条资料 · 约 ${info.totalChars} 字符${recentText}${genderText}${warningSuffix}`;
+        if (state.attachRecent && recent.count) return `当前没有选中的资料，仅附加正文 ${recent.count} 条（约 ${recent.chars} 字符）${genderText}${warningSuffix}`;
         return `当前没有可发送的资料${genderText}`;
     },
 
@@ -1182,7 +1277,10 @@ export const extractWizardMethods = {
         if (!modal) return;
         const info = this.computeExtractRows(state);
         const statsEl = modal.body.querySelector('#cps-x-stats');
-        if (statsEl) statsEl.textContent = this.extractStatsText(state, info);
+        if (statsEl) {
+            statsEl.textContent = this.extractStatsText(state, info);
+            statsEl.classList.toggle('is-token-warning', Boolean(this.extractTokenWarning(state, info)));
+        }
         this.updateExtractFooter(state);
     },
 
@@ -1398,7 +1496,7 @@ export const extractWizardMethods = {
                     </div>
                 </div>
                 <div class="cps-extract-config-row cps-extract-stats-row">
-                    <span class="cps-meta" id="cps-x-stats">${htmlValue(this.extractStatsText(state, info))}</span>
+                    <span class="cps-meta ${this.extractTokenWarning(state, info) ? 'is-token-warning' : ''}" id="cps-x-stats">${htmlValue(this.extractStatsText(state, info))}</span>
                     ${state.attachRecent && recent.count ? '<span class="cps-meta cps-extract-recent-note"><i class="fa-solid fa-comments" aria-hidden="true"></i>正文仅作补充参考，与表格/世界书冲突时以最新正文为准</span>' : ''}
                 </div>
                 <div class="cps-extract-config-row cps-extract-style-row">
@@ -1618,7 +1716,9 @@ export const extractWizardMethods = {
     },
 
     extractPreviewHtml(state) {
+        const streamProgressText = this.formatStreamProgress(state.streamProgress);
         if (state.running) {
+            const progressLine = `<div class="cps-extract-stream-progress" id="cps-x-stream-progress">${htmlValue(streamProgressText || '已连接 AI 服务，等待首个数据块…')}</div>`;
             if (state.batchProgress) {
                 const { current, total, produced } = state.batchProgress;
                 const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
@@ -1628,12 +1728,13 @@ export const extractWizardMethods = {
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="extract-abort-batch" ${state.batchAbortRequested ? 'disabled' : ''}>${state.batchAbortRequested ? '正在收尾当前批…' : '中止后续批次，保留已生成结果'}</button>
                     </div>
                     <div class="cps-batch-progress-track"><div class="cps-batch-progress-bar" style="width:${pct}%"></div></div>
+                    ${progressLine}
                 </div>`;
             }
-            return '<div class="cps-inline-empty"><i class="fa-solid fa-circle-notch cps-spin"></i>正在调用 LLM 提取，请稍候…</div>';
+            return `<div class="cps-inline-empty"><i class="fa-solid fa-circle-notch cps-spin"></i>正在调用 LLM 提取，请稍候…</div>${progressLine}`;
         }
         if (state.error) {
-            return `<div class="cps-extract-preview-error cps-inline-warning"><i class="fa-solid fa-triangle-exclamation"></i><span>${htmlValue(state.error)}</span></div>`;
+            return `<div class="cps-extract-preview-error cps-inline-warning"><i class="fa-solid fa-triangle-exclamation"></i><span>${htmlValue(state.error)}</span>${this.extractDiagnosticsHtml(state.diagnostics)}</div>`;
         }
         if (!state.preview) {
             return '<div class="cps-inline-empty"><i class="fa-solid fa-eye"></i>选择资料并勾选提取类型后，点右下角「生成预览」。提取结果会按类型分组显示在这里，可勾选与微调后再入库。</div>';
@@ -3108,13 +3209,17 @@ export const extractWizardMethods = {
         state.preview = null;
         state.batchAbortRequested = false;
         state.cancelRequested = false;
+        state.streamProgress = null;
+        state.diagnostics = null;
+        const runStartedAt = Date.now();
+        state.estimatedInputTokens = this.extractEstimatedInputTokens(state).tokens;
         const abortController = new AbortController();
         state.abortController = abortController;
         const abortSignal = abortController.signal;
         state.batchProgress = batchPlan.useBatched ? { current: 1, total: batchPlan.batches, produced: 0 } : null;
         this.renderExtractModal(state);
         this.setBusy(true, '智能提取预设');
-        const cfg = getTranslationSettings();
+        const cfg = resolveFeatureAiRoute('extractWardrobe').config;
 
         const accumulated = {
             characters: [],
@@ -3127,6 +3232,7 @@ export const extractWizardMethods = {
 
         const dedupSwitches = normalizeDedupSwitches(state.dedupSwitches);
         const failedBatches = [];
+        let salvagedAny = false;
         state.failedBatches = [];
         state.lastBatchMeta = null;
         try {
@@ -3193,7 +3299,7 @@ export const extractWizardMethods = {
                         recentMessages,
                         types,
                     });
-                    const { systemPrompt, userPrompt } = applyExtractJailbreakToPrompts({
+                    const { systemPrompt, userPrompt, prefillMessages } = applyExtractJailbreakToPrompts({
                         systemPrompt: rawSystemPrompt,
                         userPrompt: rawUserPrompt,
                         jailbreakEnabled: state.jailbreakEnabled !== false,
@@ -3204,6 +3310,7 @@ export const extractWizardMethods = {
                         const raw = await requestAiCompletion({
                             systemPrompt,
                             userPrompt,
+                            prefillMessages,
                             temperature: totalBatches > 1 ? 0.45 : 0.25,
                             maxTokens: extractMaxTokens,
                             timeoutMs: extractTimeoutMs,
@@ -3212,11 +3319,12 @@ export const extractWizardMethods = {
                             featureKey: 'extractWardrobe',
                             responseLength: 2000,
                             quietName: 'Comfy Prompt Studio Extract',
-                            hooks: this.aiHooks(),
+                            hooks: this.extractAiHooks(state),
                             signal: abortSignal,
                         });
                         if (this.extractSession !== state) return;
                         const parsed = parseExtractionResponse(raw, { mode, types });
+                        if (parsed._salvaged) salvagedAny = true;
                         const batchItems = [
                             ...(parsed.characters || []),
                             ...(parsed.outfits || []),
@@ -3256,7 +3364,7 @@ export const extractWizardMethods = {
                             state.batchAbortRequested = true;
                             break;
                         }
-                        const isFatalConfig = errCode === 'auth' || errCode === 'translation-config';
+                        const isFatalConfig = errCode === 'auth' || errCode === 'translation-config' || errCode === 'safety-blocked' || errCode === 'thinking-exhausted' || errCode === 'client-cancelled';
                         failedBatches.push({
                             batch: b,
                             sampledTags,
@@ -3297,7 +3405,7 @@ export const extractWizardMethods = {
                 const rawSystemPrompt = String(state.systemPromptOverride || '').trim()
                     || buildExtractSystemPrompt({ style: state.style, splitSetParts: state.splitSetParts, mode, types, existingOutfits: catalog, sourceKind: state.source === 'tags' ? 'tags' : '', categoryPlan: normalizeCategoryPlan(state), countTarget: state.source === 'tags' ? (Number(state.tagTargetPerType) || 5) : 0 });
                 const rawUserPrompt = buildExtractUserPrompt({ rows, mode, recentMessages, types, sourceKind: state.source === 'tags' ? 'tags' : '' });
-                const { systemPrompt, userPrompt } = applyExtractJailbreakToPrompts({
+                const { systemPrompt, userPrompt, prefillMessages } = applyExtractJailbreakToPrompts({
                     systemPrompt: rawSystemPrompt,
                     userPrompt: rawUserPrompt,
                     jailbreakEnabled: state.jailbreakEnabled !== false,
@@ -3307,6 +3415,7 @@ export const extractWizardMethods = {
                 const raw = await requestAiCompletion({
                     systemPrompt,
                     userPrompt,
+                    prefillMessages,
                     temperature: 0.2,
                     maxTokens: Math.min(32768, Math.max(8192, (Number(state.tagTargetPerType) || 5) * Math.max(1, types.length) * 900, Number(cfg.maxTokens) || 8192)),
                     timeoutMs: Math.max(180000, (Number(cfg.timeoutSec) || 180) * 1000),
@@ -3315,11 +3424,12 @@ export const extractWizardMethods = {
                     featureKey: 'extractWardrobe',
                     responseLength: 1800,
                     quietName: 'Comfy Prompt Studio Extract',
-                    hooks: this.aiHooks(),
+                    hooks: this.extractAiHooks(state),
                     signal: abortSignal,
                 });
                 if (this.extractSession !== state) return;
                 const parsed = parseExtractionResponse(raw, { mode, types });
+                if (parsed._salvaged) salvagedAny = true;
                 if (state.source === 'tags') {
                     const fallbackPool = this.collectSelectedTagsForBatch(state);
                     const parsedItems = [
@@ -3508,12 +3618,13 @@ export const extractWizardMethods = {
             this.persistPendingExtractPreview(state, { immediate: true });
             const total = this.previewTotalCount(state.preview);
             const abortedNote = state.batchAbortRequested ? (state.cancelRequested ? '（已取消后续批次并保留已生成结果）' : '（已中止后续批次并保留已生成结果）') : '';
+            const salvagedNote = salvagedAny ? '（部分输出被截断，已自动抢救完整条目）' : '';
             const modalVisible = Boolean(state.modal && state.modal.overlay?.isConnected && !state.modal.overlay.classList.contains('is-leaving'));
             if (modalVisible) {
-                toast(total ? `提取完成${abortedNote}：${this.previewCountsText(state.preview)}，请预览确认。` : '模型没有提取到所选类型的预设，可调整资料或提示词后重试。', total ? 'success' : 'info');
+                toast(total ? `提取完成${abortedNote}${salvagedNote}：${this.previewCountsText(state.preview)}，请预览确认。` : '模型没有提取到所选类型的预设，可调整资料或提示词后重试。', total ? 'success' : 'info');
             } else if (total) {
                 // Background completion: clickable toast that reopens the wizard with the pending preview restored.
-                toast(`智能提取已完成：共 ${total} 项，点击查看并入库`, 'success', {
+                toast(`智能提取已完成：共 ${total} 项${salvagedNote}，点击查看并入库`, 'success', {
                     actionLabel: '查看并入库',
                     onAction: () => this.openExtractWizard(),
                     duration: 15000,
@@ -3539,7 +3650,8 @@ export const extractWizardMethods = {
             } else if (this.extractSession === state) {
                 // Keep the previous preview when the user chose "append" and the new run failed.
                 state.preview = prevPreview || beforePreview || null;
-                state.error = error?.message || String(error);
+                state.error = this.formatExtractErrorMessage(state, error);
+                state.diagnostics = this.buildExtractDiagnostics(state, error, cfg, runStartedAt);
                 this.reportError(error, '提取失败');
             } else {
                 this.reportError(error, '提取失败');
@@ -3561,11 +3673,12 @@ export const extractWizardMethods = {
         if (!queue.length) return;
         const mode = normalizeExtractMode(state.mode);
         const types = normalizeExtractTypes(state.types, { mode });
-        const cfg = getTranslationSettings();
+        const cfg = resolveFeatureAiRoute('extractWardrobe').config;
         const dedupSwitches = normalizeDedupSwitches(state.dedupSwitches);
         const perBatch = Number(state.lastBatchMeta?.perBatch) || Math.max(1, Number(state.tagTargetPerType) || 5);
         const totalBatches = Number(state.lastBatchMeta?.totalBatches) || Math.max(...queue.map((f) => Number(f.batch) || 1));
         const existingPreview = state.preview || { characters: [], outfits: [], outfitCombos: [], scenes: [], actions: [], fullCombos: [] };
+        const retryStartedAt = Date.now();
         const existingFingerprints = buildExistingPresetFingerprints({
             characters: [...(this.characters || []), ...(existingPreview.characters || [])],
             outfits: [...(this.outfits || []), ...(existingPreview.outfits || [])],
@@ -3597,6 +3710,7 @@ export const extractWizardMethods = {
         const stillFailed = [];
         let remainingQueue = [];
         let addedCount = 0;
+        let retrySalvaged = false;
         try {
             const extractTimeoutMs = Math.max(180000, (Number(cfg.timeoutSec) || 180) * 1000);
             const extractMaxTokens = Math.min(32768, Math.max(8192, perBatch * Math.max(1, types.length) * 900, Number(cfg.maxTokens) || 8192));
@@ -3632,7 +3746,7 @@ export const extractWizardMethods = {
                     recentMessages: this.extractRecentMessages(state),
                     types,
                 });
-                const { systemPrompt, userPrompt } = applyExtractJailbreakToPrompts({
+                const { systemPrompt, userPrompt, prefillMessages } = applyExtractJailbreakToPrompts({
                     systemPrompt: rawSystemPrompt,
                     userPrompt: rawUserPrompt,
                     jailbreakEnabled: state.jailbreakEnabled !== false,
@@ -3643,6 +3757,7 @@ export const extractWizardMethods = {
                     const raw = await requestAiCompletion({
                         systemPrompt,
                         userPrompt,
+                        prefillMessages,
                         temperature: 0.45,
                         maxTokens: extractMaxTokens,
                         timeoutMs: extractTimeoutMs,
@@ -3651,11 +3766,12 @@ export const extractWizardMethods = {
                         featureKey: 'extractWardrobe',
                         responseLength: 2000,
                         quietName: 'Comfy Prompt Studio Retry Batch',
-                        hooks: this.aiHooks(),
+                        hooks: this.extractAiHooks(state),
                         signal: abortSignal,
                     });
                     if (this.extractSession !== state) return;
                     const parsed = parseExtractionResponse(raw, { mode, types });
+                    if (parsed._salvaged) retrySalvaged = true;
                     const newItems = [
                         ...(parsed.characters || []),
                         ...(parsed.outfits || []),
@@ -3839,7 +3955,7 @@ export const extractWizardMethods = {
             if (state.cancelRequested) {
                 toast(addedCount > 0 ? `已取消补跑，保留已追加的 ${addedCount} 项结果。` : '已取消本次提取。', 'info');
             } else if (addedCount > 0 && !stillFailed.length) {
-                toast(`失败批次补跑完成，已追加 ${addedCount} 项结果。`, 'success');
+                toast(`失败批次补跑完成，已追加 ${addedCount} 项结果。${retrySalvaged ? '（部分输出被截断，已自动抢救完整条目）' : ''}`, 'success');
             } else if (addedCount > 0) {
                 toast(`补跑追加了 ${addedCount} 项，仍有 ${stillFailed.length} 批失败。`, 'info');
             } else {
@@ -3850,6 +3966,8 @@ export const extractWizardMethods = {
                 state.preview = existingPreview;
                 toast('已取消本次提取。', 'info');
             } else {
+                state.error = this.formatExtractErrorMessage(state, error);
+                state.diagnostics = this.buildExtractDiagnostics(state, error, cfg, retryStartedAt);
                 this.reportError(error, '重试失败批次失败');
             }
         } finally {
@@ -3900,10 +4018,12 @@ export const extractWizardMethods = {
 
         const selectedTagObjs = state.source === 'tags' ? this.collectSelectedTagsForBatch(state) : [];
         const maxCount = Math.max(...regenTypes.map((t) => dupCounts[t]), 1);
-        const cfg = getTranslationSettings();
+        const cfg = resolveFeatureAiRoute('extractWardrobe').config;
+        const regenStartedAt = Date.now();
         state.running = true;
         state.error = '';
         state.cancelRequested = false;
+        let regenSalvaged = false;
         const abortController = new AbortController();
         state.abortController = abortController;
         const abortSignal = abortController.signal;
@@ -3959,7 +4079,7 @@ export const extractWizardMethods = {
                 forbiddenSigs,
                 types: regenTypes,
             });
-            const { systemPrompt, userPrompt } = applyExtractJailbreakToPrompts({
+            const { systemPrompt, userPrompt, prefillMessages } = applyExtractJailbreakToPrompts({
                 systemPrompt: rawSystemPrompt,
                 userPrompt: rawUserPrompt,
                 jailbreakEnabled: state.jailbreakEnabled !== false,
@@ -3969,6 +4089,7 @@ export const extractWizardMethods = {
             const raw = await requestAiCompletion({
                 systemPrompt,
                 userPrompt,
+                prefillMessages,
                 temperature: 0.55,
                 maxTokens: Math.min(32768, Math.max(8192, maxCount * Math.max(1, regenTypes.length) * 900, Number(cfg.maxTokens) || 8192)),
                 timeoutMs: Math.max(180000, (Number(cfg.timeoutSec) || 180) * 1000),
@@ -3977,13 +4098,14 @@ export const extractWizardMethods = {
                 featureKey: 'extractWardrobe',
                 responseLength: 1800,
                 quietName: 'Comfy Prompt Studio Regen Dups',
-                hooks: this.aiHooks(),
+                hooks: this.extractAiHooks(state),
                 signal: abortSignal,
             });
             if (this.extractSession !== state) return;
             state.tagUsageLedger = recordScannedTags(state.tagUsageLedger, sampledTags);
             await setMeta('tagUsageLedger', state.tagUsageLedger).catch(() => {});
             const parsed = parseExtractionResponse(raw, { mode: 'both', types: regenTypes });
+            if (parsed._salvaged) regenSalvaged = true;
             const parsedAll = [
                 ...(parsed.characters || []),
                 ...(parsed.outfits || []),
@@ -4128,11 +4250,13 @@ export const extractWizardMethods = {
                 preview.fullCombos = replaceDupsInPlace(preview.fullCombos, parsed.fullCombos, this.fullCombos, 'fullCombo', (f) => [f.outfit, f.pose, f.scene, f.outfitSlot?.text, f.poseSlot?.text, f.sceneSlot?.text].filter(Boolean).join(', '));
             }
             this.persistPendingExtractPreview(state, { immediate: true });
-            toast('已完成重复项定向重生成，并自动复检核心指纹。', 'success');
+            toast(`已完成重复项定向重生成，并自动复检核心指纹。${regenSalvaged ? '（部分输出被截断，已自动抢救完整条目）' : ''}`, 'success');
         } catch (error) {
             if (String(error?.code || '') === 'aborted' || state.cancelRequested || abortSignal.aborted) {
                 toast('已取消本次提取。', 'info');
             } else {
+                state.error = this.formatExtractErrorMessage(state, error);
+                state.diagnostics = this.buildExtractDiagnostics(state, error, cfg, regenStartedAt);
                 this.reportError(error, '仅重生成重复项失败');
             }
         } finally {
