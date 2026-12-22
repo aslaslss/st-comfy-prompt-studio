@@ -1945,6 +1945,7 @@ export const directorMethods = {
             this.scenePresets = scenePresets;
             this.fullCombos = fullCombos;
             this.invalidateAtIndex?.();
+            this._wardrobeDirty = true;
         } catch (error) {
             console.warn('[CPS] reload combo presets failed', error);
         }
@@ -1985,6 +1986,7 @@ export const directorMethods = {
         this.posePresets = Array.isArray(poses) ? poses : [];
         this.scenePresets = Array.isArray(scenes) ? scenes : [];
         this.fullCombos = Array.isArray(fullCombos) ? fullCombos : [];
+        this._wardrobeDirty = true;
 
         const buildAllEntries = () => [
             ...this.posePresets.map((p) => ({

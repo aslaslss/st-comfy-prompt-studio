@@ -267,6 +267,10 @@ export function normalizeExtractPrefs(input) {
     const manualBatches = Number.isFinite(rawManualBatches) ? Math.max(0, Math.min(25, Math.round(rawManualBatches))) : 0;
     const rawTagTargetPerType = Number(source.tagTargetPerType);
     const tagTargetPerType = Number.isFinite(rawTagTargetPerType) ? Math.max(1, Math.min(100, Math.round(rawTagTargetPerType))) : 5;
+    const allowedTagSourceModes = ['library', 'current', 'preset', 'paste'];
+    const tagSourceMode = allowedTagSourceModes.includes(source.tagSourceMode) ? source.tagSourceMode : 'library';
+    const rawTagRandomCount = Number(source.tagRandomCount);
+    const tagRandomCount = Number.isFinite(rawTagRandomCount) ? Math.max(1, Math.min(5000, Math.round(rawTagRandomCount))) : 50;
     const rawManualTagLimit = Number(source.manualTagLimit);
     let manualTagLimit = 0;
     if (Number.isFinite(rawManualTagLimit) && rawManualTagLimit !== 0) {
@@ -324,6 +328,8 @@ export function normalizeExtractPrefs(input) {
         tagAvoidOverused: tagDedupMode !== 'off',
         tagDedupMode,
         tagHideScanned: source.tagHideScanned === true,
+        tagSourceMode,
+        tagRandomCount,
         tagTargetPerType,
         manualBatches,
         manualTagLimit,

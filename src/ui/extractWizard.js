@@ -129,7 +129,7 @@ export const extractWizardMethods = {
             : (namesInfo.names[0]?.name || '');
         const initialTypes = normalizeExtractTypes(prefs.types, { mode: normalizeExtractMode(prefs.mode) });
         const existing = this.extractSession;
-        const resumable = Boolean(existing && (existing.running || existing.preview));
+        const resumable = Boolean(existing);
         const pendingSnap = !resumable && this.pendingExtractPreviewSnapshot && this.previewTotalCount(this.pendingExtractPreviewSnapshot.preview) > 0
             ? this.pendingExtractPreviewSnapshot
             : null;
@@ -144,7 +144,7 @@ export const extractWizardMethods = {
             if (!state.wiSelectedWorld && savedWorld) state.wiSelectedWorld = savedWorld;
         } else {
             state = {
-                source: 'worldbook',
+                source: ['worldbook', 'shujuku', 'file', 'tags'].includes(prefs.source) ? prefs.source : 'worldbook',
                 wiNames: namesInfo.names,
                 wiSelectedWorld: savedWorld,
                 wiEntries: [],
@@ -161,11 +161,11 @@ export const extractWizardMethods = {
                 selectedTableIds: new Set(),
                 selectedRows: null,
                 fileName: '',
-                tagSourceMode: 'library',
+                tagSourceMode: ['library', 'current', 'preset', 'paste'].includes(prefs.tagSourceMode) ? prefs.tagSourceMode : 'library',
                 tagLibraryQuery: '',
                 tagCategoryId: 'all',
                 tagShowBulkCats: false,
-                tagRandomCount: 50,
+                tagRandomCount: Number.isFinite(Number(prefs.tagRandomCount)) ? Math.max(1, Math.min(5000, Math.round(Number(prefs.tagRandomCount)))) : 50,
                 tagTargetPerType: Number.isFinite(Number(prefs.tagTargetPerType)) ? Math.max(1, Math.min(100, Math.round(Number(prefs.tagTargetPerType)))) : 5,
                 manualBatches: Number.isFinite(Number(prefs.manualBatches)) ? Math.max(0, Math.min(25, Math.round(Number(prefs.manualBatches)))) : 0,
                 manualTagLimit: Number.isFinite(Number(prefs.manualTagLimit)) ? Number(prefs.manualTagLimit) : 0,
@@ -205,12 +205,15 @@ export const extractWizardMethods = {
                 preview: pendingSnap?.preview || null,
                 running: false,
                 error: '',
+                abortController: null,
+                cancelRequested: false,
                 prefs,
             };
             if (pendingSnap?.source && ['worldbook', 'shujuku', 'tags', 'file'].includes(pendingSnap.source)) {
                 state.source = pendingSnap.source;
             }
             this.extractSession = state;
+            this.restoreExtractDraftSelection(state).catch(() => {});
         }
         const modal = this.openAppDialog({
             title: '智能提取预设',
@@ -301,8 +304,9 @@ export const extractWizardMethods = {
         footer.innerHTML = `
             <span class="cps-meta" id="cps-x-footer-hint"></span>
             <button type="button" class="cps-btn cps-btn-ghost" data-xfooter="background" hidden><i class="fa-solid fa-window-minimize"></i>后台继续</button>
-            <button type="button" class="cps-btn cps-btn-ghost" data-xfooter="clear" hidden><i class="fa-solid fa-trash-can"></i>清空结果</button>
+            <button type="button" class="cps-btn cps-btn-danger-soft" data-xfooter="cancel" hidden><i class="fa-solid fa-stop"></i>取消提取</button>
             <button type="button" class="cps-btn cps-btn-ghost" data-xfooter="close">关闭</button>
+            <button type="button" class="cps-btn cps-btn-ghost" data-xfooter="clear" hidden><i class="fa-solid fa-trash-can"></i>清空结果</button>
             <button type="button" class="cps-btn cps-btn-primary" data-xfooter="run"><i class="fa-solid fa-wand-magic-sparkles"></i>生成预览</button>
             <button type="button" class="cps-btn cps-btn-primary" data-xfooter="apply" disabled><i class="fa-solid fa-floppy-disk"></i>确认入库</button>`;
         const detachModal = () => {
@@ -324,14 +328,18 @@ export const extractWizardMethods = {
                 this.updateExtractButtonStatus?.();
             } else if (kind === 'clear') {
                 this.clearExtractSession(state);
+            } else if (kind === 'cancel') {
+                this.cancelExtractRun(state);
             } else if (kind === 'run') this.runExtractPreview(state).catch((error) => this.reportError(error, '提取失败'));
             else if (kind === 'apply') this.applyExtractionResult(state).catch((error) => this.reportError(error, '入库失败'));
         });
         modal.footer.appendChild(footer);
         modal.footer.hidden = false;
         this.renderExtractModal(state);
-        if (state.wiSelectedWorld && !state.wiEntries.length && !state.wiLoading && (state.source === 'worldbook' || !resumable)) {
+        if (state.source === 'worldbook' && state.wiSelectedWorld && !state.wiEntries.length && !state.wiLoading) {
             this.extractLoadWorld(state.wiSelectedWorld).catch(() => {});
+        } else if (state.source === 'shujuku' && (!state.tables.length || state.fileName) && !state.shujukuLoading) {
+            this.extractLoadShujuku(state).catch(() => {});
         }
     },
 
@@ -446,12 +454,28 @@ export const extractWizardMethods = {
         if (target && this.extractState === target) this.extractState = null;
         if (target) {
             target.preview = null;
+            target.tagPickedIds = new Set();
+            target.tagPastedText = '';
             const modal = target.modal;
             target.modal = null;
             modal?.close?.();
         }
         this.clearPendingExtractPreview();
+        this.clearExtractDraftSelection();
         toast('已清空未入库的提取结果。', 'info');
+    },
+
+    cancelExtractRun(state) {
+        if (!state || !state.running) return;
+        state.batchAbortRequested = true;
+        state.cancelRequested = true;
+        try {
+            state.abortController?.abort();
+        } catch {
+            // ignore abort errors
+        }
+        this.updateExtractFooter(state);
+        toast('正在取消提取…', 'info');
     },
 
     captureExtractScroll(state) {
@@ -494,6 +518,8 @@ export const extractWizardMethods = {
             tagAvoidOverused: dedupMode !== 'off',
             tagDedupMode: dedupMode,
             tagHideScanned: state.tagHideScanned === true,
+            tagSourceMode: ['library', 'current', 'preset', 'paste'].includes(state.tagSourceMode) ? state.tagSourceMode : 'library',
+            tagRandomCount: Number.isFinite(Number(state.tagRandomCount)) ? Math.max(1, Math.min(5000, Math.round(Number(state.tagRandomCount)))) : 50,
             tagTargetPerType: Number.isFinite(Number(state.tagTargetPerType)) ? Math.max(1, Math.min(100, Math.round(Number(state.tagTargetPerType)))) : 5,
             manualBatches: Number.isFinite(Number(state.manualBatches)) ? Math.max(0, Math.min(25, Math.round(Number(state.manualBatches)))) : 0,
             manualTagLimit: Number.isFinite(Number(state.manualTagLimit)) ? Number(state.manualTagLimit) : 0,
@@ -539,6 +565,70 @@ export const extractWizardMethods = {
             state.prefs = saveExtractPrefs(prefs);
         } catch {
             // settings persistence must never break the wizard
+        }
+    },
+
+    persistExtractDraftSelection(state) {
+        if (!state) return;
+        if (this._extractDraftSaveTimer) {
+            clearTimeout(this._extractDraftSaveTimer);
+            this._extractDraftSaveTimer = null;
+        }
+        this._extractDraftSaveTimer = setTimeout(() => {
+            this._extractDraftSaveTimer = null;
+            const ids = state.tagPickedIds instanceof Set
+                ? Array.from(state.tagPickedIds).map(String).slice(0, 20000)
+                : [];
+            const pasted = String(state.tagPastedText || '').slice(0, 200000);
+            if (!ids.length && !pasted) {
+                setMeta('extractDraftSelection', null).catch(() => {});
+                return;
+            }
+            setMeta('extractDraftSelection', {
+                tagPickedIds: ids,
+                tagPastedText: pasted,
+                savedAt: Date.now(),
+            }).catch(() => {});
+        }, 250);
+    },
+
+    clearExtractDraftSelection() {
+        if (this._extractDraftSaveTimer) {
+            clearTimeout(this._extractDraftSaveTimer);
+            this._extractDraftSaveTimer = null;
+        }
+        setMeta('extractDraftSelection', null).catch(() => {});
+    },
+
+    async restoreExtractDraftSelection(state) {
+        try {
+            const raw = await getMeta('extractDraftSelection');
+            if (!raw || typeof raw !== 'object') return;
+            if (this.extractSession !== state) return;
+            const ids = Array.isArray(raw.tagPickedIds) ? raw.tagPickedIds.map(String).slice(0, 20000) : [];
+            const validIds = new Set((this.tags || []).map((tag) => String(tag.id)));
+            const restored = ids.filter((id) => validIds.has(id));
+            if (restored.length) {
+                if (!(state.tagPickedIds instanceof Set)) state.tagPickedIds = new Set();
+                for (const id of restored) state.tagPickedIds.add(id);
+            }
+            if (typeof raw.tagPastedText === 'string' && raw.tagPastedText) {
+                state.tagPastedText = raw.tagPastedText;
+            }
+            if (state.modal) {
+                if (state.source === 'tags' && state.tagSourceMode === 'library') {
+                    this.renderExtractTagLibrary(state);
+                }
+                if (state.source === 'tags' && state.tagSourceMode === 'paste') {
+                    const pasteArea = state.modal.body.querySelector('textarea[data-xfield="tag-paste"]');
+                    if (pasteArea && pasteArea !== document.activeElement && pasteArea.value !== (state.tagPastedText || '')) {
+                        pasteArea.value = state.tagPastedText || '';
+                    }
+                }
+                this.updateExtractConfigStats?.(state);
+            }
+        } catch {
+            // draft selection restore is best-effort
         }
     },
 
@@ -656,7 +746,10 @@ export const extractWizardMethods = {
             }
         }
         const applyBtn = modal.footer.querySelector('[data-xfooter="apply"]');
-        if (applyBtn) applyBtn.disabled = !state.preview || state.running;
+        if (applyBtn) {
+            applyBtn.disabled = !state.preview || state.running;
+            applyBtn.hidden = Boolean(state.running);
+        }
         const runBtn = modal.footer.querySelector('[data-xfooter="run"]');
         if (runBtn) {
             runBtn.disabled = state.running;
@@ -664,6 +757,10 @@ export const extractWizardMethods = {
         }
         const bgBtn = modal.footer.querySelector('[data-xfooter="background"]');
         if (bgBtn) bgBtn.hidden = !state.running;
+        const cancelBtn = modal.footer.querySelector('[data-xfooter="cancel"]');
+        if (cancelBtn) cancelBtn.hidden = !state.running;
+        const closeBtn = modal.footer.querySelector('[data-xfooter="close"]');
+        if (closeBtn) closeBtn.hidden = Boolean(state.running);
         const clearBtn = modal.footer.querySelector('[data-xfooter="clear"]');
         if (clearBtn) clearBtn.hidden = Boolean(state.running) || !state.preview;
         this.updateExtractButtonStatus?.();
@@ -1817,6 +1914,7 @@ export const extractWizardMethods = {
         if (path === 'tag-paste') {
             if (!state) return;
             state.tagPastedText = target.value;
+            this.persistExtractDraftSelection(state);
             const previewEl = state.modal?.body.querySelector('#cps-x-preview');
             if (previewEl) previewEl.innerHTML = this.extractPreviewHtml(state);
             this.updateExtractConfigStats(state);
@@ -1843,6 +1941,7 @@ export const extractWizardMethods = {
                     btn.classList.toggle('is-active', Number(btn.dataset.count) === n);
                 });
             }
+            this.persistExtractPrefs(state);
             return;
         }
         if (path === 'target-per-type') {
@@ -1981,6 +2080,7 @@ export const extractWizardMethods = {
             if (!(state.tagPickedIds instanceof Set)) state.tagPickedIds = new Set();
             if (target.checked) state.tagPickedIds.add(id);
             else state.tagPickedIds.delete(id);
+            this.persistExtractDraftSelection(state);
             this.renderExtractModal(state);
             return;
         }
@@ -2418,7 +2518,14 @@ export const extractWizardMethods = {
     async handleExtractClick(action, btn, state) {
         if (action === 'source') {
             const source = ['worldbook', 'shujuku', 'tags', 'file'].includes(btn.dataset.source) ? btn.dataset.source : 'worldbook';
-            if (state.source === source) return;
+            if (state.source === source) {
+                if (source === 'worldbook' && state.wiSelectedWorld && !state.wiEntries.length && !state.wiLoading) {
+                    await this.extractLoadWorld(state.wiSelectedWorld);
+                } else if (source === 'shujuku' && (!state.tables.length || state.fileName) && !state.shujukuLoading) {
+                    await this.extractLoadShujuku(state);
+                }
+                return;
+            }
             state.source = source;
             state.error = '';
             if (source === 'tags') {
@@ -2427,10 +2534,11 @@ export const extractWizardMethods = {
                 state.attachRecent = false;
                 state.attachCount = 0;
             }
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             if (source === 'worldbook' && state.wiSelectedWorld && !state.wiEntries.length && !state.wiLoading) {
                 await this.extractLoadWorld(state.wiSelectedWorld);
-            } else if (source === 'shujuku' && !state.tables.length && !state.shujukuLoading) {
+            } else if (source === 'shujuku' && (!state.tables.length || state.fileName) && !state.shujukuLoading) {
                 await this.extractLoadShujuku(state);
             }
             return;
@@ -2439,6 +2547,7 @@ export const extractWizardMethods = {
             const mode = ['library', 'current', 'preset', 'paste'].includes(btn.dataset.value) ? btn.dataset.value : 'library';
             if (state.tagSourceMode === mode) return;
             state.tagSourceMode = mode;
+            this.persistExtractPrefs(state);
             this.renderExtractModal(state);
             return;
         }
@@ -2471,12 +2580,14 @@ export const extractWizardMethods = {
             } else if (list.length > cap) {
                 toast(`本类共 ${list.length} 个标签，已勾选前 ${cap} 个。`, 'info');
             }
+            this.persistExtractDraftSelection(state);
             this.renderExtractModal(state);
             return;
         }
         if (action === 'tag-cat-rand-preset') {
             const n = Math.max(1, Math.min(5000, Math.round(Number(btn.dataset.count) || 50)));
             state.tagRandomCount = n;
+            this.persistExtractPrefs(state);
             const bodyEl = state.modal?.body;
             if (bodyEl) {
                 const numInput = bodyEl.querySelector('input[data-xfield="tag-rand-count"]');
@@ -2515,6 +2626,7 @@ export const extractWizardMethods = {
             } else {
                 toast(`已随机勾选 ${sampled.length} 个标签${this.extractTagModeNote(mode)}（当前共选 ${state.tagPickedIds.size} 个）。`, 'success');
             }
+            this.persistExtractDraftSelection(state);
             this.renderExtractModal(state);
             return;
         }
@@ -2550,6 +2662,7 @@ export const extractWizardMethods = {
             const addedCount = state.tagPickedIds.size - beforeSize;
             toast(`已从 ${touchedCats} 个常规分类各随机抽最多 ${n} 个，新增 ${addedCount} 个（当前共选 ${state.tagPickedIds.size} 个）${this.extractTagModeNote(mode)}。`, 'success');
             if (shortageCats > 0) toast(this.extractTagShortageMessage(), 'info');
+            this.persistExtractDraftSelection(state);
             this.renderExtractModal(state);
             return;
         }
@@ -2569,6 +2682,7 @@ export const extractWizardMethods = {
                 }
             }
             toast(removed ? `已从已选 Tag 中剔除 ${removed} 个已扫过的 Tag。` : '已选 Tag 中没有已扫过的词条。', removed ? 'success' : 'info');
+            this.persistExtractDraftSelection(state);
             this.renderExtractModal(state);
             return;
         }
@@ -2588,12 +2702,14 @@ export const extractWizardMethods = {
             if (state.tagPickedIds instanceof Set) {
                 for (const tag of list) state.tagPickedIds.delete(tag.id);
             }
+            this.persistExtractDraftSelection(state);
             this.renderExtractTagLibrary(state);
             this.renderExtractConfig(state, { syncPreview: true });
             return;
         }
         if (action === 'tag-pick-clear') {
             state.tagPickedIds = new Set();
+            this.clearExtractDraftSelection();
             this.renderExtractTagLibrary(state);
             this.renderExtractConfig(state, { syncPreview: true });
             return;
@@ -2961,6 +3077,7 @@ export const extractWizardMethods = {
             return;
         }
         const prevPreview = modeOverride === 'append' && state.preview ? state.preview : null;
+        const beforePreview = state.preview || null;
         const { rows, recent } = this.computeExtractRows(state);
         const types = normalizeExtractTypes(state.types, { mode: state.mode });
         const mode = this.extractCompatMode(types);
@@ -2990,6 +3107,10 @@ export const extractWizardMethods = {
         state.error = '';
         state.preview = null;
         state.batchAbortRequested = false;
+        state.cancelRequested = false;
+        const abortController = new AbortController();
+        state.abortController = abortController;
+        const abortSignal = abortController.signal;
         state.batchProgress = batchPlan.useBatched ? { current: 1, total: batchPlan.batches, produced: 0 } : null;
         this.renderExtractModal(state);
         this.setBusy(true, '智能提取预设');
@@ -3092,6 +3213,7 @@ export const extractWizardMethods = {
                             responseLength: 2000,
                             quietName: 'Comfy Prompt Studio Extract',
                             hooks: this.aiHooks(),
+                            signal: abortSignal,
                         });
                         if (this.extractSession !== state) return;
                         const parsed = parseExtractionResponse(raw, { mode, types });
@@ -3129,6 +3251,11 @@ export const extractWizardMethods = {
                         accumulated.fullCombos.push(...(parsed.fullCombos || []));
                     } catch (batchErr) {
                         const errCode = String(batchErr?.code || '');
+                        if (errCode === 'aborted' || abortSignal.aborted || state.cancelRequested) {
+                            state.cancelRequested = true;
+                            state.batchAbortRequested = true;
+                            break;
+                        }
                         const isFatalConfig = errCode === 'auth' || errCode === 'translation-config';
                         failedBatches.push({
                             batch: b,
@@ -3155,6 +3282,14 @@ export const extractWizardMethods = {
                 const totalProducedAfterLoop = accumulated.characters.length + accumulated.outfits.length
                     + accumulated.outfitCombos.length + accumulated.scenes.length
                     + accumulated.actions.length + accumulated.fullCombos.length;
+                if (state.cancelRequested && totalProducedAfterLoop === 0) {
+                    state.preview = beforePreview;
+                    state.failedBatches = [];
+                    if (state.preview) this.persistPendingExtractPreview(state, { immediate: true });
+                    else this.clearPendingExtractPreview?.();
+                    toast('已取消本次提取。', 'info');
+                    return;
+                }
                 if (totalProducedAfterLoop === 0 && failedBatches.length > 0) {
                     throw new Error(failedBatches.map((f) => (totalBatches > 1 ? `第 ${f.batch} 批：${f.error}` : f.error)).join('；'));
                 }
@@ -3181,6 +3316,7 @@ export const extractWizardMethods = {
                     responseLength: 1800,
                     quietName: 'Comfy Prompt Studio Extract',
                     hooks: this.aiHooks(),
+                    signal: abortSignal,
                 });
                 if (this.extractSession !== state) return;
                 const parsed = parseExtractionResponse(raw, { mode, types });
@@ -3371,7 +3507,7 @@ export const extractWizardMethods = {
                 : nextPreview;
             this.persistPendingExtractPreview(state, { immediate: true });
             const total = this.previewTotalCount(state.preview);
-            const abortedNote = state.batchAbortRequested ? '（已中止后续批次并保留已生成结果）' : '';
+            const abortedNote = state.batchAbortRequested ? (state.cancelRequested ? '（已取消后续批次并保留已生成结果）' : '（已中止后续批次并保留已生成结果）') : '';
             const modalVisible = Boolean(state.modal && state.modal.overlay?.isConnected && !state.modal.overlay.classList.contains('is-leaving'));
             if (modalVisible) {
                 toast(total ? `提取完成${abortedNote}：${this.previewCountsText(state.preview)}，请预览确认。` : '模型没有提取到所选类型的预设，可调整资料或提示词后重试。', total ? 'success' : 'info');
@@ -3390,15 +3526,29 @@ export const extractWizardMethods = {
                 });
             }
         } catch (error) {
-            if (this.extractSession === state) {
+            const isAborted = String(error?.code || '') === 'aborted' || state.cancelRequested || abortSignal.aborted;
+            if (isAborted) {
+                if (this.extractSession === state) {
+                    state.preview = beforePreview || null;
+                    state.error = '';
+                    state.failedBatches = [];
+                    if (state.preview) this.persistPendingExtractPreview(state, { immediate: true });
+                    else this.clearPendingExtractPreview?.();
+                }
+                toast('已取消本次提取。', 'info');
+            } else if (this.extractSession === state) {
                 // Keep the previous preview when the user chose "append" and the new run failed.
-                state.preview = prevPreview || null;
+                state.preview = prevPreview || beforePreview || null;
                 state.error = error?.message || String(error);
+                this.reportError(error, '提取失败');
+            } else {
+                this.reportError(error, '提取失败');
             }
-            this.reportError(error, '提取失败');
         } finally {
             state.running = false;
             state.batchProgress = null;
+            state.abortController = null;
+            state.cancelRequested = false;
             this.setBusy(false, '智能提取预设');
             this.updateExtractButtonStatus?.();
             if (state.modal) this.renderExtractModal(state);
@@ -3437,15 +3587,25 @@ export const extractWizardMethods = {
         state.running = true;
         state.error = '';
         state.batchAbortRequested = false;
+        state.cancelRequested = false;
+        const abortController = new AbortController();
+        state.abortController = abortController;
+        const abortSignal = abortController.signal;
         this.renderExtractPreview(state);
         this.updateExtractButtonStatus?.();
         this.setBusy(true, '重试失败批次');
         const stillFailed = [];
+        let remainingQueue = [];
         let addedCount = 0;
         try {
             const extractTimeoutMs = Math.max(180000, (Number(cfg.timeoutSec) || 180) * 1000);
             const extractMaxTokens = Math.min(32768, Math.max(8192, perBatch * Math.max(1, types.length) * 900, Number(cfg.maxTokens) || 8192));
-            for (const entry of queue) {
+            for (let qi = 0; qi < queue.length; qi += 1) {
+                const entry = queue[qi];
+                if (state.cancelRequested || abortSignal.aborted) {
+                    remainingQueue = queue.slice(qi);
+                    break;
+                }
                 if (state.batchAbortRequested || this.extractSession !== state) {
                     stillFailed.push(entry);
                     continue;
@@ -3492,6 +3652,7 @@ export const extractWizardMethods = {
                         responseLength: 2000,
                         quietName: 'Comfy Prompt Studio Retry Batch',
                         hooks: this.aiHooks(),
+                        signal: abortSignal,
                     });
                     if (this.extractSession !== state) return;
                     const parsed = parseExtractionResponse(raw, { mode, types });
@@ -3663,21 +3824,38 @@ export const extractWizardMethods = {
                     existingPreview.fullCombos = [...(existingPreview.fullCombos || []), ...retryFulls];
                     addedCount += newItems.length;
                 } catch (err) {
+                    if (String(err?.code || '') === 'aborted' || abortSignal.aborted || state.cancelRequested) {
+                        state.cancelRequested = true;
+                        state.batchAbortRequested = true;
+                        remainingQueue = queue.slice(qi + 1);
+                        break;
+                    }
                     stillFailed.push({ ...entry, error: err?.message || String(err) });
                 }
             }
             state.preview = existingPreview;
-            state.failedBatches = stillFailed;
+            state.failedBatches = state.cancelRequested ? remainingQueue : stillFailed;
             this.persistPendingExtractPreview(state, { immediate: true });
-            if (addedCount > 0 && !stillFailed.length) {
+            if (state.cancelRequested) {
+                toast(addedCount > 0 ? `已取消补跑，保留已追加的 ${addedCount} 项结果。` : '已取消本次提取。', 'info');
+            } else if (addedCount > 0 && !stillFailed.length) {
                 toast(`失败批次补跑完成，已追加 ${addedCount} 项结果。`, 'success');
             } else if (addedCount > 0) {
                 toast(`补跑追加了 ${addedCount} 项，仍有 ${stillFailed.length} 批失败。`, 'info');
             } else {
                 toast(`重试失败批次仍未成功：${stillFailed[0]?.error || '请检查配置'}`, 'error');
             }
+        } catch (error) {
+            if (String(error?.code || '') === 'aborted' || state.cancelRequested) {
+                state.preview = existingPreview;
+                toast('已取消本次提取。', 'info');
+            } else {
+                this.reportError(error, '重试失败批次失败');
+            }
         } finally {
             state.running = false;
+            state.abortController = null;
+            state.cancelRequested = false;
             this.setBusy(false, '重试失败批次');
             this.updateExtractButtonStatus?.();
             if (state.modal) this.renderExtractModal(state);
@@ -3725,6 +3903,10 @@ export const extractWizardMethods = {
         const cfg = getTranslationSettings();
         state.running = true;
         state.error = '';
+        state.cancelRequested = false;
+        const abortController = new AbortController();
+        state.abortController = abortController;
+        const abortSignal = abortController.signal;
         this.renderExtractPreview(state);
         this.updateExtractButtonStatus?.();
         this.setBusy(true, '仅重生成重复项');
@@ -3796,6 +3978,7 @@ export const extractWizardMethods = {
                 responseLength: 1800,
                 quietName: 'Comfy Prompt Studio Regen Dups',
                 hooks: this.aiHooks(),
+                signal: abortSignal,
             });
             if (this.extractSession !== state) return;
             state.tagUsageLedger = recordScannedTags(state.tagUsageLedger, sampledTags);
@@ -3947,9 +4130,15 @@ export const extractWizardMethods = {
             this.persistPendingExtractPreview(state, { immediate: true });
             toast('已完成重复项定向重生成，并自动复检核心指纹。', 'success');
         } catch (error) {
-            this.reportError(error, '仅重生成重复项失败');
+            if (String(error?.code || '') === 'aborted' || state.cancelRequested || abortSignal.aborted) {
+                toast('已取消本次提取。', 'info');
+            } else {
+                this.reportError(error, '仅重生成重复项失败');
+            }
         } finally {
             state.running = false;
+            state.abortController = null;
+            state.cancelRequested = false;
             this.setBusy(false, '仅重生成重复项');
             this.updateExtractButtonStatus?.();
             this.renderExtractPreview(state);
@@ -4251,7 +4440,10 @@ export const extractWizardMethods = {
             if (this.extractSession === state) this.extractSession = null;
             if (this.extractState === state) this.extractState = null;
             state.preview = null;
+            state.tagPickedIds = new Set();
+            state.tagPastedText = '';
             this.clearPendingExtractPreview();
+            this.clearExtractDraftSelection();
             const appliedModal = state.modal;
             state.modal = null;
             appliedModal?.close?.();

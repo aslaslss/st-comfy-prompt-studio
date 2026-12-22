@@ -425,6 +425,7 @@ export const autoStorySyncMethods = {
     toggleAutoStorySync() {
         const cur = getAutoStorySyncSettings();
         const next = saveAutoStorySyncSettings({ enabled: !cur.enabled });
+        this._wardrobeDirty = true;
         const tab = this.uiState?.().activeTab;
         if (tab === 'settings') this.renderSettings?.({ preserveScroll: true });
         if (tab === 'wardrobe') this.renderWardrobe?.();
@@ -452,6 +453,7 @@ export const autoStorySyncMethods = {
             return;
         }
         saveAutoStorySyncSettings(patch);
+        this._wardrobeDirty = true;
         if (key === 'enabled') {
             const tab = this.uiState?.().activeTab;
             if (tab === 'settings') this.renderSettings?.({ preserveScroll: true });

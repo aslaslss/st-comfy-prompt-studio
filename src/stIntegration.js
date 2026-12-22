@@ -902,7 +902,11 @@ async function callSecondaryApi({
     hooks = null,
     taskName = 'AI',
     sendSafetySettings = false,
+    signal = null,
 } = {}) {
+    if (signal?.aborted) {
+        throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
+    }
     const cfg = config || getTranslationSettings();
     const resolved = resolveApiEndpoints({
         apiUrl: cfg.apiUrl,
@@ -939,8 +943,13 @@ async function callSecondaryApi({
         let useSafety = Boolean(sendSafetySettings);
         let retriedWithoutSafety = false;
         while (true) {
+            if (signal?.aborted) {
+                throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
+            }
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+            const onExternalAbort = () => controller.abort();
+            if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
             try {
                 const response = await fetch(candidate.chatUrl, {
                     method: 'POST',
@@ -1015,6 +1024,9 @@ async function callSecondaryApi({
                 }
                 return content;
             } catch (error) {
+                if (signal?.aborted) {
+                    throw new IntegrationError('已取消提取。', { code: 'aborted', cause: error });
+                }
                 if (error instanceof IntegrationError) {
                     if (error.code === 'path-not-found' && hasNext) {
                         lastError = error;
@@ -1034,6 +1046,7 @@ async function callSecondaryApi({
                 throw wrapped;
             } finally {
                 clearTimeout(timer);
+                if (signal) signal.removeEventListener('abort', onExternalAbort);
             }
         }
     }
@@ -1071,8 +1084,22 @@ function isRetryableAiError(error) {
     return true;
 }
 
-function sleepMs(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+function sleepMs(ms, signal = null) {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new IntegrationError('已取消提取。', { code: 'aborted' }));
+            return;
+        }
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(new IntegrationError('已取消提取。', { code: 'aborted' }));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 export async function requestAiCompletion({
@@ -1091,7 +1118,11 @@ export async function requestAiCompletion({
     retryDelayMs = 600,
     sendSafetySettings = false,
     hooks = null,
+    signal = null,
 } = {}) {
+    if (signal?.aborted) {
+        throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
+    }
     const route = resolveFeatureAiRoute(featureKey, { config });
     const cfg = route.config;
     const provider = route.provider;
@@ -1101,10 +1132,17 @@ export async function requestAiCompletion({
     const prompt = [system, user].filter(Boolean).join('\n\n');
 
     const executeOnce = async () => {
-        if (provider === 'api') {
-            return callSecondaryApi({ systemPrompt: system, userPrompt: user, temperature, maxTokens, timeoutMs, config: cfg, hooks, taskName, sendSafetySettings });
+        if (signal?.aborted) {
+            throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
         }
-        return generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+        if (provider === 'api') {
+            return callSecondaryApi({ systemPrompt: system, userPrompt: user, temperature, maxTokens, timeoutMs, config: cfg, hooks, taskName, sendSafetySettings, signal });
+        }
+        const result = await generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+        if (signal?.aborted) {
+            throw new IntegrationError('已取消提取。', { code: 'aborted' });
+        }
+        return result;
     };
 
     let lastError = null;
@@ -1113,6 +1151,10 @@ export async function requestAiCompletion({
             return await executeOnce();
         } catch (error) {
             lastError = error;
+            if (error?.code === 'aborted' || signal?.aborted) {
+                if (error?.code === 'aborted') throw error;
+                throw new IntegrationError('已取消提取。', { code: 'aborted', cause: error });
+            }
             const canRetry = attempt < maxRetries && isRetryableAiError(error);
             if (canRetry) {
                 const wait = Math.min(4000, Math.max(0, Number(retryDelayMs) || 0) * Math.pow(2, attempt));
@@ -1121,10 +1163,13 @@ export async function requestAiCompletion({
                 } catch {
                     // ignore hook errors
                 }
-                if (wait > 0) await sleepMs(wait);
+                if (wait > 0) await sleepMs(wait, signal);
                 continue;
             }
             if (provider === 'api' && allowFallback && cfg?.fallbackToLLM === true) {
+                if (signal?.aborted) {
+                    throw new IntegrationError('已取消提取。', { code: 'aborted' });
+                }
                 try {
                     hooks?.onFallback?.({ error, taskName, provider, model: String(cfg.model || '').trim() || '未填写模型' });
                 } catch {

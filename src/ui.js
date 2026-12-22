@@ -409,8 +409,13 @@ export class PromptStudioApp {
         this.tagByIdMap = new Map();
         this._libraryVersion = 0;
         this._renderedLibraryVersion = -1;
+        this._renderedLibraryQuery = null;
+        this._renderedLibraryCategory = null;
+        this._sortedTagsCache = null;
         this._workbenchDirty = true;
         this._workbenchRendered = false;
+        this._wardrobeDirty = true;
+        this.outfitClosetLimit = 36;
         this.characters = [];
         this.outfits = [];
         this.outfitCombos = [];
@@ -485,7 +490,11 @@ export class PromptStudioApp {
             this.renderCapsules();
             this.updateEditorMeta();
             this.refreshLibrarySelection();
-        }, 250);
+        }, 120);
+        this.librarySearchDebounced = debounce(() => {
+            this.gridRenderLimit = GRID_PAGE_SIZE;
+            this.renderLibrary();
+        }, 120);
         this.validateWorkflowDebounced = debounce(() => this.updateWorkflowValidationUI(), 300);
     }
 
@@ -683,6 +692,7 @@ export class PromptStudioApp {
         }
         this.saveDraftDebounced.cancel();
         this.refreshCapsulesDebounced.cancel();
+        this.librarySearchDebounced.cancel();
         this.validateWorkflowDebounced.cancel();
         this.closeAutocomplete();
         this.closeDirectorPopover?.();
@@ -744,7 +754,10 @@ export class PromptStudioApp {
         root.addEventListener('input', (event) => this.onRootInput(event));
         root.addEventListener('change', (event) => this.onRootChange(event));
         root.addEventListener('keydown', (event) => this.onRootKeyDown(event));
-        root.addEventListener('wheel', (event) => this.onCapsuleWheel(event), { passive: false });
+        if (!isTouchViewport()) {
+            const capsulesEl = root.querySelector('#cps-editor-capsules');
+            capsulesEl?.addEventListener('wheel', (event) => this.onCapsuleWheel(event), { passive: false });
+        }
         root.addEventListener('dragstart', (event) => this.onCapsuleDragStart(event));
         root.addEventListener('dragover', (event) => this.onCapsuleDragOver(event));
         root.addEventListener('drop', (event) => this.onCapsuleDrop(event));
@@ -803,6 +816,10 @@ export class PromptStudioApp {
 
     saveUi(patch) {
         const next = setUiState(patch);
+        if (patch && ['seedMode', 'fixedSeed', 'lockLastSeed', 'lastSeed'].some((key) => Object.prototype.hasOwnProperty.call(patch, key))) {
+            this._wardrobeDirty = true;
+            this.updateQuickDockSeedButton?.();
+        }
         this.applyShellState();
         return next;
     }
@@ -1046,8 +1063,17 @@ export class PromptStudioApp {
         } else if (target === 'wardrobe') {
             // Entering the wardrobe on a phone always starts with the quick
             // workbench collapsed into the slim bottom bar.
+            const rootEl = this.root?.querySelector('#cps-wardrobe-root');
+            const mobileReset = this.isMobileViewport() && this.mobileQuickExpanded;
             if (this.isMobileViewport()) this.mobileQuickExpanded = false;
-            this.renderWardrobe();
+            if (this._wardrobeDirty || mobileReset || !rootEl || !rootEl.childElementCount) {
+                this.renderWardrobe();
+            } else {
+                this.updateQuickWorkbenchStatus?.();
+                this.syncQuickEditorText?.();
+                this.renderQuickClassify?.();
+                this.renderQuickAtBar?.();
+            }
         } else {
             this.renderSidebar();
             if (this._workbenchDirty || !this._workbenchRendered) this.renderEditor();
@@ -1066,7 +1092,7 @@ export class PromptStudioApp {
         this.renderAtHitBar?.();
         this.renderQuickParamsBar();
         this.renderLibraryControls();
-        this.renderLibrary();
+        this.renderLibrary({ force: true });
         this.renderPreview();
         this.updateProgressUI();
         this.updateChatIllustHeaderToggle?.();
@@ -1276,7 +1302,7 @@ export class PromptStudioApp {
         if (capsules) capsules.classList.toggle('hide-delete', !this.uiState().showTagDelete);
     }
 
-    updateEditorMeta() {
+    updateEditorMeta({ glossary = true } = {}) {
         if (!this.root) return;
         const scratch = this.directorSlots ? (Array.isArray(this.uiState().tagScratch) ? this.uiState().tagScratch : []) : [];
         const finalPositive = this.buildFinalPositivePrompt ? this.buildFinalPositivePrompt() : serializeTagsForPrompt(this.editorTags);
@@ -1303,7 +1329,7 @@ export class PromptStudioApp {
             token.title = '估算值：按最终发往 ComfyUI 的正面提示词近似，不等同某个具体 CLIP tokenizer 的精确计数。';
         }
         this.renderScratchZone?.();
-        this.renderGlossary();
+        if (glossary) this.renderGlossary();
     }
 
     buildMossSlotGlossaryItems() {
@@ -1561,7 +1587,7 @@ export class PromptStudioApp {
         this.syncDirectorSlotsFromText?.(value);
         this.renderAtHitBar?.();
         this.syncQuickEditorText();
-        this.updateEditorMeta();
+        this.updateEditorMeta({ glossary: false });
         this.saveDraftDebounced(value);
         this.refreshCapsulesDebounced();
     }
@@ -1627,13 +1653,19 @@ export class PromptStudioApp {
     /* ------------------------------------------------------------------ */
 
     sortedTags() {
+        const version = Number(this._libraryVersion) || 0;
+        if (this._sortedTagsCache && this._sortedTagsCache.version === version) {
+            return this._sortedTagsCache.tags;
+        }
         const categoryOrder = new Map(this.categories.map((category, index) => [category.id, index]));
-        return [...this.tags].sort((a, b) => {
+        const tags = [...this.tags].sort((a, b) => {
             const ca = categoryOrder.get(a.categoryId) ?? 999;
             const cb = categoryOrder.get(b.categoryId) ?? 999;
             if (ca !== cb) return ca - cb;
             return String(a.en || '').localeCompare(String(b.en || ''), 'en');
         });
+        this._sortedTagsCache = { version, tags };
+        return tags;
     }
 
     filteredTags() {
@@ -1680,8 +1712,20 @@ export class PromptStudioApp {
         }
     }
 
-    renderLibrary({ force = true } = {}) {
+    renderLibrary({ force = false } = {}) {
         if (!this.root) return;
+        const grid = this.root.querySelector('#cps-tag-grid');
+        const version = Number(this._libraryVersion) || 0;
+        const canReuseGrid = !force
+            && this._renderedLibraryVersion === version
+            && this._renderedLibraryQuery === this.libraryQuery
+            && this._renderedLibraryCategory === this.categoryId
+            && grid
+            && grid.childElementCount > 0;
+        if (canReuseGrid) {
+            this.renderLibraryControls();
+            return;
+        }
         const filtered = this.filteredTags();
         const totalEl = this.root.querySelector('#cps-library-total');
         if (totalEl) {
@@ -1695,14 +1739,11 @@ export class PromptStudioApp {
             countEl.textContent = this.categoryId === 'all' ? disabledText : `${disabledText} · 当前分类`;
         }
         this.renderLibraryControls();
-        const grid = this.root.querySelector('#cps-tag-grid');
-        const version = Number(this._libraryVersion) || 0;
-        const canReuseGrid = !force && this._renderedLibraryVersion === version && grid && grid.childElementCount > 0;
-        if (!canReuseGrid) {
-            this.renderCategoryNav();
-            this.renderTagGrid(filtered);
-            this._renderedLibraryVersion = version;
-        }
+        this.renderCategoryNav();
+        this.renderTagGrid(filtered);
+        this._renderedLibraryVersion = version;
+        this._renderedLibraryQuery = this.libraryQuery;
+        this._renderedLibraryCategory = this.categoryId;
         this.renderLibraryFooter(filtered);
     }
 
@@ -1810,6 +1851,7 @@ export class PromptStudioApp {
             this.tagLookup = null;
         }
         this.tagByIdMap = new Map((this.tags || []).map((tag) => [String(tag.id), tag]));
+        this._sortedTagsCache = null;
         this._libraryVersion = (Number(this._libraryVersion) || 0) + 1;
         this.renderGlossary();
         return this.tagIndex;
@@ -2256,8 +2298,7 @@ export class PromptStudioApp {
         }
         if (target.id === 'cps-library-search') {
             this.libraryQuery = target.value;
-            this.gridRenderLimit = GRID_PAGE_SIZE;
-            this.renderLibrary();
+            this.librarySearchDebounced();
             return;
         }
         if (target.id === 'cps-character-search') {
@@ -2267,6 +2308,7 @@ export class PromptStudioApp {
         }
         if (target.id === 'cps-outfit-search') {
             this.outfitQuery = target.value;
+            this.outfitClosetLimit = 36;
             this.renderOutfitClosetList();
             return;
         }
@@ -2504,7 +2546,7 @@ export class PromptStudioApp {
             if (!value) this.closeAutocomplete();
             this.updateEditorToolbarState();
         } else if (path === 'ui.showTagImages') {
-            this.renderLibrary();
+            this.renderLibrary({ force: true });
         } else if (path === 'ui.theme') {
             this.applyTheme();
         } else if (path === 'ui.aiChatCount') {
@@ -3130,7 +3172,14 @@ export class PromptStudioApp {
             case 'outfit-part-filter': {
                 const raw = String(el.dataset.part || 'all');
                 setUiState({ activeOutfitPart: raw === 'all' || OUTFIT_PART_IDS.includes(raw) ? raw : 'all' });
+                this.outfitClosetLimit = 36;
                 this.renderWardrobe();
+                return;
+            }
+            case 'outfit-closet-more': {
+                this.outfitClosetLimit = Math.max(36, Number(this.outfitClosetLimit) || 36) + 36;
+                if (this.root?.querySelector('#cps-outfit-closet-list')) this.renderOutfitClosetList();
+                else this.renderWardrobe();
                 return;
             }
             case 'character-select': {
@@ -3469,15 +3518,19 @@ export class PromptStudioApp {
                 const editMode = !Boolean(this.uiState().editMode);
                 this.saveUi({ editMode });
                 if (!editMode) this.librarySelection.clear();
-                this.renderLibrary();
+                this.renderLibrary({ force: true });
                 return;
             }
             case 'library-category': {
                 this.categoryId = el.dataset.category || 'all';
                 this.gridRenderLimit = GRID_PAGE_SIZE;
+                const filteredNow = this.filteredTags();
                 this.renderCategoryNav();
-                this.renderTagGrid(this.filteredTags());
-                this.renderLibraryFooter(this.filteredTags());
+                this.renderTagGrid(filteredNow);
+                this.renderLibraryFooter(filteredNow);
+                this._renderedLibraryVersion = Number(this._libraryVersion) || 0;
+                this._renderedLibraryQuery = this.libraryQuery;
+                this._renderedLibraryCategory = this.categoryId;
                 return;
             }
             case 'load-more-tags': {
@@ -3488,10 +3541,10 @@ export class PromptStudioApp {
             case 'open-packs':
                 return this.openPacksDialog();
             case 'tag-toggle': {
-                const tag = this.tags.find((item) => item.id === el.dataset.tagId);
+                const tag = this.tagByIdMap?.get(String(el.dataset.tagId || '')) || this.tags.find((item) => item.id === el.dataset.tagId);
                 if (!tag) return;
                 this.toggleEditorTag(tag);
-                this.renderTagGrid(this.filteredTags());
+                this.refreshLibrarySelection();
                 return;
             }
             case 'tag-edit':
@@ -3828,11 +3881,14 @@ export class PromptStudioApp {
             this.workflowDirty = false;
         }
         const profile = setActiveProfile(profileId);
+        this._wardrobeDirty = true;
         this.clearProfileDirty();
         this.ensureClient({ silent: true });
         this.renderSettings({ preserveScroll: true });
         this.updateHostIndicators();
         this.updateFixedTriggerBadge();
+        this.updateQuickWorkbenchStatus?.();
+        this.updateQuickDockSeedButton?.();
         toast(`已切换到「${profile.name}」。`, 'success');
         return true;
     }
@@ -3846,10 +3902,13 @@ export class PromptStudioApp {
         });
         if (!name) return;
         const profile = createProfile(name, { sourceProfileId: this.currentProfile()?.id || '', activate: true });
+        this._wardrobeDirty = true;
         this.workflowDirty = false;
         this.clearProfileDirty();
         this.renderSettings();
         this.updateHostIndicators();
+        this.updateQuickWorkbenchStatus?.();
+        this.updateQuickDockSeedButton?.();
         toast(`已新建并切换到「${profile.name}」。`, 'success');
     }
 
@@ -3864,10 +3923,13 @@ export class PromptStudioApp {
         });
         if (!name) return;
         const copy = duplicateProfile(profile.id, name);
+        this._wardrobeDirty = true;
         this.workflowDirty = false;
         this.clearProfileDirty();
         this.renderSettings();
         this.updateHostIndicators();
+        this.updateQuickWorkbenchStatus?.();
+        this.updateQuickDockSeedButton?.();
         toast(`已复制为「${copy.name}」。`, 'success');
     }
 
@@ -3897,9 +3959,12 @@ export class PromptStudioApp {
         });
         if (!confirmed) return;
         deleteProfile(profile.id);
+        this._wardrobeDirty = true;
         this.workflowDirty = false;
         this.renderSettings();
         this.updateHostIndicators();
+        this.updateQuickWorkbenchStatus?.();
+        this.updateQuickDockSeedButton?.();
         toast('配置档案已删除。', 'success');
     }
 
@@ -4873,7 +4938,7 @@ export class PromptStudioApp {
             // inserted. The user's own import immediately becomes its content.
             await saveCategory({ id: makeId('cat'), name: '导入标签', order: 10 });
             this.categories = await getCategories();
-            this.renderLibrary();
+            this.renderLibrary({ force: true });
             toast('已创建「导入标签」分类作为导入容器，可稍后重命名。', 'info');
         }
         let fileType = '';

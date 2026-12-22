@@ -207,6 +207,14 @@ export const wardrobeMethods = {
         this.activeStCard = info;
         const changed = String(prev.cardKey || '') !== String(info.cardKey || '');
         if (changed) {
+            this._wardrobeDirty = true;
+            const session = this.extractSession;
+            if (session && !session.running && !session.preview) {
+                session.wiEntries = [];
+                session.wiSelectedWorld = '';
+                session.tables = [];
+                session.shujukuInfo = '';
+            }
             const ui = this.uiState();
             const active = this.activeCharacter(ui.activeCharacterId);
             if (active && characterBoundCardKey(active) !== info.cardKey) {
@@ -274,6 +282,7 @@ export const wardrobeMethods = {
         this.characters = characters;
         this.outfits = outfits;
         this.historyRecords = history;
+        this._wardrobeDirty = true;
         for (const id of [...this.mixOutfitIds]) {
             if (!outfits.some((outfit) => outfit.id === id)) this.mixOutfitIds.delete(id);
         }
@@ -1173,16 +1182,42 @@ export const wardrobeMethods = {
         return null;
     },
 
-    outfitPreviewInfo(outfit) {
+    buildOutfitHistoryCache() {
+        const byId = new Map();
+        const earliestByOutfit = new Map();
+        for (const record of this.historyRecords || []) {
+            if (!record) continue;
+            if (record.id) byId.set(record.id, record);
+            const image = record.images?.[0];
+            if (!image) continue;
+            for (const outfitId of record.outfitIds || []) {
+                const current = earliestByOutfit.get(outfitId);
+                if (!current || Number(record.createdAt || 0) < Number(current.createdAt || 0)) {
+                    earliestByOutfit.set(outfitId, record);
+                }
+            }
+        }
+        return { byId, earliestByOutfit };
+    },
+
+    outfitPreviewInfo(outfit, historyCache = null) {
         if (!outfit) return null;
         if (outfit.previewBlob || outfit.previewThumbBlob) {
             return { blob: outfit.previewThumbBlob || outfit.previewBlob, originalBlob: outfit.previewBlob || outfit.previewThumbBlob, kind: 'manual' };
         }
         const records = this.historyRecords || [];
         if (outfit.previewHistoryId) {
-            const record = records.find((item) => item.id === outfit.previewHistoryId);
+            const record = historyCache?.byId
+                ? historyCache.byId.get(outfit.previewHistoryId)
+                : records.find((item) => item.id === outfit.previewHistoryId);
             const image = record?.images?.[0];
             if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'history', record };
+        }
+        if (historyCache?.earliestByOutfit) {
+            const earliest = historyCache.earliestByOutfit.get(outfit.id);
+            const image = earliest?.images?.[0];
+            if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'earliest', record: earliest };
+            return null;
         }
         const outfitMatches = records.filter((record) => (record.outfitIds || []).includes(outfit.id) && record.images?.[0]);
         if (outfitMatches.length) {
@@ -1209,6 +1244,7 @@ export const wardrobeMethods = {
         } catch {
             this.historyRecords = this.historyRecords || [];
         }
+        this._wardrobeDirty = true;
         return this.historyRecords;
     },
 
@@ -1291,6 +1327,7 @@ export const wardrobeMethods = {
         this.bindPresetVisualCardGestures(rootEl);
         this.bindPresetSearchInputs(rootEl);
         this.bindHorizontalWheelScroll?.(rootEl);
+        this._wardrobeDirty = false;
     },
 
     bindHorizontalWheelScroll(rootEl) {
@@ -2333,13 +2370,13 @@ export const wardrobeMethods = {
         ];
         return `
             <div class="cps-combo-toolbar">
-                <div class="cps-filter-chips">
-                    ${catDefs.map((c) => this.filterChip(c.label, c.id, activeCat === c.id, 'outfit-combo-cat-filter', { extraClass: c.id === 'nsfw' ? 'is-nsfw' : '' })).join('')}
+                <div class="cps-combo-toolbar-row">
+                    <div class="cps-filter-chips">
+                        ${catDefs.map((c) => this.filterChip(c.label, c.id, activeCat === c.id, 'outfit-combo-cat-filter', { extraClass: c.id === 'nsfw' ? 'is-nsfw' : '' })).join('')}
+                    </div>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-combo-classify-btn" data-action="outfit-combo-smart-classify" title="根据搭配名称与提示词一键本地智能归类（常规搭配 / NSFW·情趣）"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>一键智能归类</button>
                 </div>
-                <div class="cps-wardrobe-tool-actions">
-                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-combo-smart-classify" title="根据搭配名称与提示词一键本地智能归类（常规搭配 / NSFW·情趣）"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>一键智能归类</button>
-                    <span class="cps-meta">共 ${list.length}${activeCat !== 'all' ? ` / ${all.length}` : ''} 套服装搭配预设 · 自动注册为 @名称，支持封面预览与跨设备 JSON 导入导出</span>
-                </div>
+                <span class="cps-meta cps-combo-toolbar-meta">共 ${list.length}${activeCat !== 'all' ? ` / ${all.length}` : ''} 套服装搭配预设 · 自动注册为 @名称，支持封面预览与跨设备 JSON 导入导出</span>
             </div>
             ${this.presetSelectionTrayHtml('outfitCombo', list)}
             <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
@@ -2563,6 +2600,7 @@ export const wardrobeMethods = {
         } catch {
             this.outfitCombos = this.outfitCombos || [];
         }
+        this._wardrobeDirty = true;
         return this.outfitCombos;
     },
 
@@ -2573,6 +2611,7 @@ export const wardrobeMethods = {
         } catch {
             this.posePresets = this.posePresets || [];
         }
+        this._wardrobeDirty = true;
         return this.posePresets;
     },
 
@@ -2583,6 +2622,7 @@ export const wardrobeMethods = {
         } catch {
             this.scenePresets = this.scenePresets || [];
         }
+        this._wardrobeDirty = true;
         return this.scenePresets;
     },
 
@@ -2593,6 +2633,7 @@ export const wardrobeMethods = {
         } catch {
             this.fullCombos = this.fullCombos || [];
         }
+        this._wardrobeDirty = true;
         return this.fullCombos;
     },
 
@@ -3252,10 +3293,10 @@ export const wardrobeMethods = {
         return icons[partId] || 'fa-shirt';
     },
 
-    outfitCardHtml(outfit) {
+    outfitCardHtml(outfit, historyCache = null) {
         const selected = this.mixOutfitIds.has(outfit.id);
         const badge = buildOutfitSourceBadge(outfit, this.characters);
-        const preview = this.outfitPreviewInfo(outfit);
+        const preview = this.outfitPreviewInfo(outfit, historyCache);
         const url = preview?.blob ? this.trackUrl(preview.blob, this.wardrobeRenderUrls) : '';
         const partLabel = outfitPartLabel(outfit.category);
         const fullPrompt = outfitPromptText(outfit);
@@ -3301,7 +3342,13 @@ export const wardrobeMethods = {
         if (!outfits.length) {
             return '<div class="cps-inline-empty"><i class="fa-solid fa-filter"></i>没有符合筛选条件的服装。</div>';
         }
-        return outfits.map((outfit) => this.outfitCardHtml(outfit)).join('');
+        const pageSize = 36;
+        const limit = Math.max(pageSize, Number(this.outfitClosetLimit) || pageSize);
+        const visible = outfits.slice(0, limit);
+        const historyCache = this.buildOutfitHistoryCache();
+        const cards = visible.map((outfit) => this.outfitCardHtml(outfit, historyCache)).join('');
+        if (outfits.length <= visible.length) return cards;
+        return `${cards}<div class="cps-grid-more"><span>已显示 ${visible.length} / ${outfits.length} 件</span><button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-closet-more"><i class="fa-solid fa-chevron-down"></i>显示更多（剩余 ${outfits.length - visible.length} 件）</button></div>`;
     },
 
     renderOutfitClosetList() {
@@ -4099,6 +4146,24 @@ export const wardrobeMethods = {
         const el = this.root?.querySelector('#cps-quick-classify');
         if (el) el.innerHTML = this.quickClassifyHtml();
         this.updateQuickSummary();
+    },
+
+    updateQuickDockSeedButton() {
+        const btn = this.root?.querySelector('#cps-wardrobe-quick-dock .cps-qp-seed-btn');
+        if (!btn) return;
+        const ui = this.uiState();
+        const seedMode = normalizeSeedMode(ui.seedMode, Boolean(ui.lockLastSeed));
+        const fixedSeed = normalizeFixedSeed(ui.fixedSeed);
+        const lastSeed = Number.isInteger(Number(ui.lastSeed)) && Number(ui.lastSeed) >= 0 ? String(ui.lastSeed) : '';
+        const seedLocked = seedMode === 'lock_last' || (seedMode === 'fixed' && Boolean(fixedSeed));
+        const seedShortLabel = seedMode === 'fixed' && fixedSeed
+            ? `📌 ${fixedSeed.slice(0, 6)}`
+            : seedMode === 'lock_last'
+                ? (lastSeed ? `🔒 ${lastSeed.slice(0, 6)}` : '🔒 锁上次')
+                : '🎲 随机';
+        btn.classList.toggle('is-locked', seedLocked);
+        const label = btn.querySelector('span');
+        if (label) label.textContent = seedShortLabel;
     },
 
     updateQuickSummary() {
