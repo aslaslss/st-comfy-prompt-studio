@@ -258,7 +258,7 @@ function safeRefreshWardrobe(app, detail) {
 /* Bridge factory                                                              */
 /* -------------------------------------------------------------------------- */
 
-export function createBridgeApi({ getApp, ensureApp, version = '1.14.0' } = {}) {
+export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
     async function readyApp() {
         const app = (typeof ensureApp === 'function' ? ensureApp() : null)
             || (typeof getApp === 'function' ? getApp() : null);
