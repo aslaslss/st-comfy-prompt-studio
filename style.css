@@ -18521,10 +18521,12 @@ body.cps-light-theme .cps-at-disabled-notice {
     }
     .cps-batch-limit-field {
         flex: 1 1 100%;
+        flex-wrap: nowrap;
     }
     .cps-batch-limit-field select {
         max-width: none;
-        flex: 1 1 auto;
+        flex: 1 1 0;
+        width: auto;
         min-width: 0;
     }
     .cps-x-dedup-mode-field {
