@@ -316,7 +316,8 @@ export const settingsMethods = {
                 <div class="cps-note-block">
                     <b>存储边界</b>
                     <p>导出的全量 JSON 可跨浏览器恢复；设置中的翻译 API Key 也会包含在备份里，请妥善保管。卸载扩展不会自动删除 IndexedDB，除非在扩展管理器里执行「Clean extension data」。</p>
-                </div>`)}`;
+                </div>
+                <div class="cps-meta" style="margin-top:10px;opacity:.75;font-size:12px;">ComfyUI 全能提示词工作台 · v2.0.0 · 零构建原生 ESM</div>`)}`;
         root.innerHTML = `
             <div class="cps-settings-head">
                 <div>

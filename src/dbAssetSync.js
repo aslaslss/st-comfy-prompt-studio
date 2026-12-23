@@ -14,6 +14,7 @@
 import {
     getCharacters,
     saveCharacter,
+    deleteCharacter,
     getOutfits,
     saveOutfit,
     getScenePresets,
@@ -79,6 +80,189 @@ const DBSYNC_STYLE_OPTIONS = [
 
 function normNameKey(value) {
     return String(value || '').trim().replace(/^@+/, '').toLowerCase();
+}
+
+/**
+ * Serializes all concurrent character writes (e.g. `runDbAssetSync` and
+ * `bridge.upsertCharacter`) on the same `app` instance so IndexedDB `characters`
+ * read-modify-write sequences never race and create duplicate records.
+ */
+export function runWithCharacterWriteLock(app, fn) {
+    const host = app && typeof app === 'object' ? app : globalThis;
+    const prev = host._charWriteQueue && typeof host._charWriteQueue.then === 'function'
+        ? host._charWriteQueue
+        : Promise.resolve();
+    const next = prev.catch(() => {}).then(async () => {
+        host._charWriteLockActive = (host._charWriteLockActive || 0) + 1;
+        try {
+            return await fn();
+        } finally {
+            host._charWriteLockActive = Math.max(0, (host._charWriteLockActive || 1) - 1);
+        }
+    });
+    host._charWriteQueue = next.catch(() => {});
+    return next;
+}
+
+function parseTimestampMs(val) {
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    const s = String(val || '').trim();
+    if (!s) return Number.MAX_SAFE_INTEGER;
+    const num = Number(s);
+    if (Number.isFinite(num)) return num;
+    const parsed = Date.parse(s);
+    return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+}
+
+function hasCharacterCover(rec) {
+    return Boolean(rec && (rec.coverBlob || rec.coverThumbBlob || rec.coverHistoryId));
+}
+
+function compareCharacterMasterPriority(a, b) {
+    // 1) Has cover image
+    const covA = hasCharacterCover(a) ? 1 : 0;
+    const covB = hasCharacterCover(b) ? 1 : 0;
+    if (covA !== covB) return covB - covA;
+    // 2) Has non-empty English appearance
+    const appA = String(a?.appearance || '').trim() ? 1 : 0;
+    const appB = String(b?.appearance || '').trim() ? 1 : 0;
+    if (appA !== appB) return appB - appA;
+    // 3) Has boundLoras (more wins)
+    const loraA = Array.isArray(a?.boundLoras) ? a.boundLoras.length : 0;
+    const loraB = Array.isArray(b?.boundLoras) ? b.boundLoras.length : 0;
+    if ((loraA > 0) !== (loraB > 0)) return loraB - loraA;
+    if (loraA !== loraB) return loraB - loraA;
+    // 4) Has recommendedOutfitIds (more wins)
+    const outA = Array.isArray(a?.recommendedOutfitIds) ? a.recommendedOutfitIds.length : 0;
+    const outB = Array.isArray(b?.recommendedOutfitIds) ? b.recommendedOutfitIds.length : 0;
+    if ((outA > 0) !== (outB > 0)) return outB - outA;
+    if (outA !== outB) return outB - outA;
+    // 5) Earlier createdAt
+    return parseTimestampMs(a?.createdAt) - parseTimestampMs(b?.createdAt);
+}
+
+/**
+ * Pure deduplication helper for same-card, same-name duplicate characters.
+ * Strictly operates ONLY when `boundCardKey` is non-empty and identical;
+ * never touches unbound global characters (including global Tag characters)
+ * or characters belonging to different cards.
+ */
+export function dedupeSameCardCharacters(characters = []) {
+    const list = Array.isArray(characters) ? characters : [];
+    const groups = new Map();
+    for (const rec of list) {
+        if (!rec || typeof rec !== 'object') continue;
+        const cardKey = String(rec.boundCardKey || '').trim();
+        const nameKey = String(rec.name || '').trim().toLowerCase();
+        if (!cardKey || !nameKey) continue;
+        const groupKey = `${cardKey}::${nameKey}`;
+        if (!groups.has(groupKey)) groups.set(groupKey, []);
+        groups.get(groupKey).push(rec);
+    }
+
+    const masterById = new Map();
+    const deleteIdSet = new Set();
+    const toSave = [];
+    let mergedGroups = 0;
+
+    for (const members of groups.values()) {
+        if (members.length <= 1) continue;
+        mergedGroups += 1;
+        const sorted = [...members].sort(compareCharacterMasterPriority);
+        const master = sorted[0];
+        const secondaries = sorted.slice(1);
+
+        const allAliases = [...(Array.isArray(master.aliases) ? master.aliases : [])];
+        for (const sec of secondaries) {
+            if (Array.isArray(sec.aliases)) allAliases.push(...sec.aliases);
+        }
+        const mergedAliases = enforceBilingualAliases(allAliases, master.name);
+
+        const loraMap = new Map();
+        for (const src of [master, ...secondaries]) {
+            for (const l of Array.isArray(src.boundLoras) ? src.boundLoras : []) {
+                const key = String(l?.name || '').trim().toLowerCase();
+                if (key && !loraMap.has(key)) loraMap.set(key, { ...l });
+            }
+        }
+        const mergedBoundLoras = Array.from(loraMap.values());
+        const mergedAutoApplyLoras = Boolean(
+            master.autoApplyBoundLoras || secondaries.some((s) => Boolean(s.autoApplyBoundLoras)),
+        );
+
+        const outfitIdSet = new Set();
+        for (const src of [master, ...secondaries]) {
+            for (const oid of Array.isArray(src.recommendedOutfitIds) ? src.recommendedOutfitIds : []) {
+                const idStr = String(oid || '').trim();
+                if (idStr) outfitIdSet.add(idStr);
+            }
+        }
+        const mergedRecommendedOutfitIds = Array.from(outfitIdSet);
+
+        const pickFirstNonEmpty = (field) => {
+            for (const src of [master, ...secondaries]) {
+                const v = String(src?.[field] || '').trim();
+                if (v) return v;
+            }
+            return '';
+        };
+        const pickFirstSpecific = (field) => {
+            for (const src of [master, ...secondaries]) {
+                const v = String(src?.[field] || '').trim();
+                if (v && v !== 'other') return v;
+            }
+            return String(master?.[field] || '').trim();
+        };
+
+        const mergedAppearance = pickFirstNonEmpty('appearance');
+        const mergedDbZh = pickFirstNonEmpty('dbZhAppearance');
+        const mergedPendingZh = mergedAppearance ? '' : pickFirstNonEmpty('pendingZhAppearance');
+        const mergedPendingClothing = pickFirstNonEmpty('pendingZhClothing');
+        const mergedSummary = pickFirstNonEmpty('summary');
+        const mergedGender = pickFirstSpecific('gender') || 'other';
+        const mergedRace = pickFirstSpecific('raceCategory') || 'other';
+
+        const coverDonor = [master, ...secondaries].find((s) => hasCharacterCover(s)) || master;
+        const merged = normalizeCharacter({
+            ...master,
+            aliases: mergedAliases,
+            gender: mergedGender,
+            raceCategory: mergedRace,
+            appearance: mergedAppearance,
+            dbZhAppearance: mergedDbZh,
+            pendingZhAppearance: mergedPendingZh,
+            pendingZhClothing: mergedPendingClothing,
+            summary: mergedSummary,
+            boundLoras: mergedBoundLoras,
+            autoApplyBoundLoras: mergedAutoApplyLoras,
+            recommendedOutfitIds: mergedRecommendedOutfitIds,
+            coverBlob: master.coverBlob || coverDonor.coverBlob || null,
+            coverThumbBlob: master.coverThumbBlob || coverDonor.coverThumbBlob || null,
+            coverHistoryId: master.coverHistoryId || coverDonor.coverHistoryId || '',
+            updatedAt: new Date().toISOString(),
+        });
+
+        masterById.set(master.id, merged);
+        toSave.push(merged);
+        for (const sec of secondaries) {
+            if (sec?.id && sec.id !== master.id) {
+                deleteIdSet.add(sec.id);
+            }
+        }
+    }
+
+    const nextCharacters = [];
+    for (const rec of list) {
+        if (!rec || deleteIdSet.has(rec.id)) continue;
+        nextCharacters.push(masterById.get(rec.id) || rec);
+    }
+
+    return {
+        characters: nextCharacters,
+        toSave,
+        toDeleteIds: Array.from(deleteIdSet),
+        mergedGroups,
+    };
 }
 
 /**
@@ -330,9 +514,13 @@ export const dbAssetSyncMethods = {
         tablesOverride = null,
         llmOverride = null,
         silentToast = false,
+        waitIfBusy = false,
     } = {}) {
         this.ensureDbSyncApiSubscription();
         if (this.dbSyncBusy) {
+            if (waitIfBusy && this._dbSyncInFlightPromise) {
+                return await this._dbSyncInFlightPromise;
+            }
             return { ok: false, busy: true, message: '数据库同步正在进行中…' };
         }
         this.dbSyncBusy = true;
@@ -346,6 +534,7 @@ export const dbAssetSyncMethods = {
             ? new Set(targetNames.map(normNameKey).filter(Boolean))
             : null;
 
+        const runPromise = (async () => {
         try {
             let tables = Array.isArray(tablesOverride) ? tablesOverride : null;
             if (!tables) {
@@ -358,9 +547,9 @@ export const dbAssetSyncMethods = {
             const characterTableCount = (tables || []).filter((t) => isCharacterInfoTable(t)).length;
             const recognizedCharacters = extracted.directCharacters.length + extracted.zhSkeletonCharacters.length;
 
-            let chars = await getCharacters();
-            let outfits = await getOutfits();
-            let scenes = await getScenePresets();
+            let chars = [];
+            let outfits = [];
+            let scenes = [];
             const nowIso = new Date().toISOString();
             const nowMs = Date.now();
 
@@ -370,12 +559,29 @@ export const dbAssetSyncMethods = {
                 recognizedCharacters,
                 charactersCreated: 0,
                 charactersUpdated: 0,
+                duplicatesMerged: 0,
                 skeletonsCreated: 0,
                 outfitsCreated: 0,
                 scenesCreated: 0,
                 translated: 0,
                 llmCalls: 0,
             };
+
+            await runWithCharacterWriteLock(this, async () => {
+                chars = await getCharacters();
+                const deduped = dedupeSameCardCharacters(chars);
+                if (deduped.toDeleteIds.length > 0) {
+                    for (const master of deduped.toSave) {
+                        await saveCharacter(master);
+                    }
+                    for (const dupId of deduped.toDeleteIds) {
+                        await deleteCharacter(dupId);
+                    }
+                    chars = deduped.characters;
+                    stats.duplicatesMerged += deduped.toDeleteIds.length;
+                }
+                outfits = await getOutfits();
+                scenes = await getScenePresets();
 
             // 1) 0-AI Direct Characters (from 绘图资产表 & English 绘图提示词 columns)
             for (const item of extracted.directCharacters) {
@@ -608,6 +814,7 @@ export const dbAssetSyncMethods = {
             // Refresh in-memory lists before optional AI translation
             await this.reloadWardrobeData?.().catch(() => {});
             await this.reloadComboPresets?.().catch(() => {});
+            });
 
             // 5) Optional AI Translation for pending Chinese skeleton characters
             const shouldTranslate = Boolean(translateMissing === true || (!manual && cfg.autoTranslateZh === true));
@@ -637,30 +844,32 @@ export const dbAssetSyncMethods = {
                         });
                     const parsed = parseExtractionResponse(rawReply, { style: resolvedStyle, types: ['character'] });
                     const parsedChars = Array.isArray(parsed?.characters) ? parsed.characters : [];
-                    chars = await getCharacters();
-                    for (const pChar of parsedChars) {
-                        const engAppearance = String(pChar?.appearance || '').trim();
-                        if (!engAppearance) continue;
-                        const match = findCharByName(chars, pChar.name, cardKey);
-                        if (!match || String(match.appearance || '').trim()) continue;
-                        const updated = normalizeCharacter({
-                            ...match,
-                            style: resolvedStyle,
-                            appearance: engAppearance,
-                            pendingZhAppearance: '',
-                            // Zero-overwrite guarantee on LoRAs, covers, outfits, aliases
-                            aliases: match.aliases,
-                            boundLoras: match.boundLoras,
-                            autoApplyBoundLoras: match.autoApplyBoundLoras,
-                            recommendedOutfitIds: match.recommendedOutfitIds,
-                            coverBlob: match.coverBlob,
-                            coverThumbBlob: match.coverThumbBlob,
-                            updatedAt: new Date().toISOString(),
-                        });
-                        await saveCharacter(updated);
-                        stats.translated += 1;
-                    }
-                    await this.reloadWardrobeData?.().catch(() => {});
+                    await runWithCharacterWriteLock(this, async () => {
+                        chars = await getCharacters();
+                        for (const pChar of parsedChars) {
+                            const engAppearance = String(pChar?.appearance || '').trim();
+                            if (!engAppearance) continue;
+                            const match = findCharByName(chars, pChar.name, cardKey);
+                            if (!match || String(match.appearance || '').trim()) continue;
+                            const updated = normalizeCharacter({
+                                ...match,
+                                style: resolvedStyle,
+                                appearance: engAppearance,
+                                pendingZhAppearance: '',
+                                // Zero-overwrite guarantee on LoRAs, covers, outfits, aliases
+                                aliases: match.aliases,
+                                boundLoras: match.boundLoras,
+                                autoApplyBoundLoras: match.autoApplyBoundLoras,
+                                recommendedOutfitIds: match.recommendedOutfitIds,
+                                coverBlob: match.coverBlob,
+                                coverThumbBlob: match.coverThumbBlob,
+                                updatedAt: new Date().toISOString(),
+                            });
+                            await saveCharacter(updated);
+                            stats.translated += 1;
+                        }
+                        await this.reloadWardrobeData?.().catch(() => {});
+                    });
                 }
             }
 
@@ -682,7 +891,7 @@ export const dbAssetSyncMethods = {
             }
 
             const totalAdded = stats.charactersCreated + stats.skeletonsCreated + stats.outfitsCreated + stats.scenesCreated + stats.translated;
-            if (totalAdded > 0 || stats.charactersUpdated > 0) {
+            if (totalAdded > 0 || stats.charactersUpdated > 0 || stats.duplicatesMerged > 0) {
                 dispatchDbSyncEvent('cps:presets-changed', { kind: 'db-sync', stats });
             }
 
@@ -697,6 +906,7 @@ export const dbAssetSyncMethods = {
                     if (stats.charactersCreated) summaryParts.push(`新增角色 ${stats.charactersCreated}`);
                     if (stats.skeletonsCreated) summaryParts.push(`中文骨架 ${stats.skeletonsCreated} 人（可在角色详情一键转译为英文）`);
                     if (stats.charactersUpdated) summaryParts.push(`更新角色 ${stats.charactersUpdated}`);
+                    if (stats.duplicatesMerged) summaryParts.push(`合并重复 ${stats.duplicatesMerged}`);
                     if (stats.outfitsCreated) summaryParts.push(`服装 ${stats.outfitsCreated}`);
                     if (stats.scenesCreated) summaryParts.push(`场景 ${stats.scenesCreated}`);
                     if (stats.translated) summaryParts.push(`已转译外貌 ${stats.translated}`);
@@ -718,7 +928,13 @@ export const dbAssetSyncMethods = {
             };
         } finally {
             this.dbSyncBusy = false;
+            if (this._dbSyncInFlightPromise === runPromise) {
+                this._dbSyncInFlightPromise = null;
+            }
         }
+        })();
+        this._dbSyncInFlightPromise = runPromise;
+        return runPromise;
     },
 
     /**

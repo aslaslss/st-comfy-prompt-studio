@@ -66,7 +66,7 @@ import {
     getExtractStyle,
     MOSS_EXTRACTION_RULES,
 } from './extractPrompts.js';
-import { mergeDbZhAppearance } from './dbAssetSync.js';
+import { mergeDbZhAppearance, runWithCharacterWriteLock } from './dbAssetSync.js';
 import {
     DIRECTOR_TWEAKS,
     normalizeDirectorStyle,
@@ -977,136 +977,138 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
             if (!name) throw new Error('角色名称不能为空。');
             const cardKey = app.currentStCardKey?.() || '';
             const cardName = String(app.activeStCard?.cardName || '').trim();
-            const chars = await getCharacters();
             const incomingAliases = Array.isArray(input.aliases) ? input.aliases : [];
-            let existing = findCharacterRecord(chars, name, cardKey, { cardOnly: false });
-            if (!existing) {
-                for (const alias of incomingAliases) {
-                    const aliasKey = String(alias || '').trim();
-                    if (!aliasKey) continue;
-                    existing = findCharacterRecord(chars, aliasKey, cardKey, { cardOnly: false });
-                    if (existing) break;
-                }
-            }
-            const now = Date.now();
             const incomingCoverBlob = input.coverBlob instanceof Blob
                 ? input.coverBlob
                 : (input.coverDataUrl ? dataUrlToBlob(input.coverDataUrl) : null);
             const incomingThumbBlob = incomingCoverBlob
                 ? await createImageThumbnail(incomingCoverBlob).catch(() => null)
                 : null;
-
             const incomingDbZh = String(input.dbZhAppearance || input.pendingZhAppearance || '').trim();
             const incomingPendingZhClothing = String(input.pendingZhClothing || '').trim();
             const incomingRace = String(input.raceCategory || '').trim()
                 ? normalizeCharacterRace(input.raceCategory, '')
                 : '';
 
-            if (existing) {
-                const mergedAliases = enforceBilingualAliases(
-                    [...(existing.aliases || []), ...incomingAliases],
-                    existing.name || name,
-                );
-                const incomingAppearance = String(input.appearance || '').trim();
-                const keepExistingAppearance = Boolean(String(existing.appearance || '').trim());
-                let nextAppearance = incomingAppearance && (!keepExistingAppearance || options.overwriteAppearance === true)
-                    ? incomingAppearance
-                    : existing.appearance;
-                let nextPendingZhAppearance = String(existing.pendingZhAppearance || '').trim();
-                let nextDbZhAppearance = String(existing.dbZhAppearance || '').trim();
-                if (incomingDbZh) {
-                    const mergedZh = mergeDbZhAppearance(
-                        { ...existing, appearance: nextAppearance },
-                        incomingDbZh,
-                        incomingAppearance,
-                    );
-                    if (!keepExistingAppearance || options.overwriteAppearance === true) {
-                        nextAppearance = mergedZh.appearance;
+            const result = await runWithCharacterWriteLock(app, async () => {
+                const chars = await getCharacters();
+                let existing = findCharacterRecord(chars, name, cardKey, { cardOnly: false });
+                if (!existing) {
+                    for (const alias of incomingAliases) {
+                        const aliasKey = String(alias || '').trim();
+                        if (!aliasKey) continue;
+                        existing = findCharacterRecord(chars, aliasKey, cardKey, { cardOnly: false });
+                        if (existing) break;
                     }
-                    nextPendingZhAppearance = mergedZh.pendingZhAppearance || nextPendingZhAppearance;
-                    nextDbZhAppearance = mergedZh.dbZhAppearance || nextDbZhAppearance;
                 }
-                const nextPendingZhClothing = String(existing.pendingZhClothing || '').trim()
-                    || incomingPendingZhClothing;
-                const nextRaceCategory = (existing.raceCategory && existing.raceCategory !== 'other')
-                    ? existing.raceCategory
-                    : (incomingRace || existing.raceCategory || 'other');
-                const incomingSummary = String(input.summary || '').trim();
-                const nextSummary = incomingSummary && (!String(existing.summary || '').trim() || options.overwriteSummary === true)
-                    ? incomingSummary
-                    : existing.summary;
-                const shouldWriteCover = Boolean(incomingCoverBlob && ((!hasCoverBlob(existing) && !existing.coverHistoryId) || options.overwriteCover === true));
-                const keepUnboundTag = existing.sourceType === 'tag' && !existing.boundCardKey;
-                const nextBoundCardKey = keepUnboundTag ? '' : (existing.boundCardKey || cardKey);
-                const nextBoundCardName = keepUnboundTag ? '' : (existing.boundCardName || (nextBoundCardKey ? cardName : ''));
+                const now = Date.now();
 
-                const updated = normalizeCharacter({
-                    ...existing,
-                    aliases: mergedAliases,
-                    gender: (existing.gender && existing.gender !== 'other') ? existing.gender : (input.gender || existing.gender || 'other'),
-                    raceCategory: nextRaceCategory,
-                    style: existing.style || input.style || 'moss',
-                    appearance: nextAppearance,
-                    dbZhAppearance: nextDbZhAppearance,
-                    pendingZhAppearance: nextPendingZhAppearance,
-                    pendingZhClothing: nextPendingZhClothing,
-                    summary: nextSummary,
-                    sourceType: keepUnboundTag ? 'tag' : (existing.sourceType || input.sourceType || 'bridge'),
-                    sourceName: keepUnboundTag ? (existing.sourceName || '') : (existing.sourceName || input.sourceName || ''),
-                    boundCardKey: nextBoundCardKey,
-                    boundCardName: nextBoundCardName,
-                    fanwork: existing.fanwork || input.fanwork || '',
-                    fanTags: (existing.fanTags?.length ? existing.fanTags : (input.fanTags ?? [])),
-                    // Strictly protect user-configured LoRAs and recommended outfits!
-                    boundLoras: existing.boundLoras,
-                    autoApplyBoundLoras: existing.autoApplyBoundLoras,
-                    recommendedOutfitIds: existing.recommendedOutfitIds,
-                    coverBlob: shouldWriteCover ? incomingCoverBlob : existing.coverBlob,
-                    coverThumbBlob: shouldWriteCover ? incomingThumbBlob : existing.coverThumbBlob,
+                if (existing) {
+                    const mergedAliases = enforceBilingualAliases(
+                        [...(existing.aliases || []), ...incomingAliases],
+                        existing.name || name,
+                    );
+                    const incomingAppearance = String(input.appearance || '').trim();
+                    const keepExistingAppearance = Boolean(String(existing.appearance || '').trim());
+                    let nextAppearance = incomingAppearance && (!keepExistingAppearance || options.overwriteAppearance === true)
+                        ? incomingAppearance
+                        : existing.appearance;
+                    let nextPendingZhAppearance = String(existing.pendingZhAppearance || '').trim();
+                    let nextDbZhAppearance = String(existing.dbZhAppearance || '').trim();
+                    if (incomingDbZh) {
+                        const mergedZh = mergeDbZhAppearance(
+                            { ...existing, appearance: nextAppearance },
+                            incomingDbZh,
+                            incomingAppearance,
+                        );
+                        if (!keepExistingAppearance || options.overwriteAppearance === true) {
+                            nextAppearance = mergedZh.appearance;
+                        }
+                        nextPendingZhAppearance = mergedZh.pendingZhAppearance || nextPendingZhAppearance;
+                        nextDbZhAppearance = mergedZh.dbZhAppearance || nextDbZhAppearance;
+                    }
+                    const nextPendingZhClothing = String(existing.pendingZhClothing || '').trim()
+                        || incomingPendingZhClothing;
+                    const nextRaceCategory = (existing.raceCategory && existing.raceCategory !== 'other')
+                        ? existing.raceCategory
+                        : (incomingRace || existing.raceCategory || 'other');
+                    const incomingSummary = String(input.summary || '').trim();
+                    const nextSummary = incomingSummary && (!String(existing.summary || '').trim() || options.overwriteSummary === true)
+                        ? incomingSummary
+                        : existing.summary;
+                    const shouldWriteCover = Boolean(incomingCoverBlob && ((!hasCoverBlob(existing) && !existing.coverHistoryId) || options.overwriteCover === true));
+                    const keepUnboundTag = existing.sourceType === 'tag' && !existing.boundCardKey;
+                    const nextBoundCardKey = keepUnboundTag ? '' : (existing.boundCardKey || cardKey);
+                    const nextBoundCardName = keepUnboundTag ? '' : (existing.boundCardName || (nextBoundCardKey ? cardName : ''));
+
+                    const updated = normalizeCharacter({
+                        ...existing,
+                        aliases: mergedAliases,
+                        gender: (existing.gender && existing.gender !== 'other') ? existing.gender : (input.gender || existing.gender || 'other'),
+                        raceCategory: nextRaceCategory,
+                        style: existing.style || input.style || 'moss',
+                        appearance: nextAppearance,
+                        dbZhAppearance: nextDbZhAppearance,
+                        pendingZhAppearance: nextPendingZhAppearance,
+                        pendingZhClothing: nextPendingZhClothing,
+                        summary: nextSummary,
+                        sourceType: keepUnboundTag ? 'tag' : (existing.sourceType || input.sourceType || 'bridge'),
+                        sourceName: keepUnboundTag ? (existing.sourceName || '') : (existing.sourceName || input.sourceName || ''),
+                        boundCardKey: nextBoundCardKey,
+                        boundCardName: nextBoundCardName,
+                        fanwork: existing.fanwork || input.fanwork || '',
+                        fanTags: (existing.fanTags?.length ? existing.fanTags : (input.fanTags ?? [])),
+                        // Strictly protect user-configured LoRAs and recommended outfits!
+                        boundLoras: existing.boundLoras,
+                        autoApplyBoundLoras: existing.autoApplyBoundLoras,
+                        recommendedOutfitIds: existing.recommendedOutfitIds,
+                        coverBlob: shouldWriteCover ? incomingCoverBlob : existing.coverBlob,
+                        coverThumbBlob: shouldWriteCover ? incomingThumbBlob : existing.coverThumbBlob,
+                        updatedAt: now,
+                    });
+                    await saveCharacter(updated);
+                    return { ok: true, action: 'updated', id: updated.id, character: updated };
+                }
+
+                const createdMergedZh = incomingDbZh
+                    ? mergeDbZhAppearance({}, incomingDbZh, String(input.appearance || '').trim())
+                    : null;
+                const createdAppearance = createdMergedZh ? createdMergedZh.appearance : String(input.appearance || '').trim();
+                const created = normalizeCharacter({
+                    id: makeId('char'),
+                    name,
+                    aliases: enforceBilingualAliases(incomingAliases, name),
+                    gender: input.gender || '',
+                    raceCategory: incomingRace || inferCharacterRace({
+                        name,
+                        appearance: createdAppearance,
+                        summary: String(input.summary || '').trim(),
+                        pendingZhAppearance: incomingDbZh,
+                    }),
+                    style: input.style || (typeof app.directorStyle === 'function' ? app.directorStyle() : 'moss'),
+                    appearance: createdAppearance,
+                    dbZhAppearance: createdMergedZh?.dbZhAppearance || '',
+                    pendingZhAppearance: createdMergedZh?.pendingZhAppearance || '',
+                    pendingZhClothing: incomingPendingZhClothing,
+                    summary: String(input.summary || '').trim(),
+                    sourceType: input.sourceType || 'bridge',
+                    sourceName: String(input.sourceName || '').trim(),
+                    boundCardKey: String(input.sourceType || '') === 'tag' ? '' : cardKey,
+                    boundCardName: String(input.sourceType || '') === 'tag' ? '' : (cardKey ? cardName : ''),
+                    fanwork: input.fanwork ?? '',
+                    fanTags: input.fanTags ?? [],
+                    coverBlob: incomingCoverBlob || null,
+                    coverThumbBlob: incomingThumbBlob || null,
+                    createdAt: now,
                     updatedAt: now,
                 });
-                await saveCharacter(updated);
-                await app.reloadWardrobeData?.().catch(() => {});
-                safeRefreshWardrobe(app, { kind: 'character', id: updated.id, action: 'updated' });
-                return { ok: true, action: 'updated', id: updated.id, character: updated };
-            }
-
-            const createdMergedZh = incomingDbZh
-                ? mergeDbZhAppearance({}, incomingDbZh, String(input.appearance || '').trim())
-                : null;
-            const createdAppearance = createdMergedZh ? createdMergedZh.appearance : String(input.appearance || '').trim();
-            const created = normalizeCharacter({
-                id: makeId('char'),
-                name,
-                aliases: enforceBilingualAliases(incomingAliases, name),
-                gender: input.gender || '',
-                raceCategory: incomingRace || inferCharacterRace({
-                    name,
-                    appearance: createdAppearance,
-                    summary: String(input.summary || '').trim(),
-                    pendingZhAppearance: incomingDbZh,
-                }),
-                style: input.style || (typeof app.directorStyle === 'function' ? app.directorStyle() : 'moss'),
-                appearance: createdAppearance,
-                dbZhAppearance: createdMergedZh?.dbZhAppearance || '',
-                pendingZhAppearance: createdMergedZh?.pendingZhAppearance || '',
-                pendingZhClothing: incomingPendingZhClothing,
-                summary: String(input.summary || '').trim(),
-                sourceType: input.sourceType || 'bridge',
-                sourceName: String(input.sourceName || '').trim(),
-                boundCardKey: String(input.sourceType || '') === 'tag' ? '' : cardKey,
-                boundCardName: String(input.sourceType || '') === 'tag' ? '' : (cardKey ? cardName : ''),
-                fanwork: input.fanwork ?? '',
-                fanTags: input.fanTags ?? [],
-                coverBlob: incomingCoverBlob || null,
-                coverThumbBlob: incomingThumbBlob || null,
-                createdAt: now,
-                updatedAt: now,
+                await saveCharacter(created);
+                return { ok: true, action: 'created', id: created.id, character: created };
             });
-            await saveCharacter(created);
+
             await app.reloadWardrobeData?.().catch(() => {});
-            safeRefreshWardrobe(app, { kind: 'character', id: created.id, action: 'created' });
-            return { ok: true, action: 'created', id: created.id, character: created };
+            safeRefreshWardrobe(app, { kind: 'character', id: result.id, action: result.action });
+            return result;
         },
 
         async upsertOutfit(input = {}, options = {}) {
@@ -1747,7 +1749,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
             };
         },
 
-        async syncFromDatabase({ translateMissing = false, characterNames = null } = {}) {
+        async syncFromDatabase({ translateMissing = false, characterNames = null, waitIfBusy = true } = {}) {
             const app = await readyApp();
             if (typeof app.runDbAssetSync !== 'function') {
                 return { ok: false, error: '当前版本未启用数据库资产同步引擎。' };
@@ -1757,6 +1759,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 translateMissing: Boolean(translateMissing),
                 targetNames: Array.isArray(characterNames) && characterNames.length ? characterNames : null,
                 silentToast: true,
+                waitIfBusy: Boolean(waitIfBusy),
             });
         },
 

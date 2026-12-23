@@ -3,6 +3,7 @@
  * generation, quick workbench, cover/profile management & image lightbox
  * mixed onto PromptStudioApp.prototype.
  */
+import { dedupeSameCardCharacters, runWithCharacterWriteLock } from '../dbAssetSync.js';
 import {
     getTranslationSettings,
     getDbSyncSettings,
@@ -281,7 +282,22 @@ export const wardrobeMethods = {
     },
 
     async reloadWardrobeData() {
-        const [characters, outfits, history] = await Promise.all([getCharacters(), getOutfits(), getHistory().catch(() => [])]);
+        let [characters, outfits, history] = await Promise.all([getCharacters(), getOutfits(), getHistory().catch(() => [])]);
+        if (!this.dbSyncBusy && !this._charWriteLockActive && dedupeSameCardCharacters(characters).toDeleteIds.length > 0) {
+            characters = await runWithCharacterWriteLock(this, async () => {
+                const latest = await getCharacters();
+                const deduped = dedupeSameCardCharacters(latest);
+                if (deduped.toDeleteIds.length > 0) {
+                    for (const master of deduped.toSave) {
+                        await saveCharacter(master);
+                    }
+                    for (const dupId of deduped.toDeleteIds) {
+                        await deleteCharacter(dupId);
+                    }
+                }
+                return deduped.characters;
+            }).catch(() => characters);
+        }
         this.characters = characters;
         this.outfits = outfits;
         this.historyRecords = history;
