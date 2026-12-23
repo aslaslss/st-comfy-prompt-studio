@@ -289,14 +289,89 @@ function normalizeTable(id, raw) {
 }
 
 /**
+ * Unwraps ACU v2 isolated storage snapshots:
+ *   { _acu_storage_version: 2, storageFrame: { checkpoint: { data }, perSheetCheckpoints } }
+ * Handles both direct frames and `TavernDB_ACU_IsolatedData` buckets keyed by chat/sheet.
+ */
+function extractAcuStorageTables(payload) {
+    if (!payload || typeof payload !== 'object') return [];
+    const candidates = [];
+    const visited = new Set();
+    const pushTables = (tables, recency = 0) => {
+        for (const table of tables || []) {
+            if (table && ((table.headers && table.headers.length) || (table.rows && table.rows.length))) {
+                candidates.push({ table, recency });
+            }
+        }
+    };
+    const visit = (node, depth = 0) => {
+        if (!node || typeof node !== 'object' || depth > 4 || visited.has(node)) return;
+        visited.add(node);
+        if (Array.isArray(node)) {
+            for (const item of node) visit(item, depth + 1);
+            return;
+        }
+        const frame = node.storageFrame || node.storage_frame;
+        if (frame && typeof frame === 'object') {
+            const cp = frame.checkpoint || frame.check_point;
+            const cpData = cp && typeof cp === 'object' ? (cp.data ?? cp.payload ?? null) : null;
+            if (cpData) pushTables(parseShujukuPayload(cpData, { skipAcu: true }), 0);
+            const perSheet = frame.perSheetCheckpoints || frame.per_sheet_checkpoints;
+            if (perSheet && typeof perSheet === 'object') {
+                const entries = Array.isArray(perSheet)
+                    ? perSheet.map((entry, idx) => ({ key: entry?.sheetId || entry?.sheetName || entry?.name || `sheet_${idx}`, entry }))
+                    : Object.entries(perSheet).map(([key, entry]) => ({ key, entry }));
+                const ranked = entries.map(({ key, entry }, idx) => ({
+                    key,
+                    entry,
+                    idx,
+                    ts: Number(entry?.updatedAt ?? entry?.savedAt ?? entry?.timestamp ?? entry?.ts ?? entry?.version ?? 0) || 0,
+                })).sort((a, b) => (b.ts - a.ts) || (b.idx - a.idx));
+                for (const { key, entry, ts } of ranked) {
+                    if (!entry || typeof entry !== 'object') continue;
+                    const rawData = entry.data ?? entry.checkpoint?.data ?? entry.payload ?? entry.value ?? entry;
+                    let parsed = parseShujukuPayload(rawData, { skipAcu: true });
+                    if (!parsed.length && (Array.isArray(rawData) || isPlainObject(rawData))) {
+                        const single = normalizeTable(entry.name || entry.sheetName || key, rawData);
+                        if (single && (single.headers.length || single.rows.length)) parsed = [single];
+                    }
+                    pushTables(parsed, ts || 1);
+                }
+            }
+        }
+        if (depth < 3) {
+            for (const [key, value] of Object.entries(node)) {
+                if (key === 'storageFrame' || key === 'storage_frame' || key === 'checkpoint' || key === 'check_point'
+                    || key === 'perSheetCheckpoints' || key === 'per_sheet_checkpoints') continue;
+                if (value && typeof value === 'object') visit(value, depth + 1);
+            }
+        }
+    };
+    visit(payload);
+    if (!candidates.length) return [];
+    candidates.sort((a, b) => b.recency - a.recency);
+    const seen = new Set();
+    const out = [];
+    for (const { table } of candidates) {
+        const key = `${table.id}::${table.name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(table);
+    }
+    return out;
+}
+
+/**
  * Parses a Shujuku payload (string or object) into normalized tables.
  * Supports the `sheet_*` structure (`{ name, content: [[headers],[...rows]] }`),
  * `tables` / `sheets` containers, `headers + rows` variants and object rows.
+ * Also unwraps ACU v2 `storageFrame` / `TavernDB_ACU_IsolatedData` snapshots.
  *
  * @param {any} payload
+ * @param {{skipAcu?: boolean}} options
  * @returns {Array<{id:string, name:string, headers:string[], rows:string[][]}>}
  */
-export function parseShujukuPayload(payload) {
+export function parseShujukuPayload(payload, { skipAcu = false } = {}) {
     const parsed = parseMaybeJson(payload);
     if (parsed == null) return [];
     const tables = [];
@@ -333,6 +408,10 @@ export function parseShujukuPayload(payload) {
             }
         }
     }
+    if (!skipAcu) {
+        const acuTables = extractAcuStorageTables(parsed);
+        if (acuTables.length) tables.push(...acuTables);
+    }
     const seen = new Set();
     return tables.map((table, index) => {
         let id = table.id || `table_${index + 1}`;
@@ -347,11 +426,25 @@ export function parseShujukuPayload(payload) {
 }
 
 export function getShujukuApi(win = globalThis) {
-    return win?.AutoCardUpdaterAPI
-        || win?.AutoCardUpdaterV2API
-        || win?.SeseLedgerAPI?.__legacyFace
-        || win?.SeseLedgerAPI
+    const pick = (scope) => scope?.AutoCardUpdaterAPI
+        || scope?.AutoCardUpdaterV2API
+        || scope?.SeseLedgerAPI?.__legacyFace
+        || scope?.SeseLedgerAPI
+        || scope?.TavernDB_API
+        || scope?.stMemoryEnhancement
         || null;
+    const direct = pick(win);
+    if (direct) return direct;
+    // Same-origin iframe fallback (SillyTavern hosts may mount the DB plugin in a parent frame).
+    try {
+        if (win && win.parent && win.parent !== win) {
+            const parentApi = pick(win.parent);
+            if (parentApi) return parentApi;
+        }
+    } catch {
+        // Cross-origin parent access throws; ignore safely.
+    }
+    return null;
 }
 
 /**
@@ -366,6 +459,12 @@ export async function readShujukuViaApi(win = globalThis) {
         'exportTablesAsJson',
         'exportAllTablesAsJson',
         'getAllTableData',
+        'getAllTables',
+        'getTables',
+        'getTableData',
+        'exportTables',
+        'getSheetData',
+        'getCurrentChatTables',
         'exportTableSnapshotsAtMessages',
     ];
     for (const method of candidates) {
@@ -378,59 +477,100 @@ export async function readShujukuViaApi(win = globalThis) {
             // Try the next candidate method; the database must stay untouched.
         }
     }
+    for (const prop of ['tables', 'sheets', 'data']) {
+        try {
+            const raw = api?.[prop];
+            if (!raw || typeof raw !== 'object') continue;
+            const tables = parseShujukuPayload(raw);
+            if (tables.length) return { ok: true, source: 'api', method: prop, tables };
+        } catch {
+            // Ignore unreadable fallback properties.
+        }
+    }
     return { ok: false, source: 'api', method: '', tables: [], reason: 'empty' };
 }
 
 /**
- * Layer 2: read-only scan of recent chat messages for `TavernDB_ACU_*` table
- * snapshots.
+ * Layer 2: read-only scan of recent chat messages (and chat metadata / opening
+ * message) for `TavernDB_ACU_*`, `tavern_db*`, `sese_ledger*`, `hash_sheets`,
+ * `dataTable` / `tableData` table snapshots.
  */
-export function readShujukuFromChat(ctx = getSTContext(), { maxMessages = 12 } = {}) {
+export function readShujukuFromChat(ctx = getSTContext(), { maxMessages = 100 } = {}) {
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    const limit = Math.max(1, Math.min(60, Number(maxMessages) || 12));
+    const limit = Math.max(1, Math.min(200, Number(maxMessages) || 100));
     const start = Math.max(0, chat.length - limit);
-    for (let index = chat.length - 1; index >= start; index -= 1) {
-        const message = chat[index];
-        if (!message || typeof message !== 'object') continue;
-        const found = [];
-        const scan = (container, depth = 0) => {
-            if (!container || typeof container !== 'object' || depth > 3) return;
-            for (const [key, value] of Object.entries(container)) {
-                if (/^TavernDB_ACU_/i.test(key) || /^TavernDB_ACU$/i.test(key) || /tavern_db_acu/i.test(key)) {
-                    found.push({ key, value });
-                } else if (depth < 2 && value && typeof value === 'object'
-                    && ['extra', 'metadata', 'variables', 'data', 'swipe_info'].includes(key)) {
-                    scan(value, depth + 1);
-                }
+    const isTableKey = (key) => /^TavernDB_ACU/i.test(key)
+        || /tavern_db/i.test(key)
+        || /sese_ledger/i.test(key)
+        || /^hash_sheets$/i.test(key)
+        || /^(dataTable|tableData)$/i.test(key);
+
+    const collectFound = (container, depth = 0, found = []) => {
+        if (!container || typeof container !== 'object' || depth > 3) return found;
+        for (const [key, value] of Object.entries(container)) {
+            if (isTableKey(key)) {
+                found.push({ key, value });
+            } else if (depth < 2 && value && typeof value === 'object'
+                && ['extra', 'metadata', 'variables', 'data', 'swipe_info', 'chatMetadata', 'chat_metadata'].includes(key)) {
+                collectFound(value, depth + 1, found);
             }
-        };
-        scan(message);
-        if (!found.length) continue;
+        }
+        return found;
+    };
+
+    const tablesFromFound = (found) => {
+        if (!found.length) return [];
         const tables = [];
         for (const { value } of found) {
             const parsed = parseMaybeJson(value);
             if (!parsed) continue;
             const direct = parseShujukuPayload(parsed);
             if (direct.length) tables.push(...direct);
+            const acuTables = extractAcuStorageTables(parsed);
+            if (acuTables.length) tables.push(...acuTables);
             if (isPlainObject(parsed)) {
                 for (const [key, inner] of Object.entries(parsed)) {
-                    if (!/^TavernDB_ACU_/i.test(key) && !/table/i.test(key)) continue;
+                    if (!/^TavernDB_ACU/i.test(key) && !/table/i.test(key)) continue;
                     const nested = parseShujukuPayload(inner);
                     if (nested.length) tables.push(...nested);
                 }
             }
         }
-        if (tables.length) {
-            const deduped = [];
-            const seen = new Set();
-            for (const table of tables) {
-                const key = `${table.id}::${table.name}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                deduped.push(table);
-            }
-            return { ok: true, source: 'chat', tables: deduped, messageIndex: index, key: found[0].key };
+        if (!tables.length) return [];
+        const deduped = [];
+        const seen = new Set();
+        for (const table of tables) {
+            const key = `${table.id}::${table.name}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            deduped.push(table);
         }
+        return deduped;
+    };
+
+    const tryContainer = (container, messageIndex) => {
+        if (!container || typeof container !== 'object') return null;
+        const found = collectFound(container);
+        if (!found.length) return null;
+        const tables = tablesFromFound(found);
+        if (!tables.length) return null;
+        return { ok: true, source: 'chat', tables, messageIndex, key: found[0].key };
+    };
+
+    for (let index = chat.length - 1; index >= start; index -= 1) {
+        const res = tryContainer(chat[index], index);
+        if (res) return res;
+    }
+    // Also inspect the opening message (index 0) even when the chat is longer than the window.
+    if (start > 0 && chat.length > 0) {
+        const first = tryContainer(chat[0], 0);
+        if (first) return first;
+    }
+    // Chat-level metadata snapshots (ctx.chatMetadata / ctx.chat_metadata).
+    const metadata = ctx?.chatMetadata || ctx?.chat_metadata;
+    if (metadata && typeof metadata === 'object') {
+        const metaRes = tryContainer(metadata, -1);
+        if (metaRes) return metaRes;
     }
     return { ok: false, source: 'chat', tables: [], messageIndex: -1, key: '' };
 }
@@ -484,13 +624,16 @@ export function importShujukuJsonText(text) {
 /* -------------------------------------------------------------------------- */
 
 export const TABLE_POSITIVE_NAME_RE = /(人物|角色|主角|恋爱对象|伙伴|NPC|在场|外貌|身材|服装|穿着|衣柜|衣装)/i;
-export const TABLE_NEGATIVE_NAME_RE = /(日记|纪要|备忘录|地图|技能|检定|杂表|物品|背包|装备|道具|任务|时间线|事件|关系|好感|状态栏|设定集|里程碑|性格|偏移|生理|反应|选项|全局数据|检定建议)/i;
+export const TABLE_HARD_NEGATIVE_NAME_RE = /(日记|纪要|备忘录|地图|地点|技能|检定|杂表|物品|背包|装备|道具|任务|时间线|事件|里程碑|性格偏移|偏移|生理|反应|选项|全局数据|检定建议|商店|商城|货币|账单|抽奖|战利品|公告)/i;
+// Kept as an exported alias so wizard pre-selection and auto-sync share the same negative list.
+export const TABLE_NEGATIVE_NAME_RE = TABLE_HARD_NEGATIVE_NAME_RE;
 export const ROW_POSITIVE_HEADER_RE = /(姓名|角色名|人物名|外貌|外貌特征|身材|服装|穿着|衣着|服饰|性别|绘图提示词|绘图外貌提示词|外貌提示词|生图提示词|image_prompt|appearance_prompt)/i;
 
-export const NAME_HEADER_RE = /(姓名|名字|名称|角色名|人物名)/;
-export const PERSON_NAME_HEADER_RE = /^(?!.*(?:技能名称|物品名称|装备名称|道具名称|任务名称|地点名称|选项|标题)).*(?:姓名|名字|角色名|人物名)/;
+export const NAME_HEADER_RE = /(姓名|名字|名称|角色名|人物名|名讳)/;
+export const NON_PERSON_NAME_HEADER_RE = /(技能|物品|装备|道具|任务|地点|地名|场景|事件|里程碑|选项|标题|项目|道具名|技能名|武器|药水|建筑)/i;
+export const PERSON_NAME_HEADER_RE = /^(?!.*(?:技能|物品|装备|道具|任务|地点|地名|场景|事件|里程碑|选项|标题|项目|道具名|技能名|武器|药水|建筑)).*(?:姓名|名字|角色名|人物名|名讳|称呼|代号|姓名\/称呼|角色名称|人物名称|^名称$|^名字$|^角色$|^人物$|^name$|^character$|^character_name$)/i;
 export const GENDER_HEADER_RE = /(性别|gender)/i;
-export const APPEARANCE_HEADER_RE = /(外貌特征|外貌|长相|容貌|体型|身材|外观|样貌)/;
+export const APPEARANCE_HEADER_RE = /(外貌特征|外貌描写|外貌描述|外貌|长相|容貌|相貌|体型|身材|体态|外观|样貌|形象特征|形象描述|形象|立绘描述|画风外貌|appearance)/i;
 export const CLOTHING_HEADER_RE = /(服装|穿着|衣着|服饰|衣服|穿搭|装扮)/;
 export const IMAGE_PROMPT_HEADER_RE = /(绘图提示词|绘图外貌提示词|外貌提示词|生图提示词|image_prompt|appearance_prompt)/i;
 export const SCENE_PROMPT_HEADER_RE = /(场景绘图词|场景提示词|scene_prompt)/i;
@@ -561,18 +704,17 @@ export function selectTablesSmart(tables) {
         }
         const name = String(table.name || '');
         const headerText = (table.headers || []).join(' ');
-        const positiveName = TABLE_POSITIVE_NAME_RE.test(name);
-        const negativeName = TABLE_NEGATIVE_NAME_RE.test(name);
         const isDrawAssetTable = DRAW_ASSET_TABLE_RE.test(name) || DRAW_ASSET_TABLE_RE.test(String(table.id || ''));
-        const positiveHeader = ROW_POSITIVE_HEADER_RE.test(headerText);
-        // Negative keywords always win over positive ones (except 绘图资产表), so
-        // tables like 主角技能表 / 人物关系表 / 角色里程碑表 never slip in.
-        if (negativeName && !isDrawAssetTable) {
-            skipped.push({ id: table.id, reason: 'non-character' });
+        if (isDrawAssetTable || isCharacterInfoTable(table)) {
+            selected.push(table.id);
             continue;
         }
-        if (positiveName || positiveHeader) {
-            selected.push(table.id);
+        const negativeName = TABLE_HARD_NEGATIVE_NAME_RE.test(name);
+        const relationLikeName = /(关系表|好感表|好感度表|状态栏|设定集)/i.test(name);
+        const positiveName = TABLE_POSITIVE_NAME_RE.test(name);
+        const positiveHeader = ROW_POSITIVE_HEADER_RE.test(headerText);
+        if (negativeName || relationLikeName || positiveName || positiveHeader) {
+            skipped.push({ id: table.id, reason: 'non-character' });
         } else {
             skipped.push({ id: table.id, reason: 'no-character-signal' });
         }
@@ -731,9 +873,15 @@ export function filterColumnsForExtraction(table, { excludeLongText = true, colu
     return headers.filter((header) => resolveColumnState(table, header, { excludeLongText, columnOverrides }).kept);
 }
 
-const DIRECT_CHAR_TABLE_RE = /(主角信息表?|恋爱对象表?|重要角色表?|人物信息表?|角色信息表?|角色档案表?|人物档案表?|人物表|角色表)/i;
+const DIRECT_CHAR_TABLE_RE = /(主角|恋爱对象|攻略对象|后宫|重要角色|人物信息|角色信息|角色档案|人物档案|人物设定|角色设定|人物列表|角色列表|登场角色|已登场|伙伴|队友|同伴|成员|配角|花名册|名册|通讯录|NPC|人物表|角色表|女角|男角)/i;
 const DIRECT_NSFW_TABLE_RE = /(nsfw|性癖|亲密|身体信息)/i;
 const SUMMARY_HEADER_RE = /(一句话介绍|介绍|简介|身份|职业|定位|性格|备注|关系|称呼)/;
+const INVALID_PERSON_NAME_RE = /^(无|暂无|未填写|待补充|待定|未知|空|none|null|n\/a|-+|—+)$/i;
+
+function isInvalidPersonName(name) {
+    const text = String(name || '').trim();
+    return !text || INVALID_PERSON_NAME_RE.test(text);
+}
 
 /**
  * Directly extracts structured character records carrying `imagePrompt` from
@@ -750,7 +898,7 @@ export function extractDirectDatabaseCharacters(tables = []) {
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
             const obj = getRowObject(table, rowIndex);
             const name = pickField(obj, NAME_HEADER_RE);
-            if (!name) continue;
+            if (isInvalidPersonName(name)) continue;
             const key = name.trim().toLowerCase();
             const nsfwPrompt = pickField(obj, IMAGE_PROMPT_HEADER_RE);
             const fields = {};
@@ -776,7 +924,7 @@ export function extractDirectDatabaseCharacters(tables = []) {
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
             const obj = getRowObject(table, rowIndex);
             const name = pickField(obj, PERSON_NAME_HEADER_RE);
-            if (!name) continue;
+            if (isInvalidPersonName(name)) continue;
             const key = name.trim().toLowerCase();
             const genderRaw = pickField(obj, GENDER_HEADER_RE);
             const gender = normalizeGenderValue(genderRaw);
@@ -824,27 +972,35 @@ const LOCATION_NAME_HEADER_RE = /(地点名称|地名|场景名|名称|name)/i;
 const NSFW_BODY_HEADER_RE = /(身高|体重|三围|罩杯|身材|特异性征)/;
 
 /**
- * Double-checks that a table is a real character info table:
- *  - rejects negative / draw-asset / present-cast / world-map tables;
+ * Structure-first character table detection:
+ *  - hard rejects draw-asset / pure non-human / present-cast / world-map / NSFW-only tables;
  *  - requires a legal person-name column (PERSON_NAME_HEADER_RE);
- *  - requires at least one trait column (gender / appearance / summary / image prompt);
- *  - requires either a character-table name or header-level appearance/gender/prompt signal.
+ *  - Track A: any table name with person-name + appearance/image-prompt columns;
+ *  - Track B: character-table-like name + at least one trait column
+ *    (gender / summary / appearance / image prompt), rejecting pure relation tables.
  */
 export function isCharacterInfoTable(table) {
     if (!table || typeof table !== 'object') return false;
     const tName = String(table.name || '');
     const tId = String(table.id || '');
     if (DRAW_ASSET_TABLE_RE.test(tName) || DRAW_ASSET_TABLE_RE.test(tId)) return false;
-    if (TABLE_NEGATIVE_NAME_RE.test(tName)) return false;
-    if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) return false;
+    if (TABLE_HARD_NEGATIVE_NAME_RE.test(tName)) return false;
     if (PRESENT_CHAR_TABLE_RE.test(tName) || WORLD_MAP_TABLE_RE.test(tName)) return false;
     const headers = (Array.isArray(table.headers) ? table.headers : []).map((h) => String(h || ''));
-    if (!headers.some((h) => PERSON_NAME_HEADER_RE.test(h))) return false;
-    const hasTrait = headers.some((h) => GENDER_HEADER_RE.test(h) || APPEARANCE_HEADER_RE.test(h) || SUMMARY_HEADER_RE.test(h) || IMAGE_PROMPT_HEADER_RE.test(h));
-    if (!hasTrait) return false;
-    const nameSignal = DIRECT_CHAR_TABLE_RE.test(tName);
-    const headerSignal = headers.some((h) => APPEARANCE_HEADER_RE.test(h) || GENDER_HEADER_RE.test(h) || IMAGE_PROMPT_HEADER_RE.test(h));
-    return Boolean(nameSignal || headerSignal);
+    const hasPersonName = headers.some((h) => PERSON_NAME_HEADER_RE.test(h) && !NON_PERSON_NAME_HEADER_RE.test(h));
+    if (!hasPersonName) return false;
+    const hasAppearance = headers.some((h) => APPEARANCE_HEADER_RE.test(h));
+    const hasImagePrompt = headers.some((h) => IMAGE_PROMPT_HEADER_RE.test(h));
+    const hasGender = headers.some((h) => GENDER_HEADER_RE.test(h));
+    const hasSummary = headers.some((h) => SUMMARY_HEADER_RE.test(h));
+    const isDirectNsfwOnly = DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName);
+    if (isDirectNsfwOnly && !hasAppearance) return false;
+    // Track A: strong generic signal (any table name).
+    if (hasAppearance || hasImagePrompt) return true;
+    // Track B: character-table-like name + trait column.
+    if (!DIRECT_CHAR_TABLE_RE.test(tName)) return false;
+    if (/(关系表|好感表|好感度表)/i.test(tName) && !(hasSummary || hasGender)) return false;
+    return Boolean(hasGender || hasSummary);
 }
 
 function normalizeAssetType(raw) {
@@ -885,7 +1041,7 @@ export function extractDirectDatabaseAssets(tables = []) {
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
             const obj = getRowObject(table, rowIndex);
             const name = pickField(obj, NAME_HEADER_RE);
-            if (!name) continue;
+            if (isInvalidPersonName(name)) continue;
             const key = name.trim().toLowerCase();
             const bodyParts = [];
             for (const [k, v] of Object.entries(obj)) {
@@ -912,7 +1068,7 @@ export function extractDirectDatabaseAssets(tables = []) {
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
             const obj = getRowObject(table, rowIndex);
             const name = pickField(obj, PERSON_NAME_HEADER_RE);
-            if (!name) continue;
+            if (isInvalidPersonName(name)) continue;
             const key = name.trim().toLowerCase();
             const genderRaw = pickField(obj, GENDER_HEADER_RE);
             const gender = normalizeGenderValue(genderRaw);
@@ -953,7 +1109,7 @@ export function extractDirectDatabaseAssets(tables = []) {
     const addDirectChar = ({ name, prompt, note = '', gender = '', summary = '', sourceTable = '' }) => {
         const cleanName = String(name || '').trim();
         const cleanPrompt = String(prompt || '').trim();
-        if (!cleanName || !cleanPrompt) return;
+        if (isInvalidPersonName(cleanName) || !cleanPrompt) return;
         const key = cleanName.toLowerCase();
         const meta = charMetaByName.get(key);
         const nsfw = nsfwByName.get(key);
@@ -982,7 +1138,7 @@ export function extractDirectDatabaseAssets(tables = []) {
     const addDirectOutfit = ({ name, prompt, characterName = '', note = '', sourceTable = '' }) => {
         const cleanName = String(name || '').trim();
         const cleanPrompt = String(prompt || '').trim();
-        if (!cleanName || !cleanPrompt) return;
+        if (isInvalidPersonName(cleanName) || !cleanPrompt) return;
         const dedupKey = `${cleanName.toLowerCase()}::${String(characterName || '').trim().toLowerCase()}`;
         if (directOutfitSet.has(dedupKey)) return;
         directOutfitSet.add(dedupKey);
@@ -998,7 +1154,7 @@ export function extractDirectDatabaseAssets(tables = []) {
     const addDirectScene = ({ name, prompt, note = '', sourceTable = '' }) => {
         const cleanName = String(name || '').trim();
         const cleanPrompt = String(prompt || '').trim();
-        if (!cleanName || !cleanPrompt) return;
+        if (isInvalidPersonName(cleanName) || !cleanPrompt) return;
         const dedupKey = cleanName.toLowerCase();
         if (directSceneSet.has(dedupKey)) return;
         directSceneSet.add(dedupKey);

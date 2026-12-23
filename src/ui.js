@@ -578,6 +578,7 @@ export class PromptStudioApp {
         // Re-calibrate the active SillyTavern character card every time the
         // workbench opens (covers hosts that miss CHAT_CHANGED).
         this.refreshActiveStCard({ silent: true });
+        this.maybeScheduleDbSyncForCurrentCard?.(300);
         // Mobile always starts with the presets sidebar collapsed so the
         // editor owns the full viewport; desktop keeps its saved preference.
         this.mobileSidebarOpen = false;
@@ -901,12 +902,20 @@ export class PromptStudioApp {
     }
 
     applyTheme() {
-        if (!this.root) return;
         const theme = this.uiState().theme === 'light' ? 'light' : 'dark';
-        this.root.classList.toggle('cps-theme-light', theme === 'light');
-        document.body.classList.toggle('cps-light-theme', theme === 'light');
-        const icon = this.root.querySelector('#cps-theme-icon');
-        if (icon) icon.className = theme === 'light' ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
+        const changed = this._lastAppliedTheme !== undefined && this._lastAppliedTheme !== theme;
+        this._lastAppliedTheme = theme;
+        if (this.root) {
+            this.root.classList.toggle('cps-theme-light', theme === 'light');
+            const icon = this.root.querySelector('#cps-theme-icon');
+            if (icon) icon.className = theme === 'light' ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
+        }
+        if (typeof document !== 'undefined' && document.body) {
+            document.body.classList.toggle('cps-light-theme', theme === 'light');
+        }
+        if (changed && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            try { window.dispatchEvent(new CustomEvent('cps:theme-changed', { detail: { theme } })); } catch {}
+        }
     }
 
     isMobileViewport() {
@@ -999,12 +1008,16 @@ export class PromptStudioApp {
         const shell = this.root.querySelector('#cps-shell');
         if (!shell) return;
         const tab = ui.activeTab === 'settings' ? 'settings' : ui.activeTab === 'wardrobe' ? 'wardrobe' : 'workbench';
+        const isWorkbench = tab === 'workbench';
+        if (!isWorkbench && this.mobileSidebarOpen) {
+            this.mobileSidebarOpen = false;
+        }
         shell.dataset.tab = tab;
         const mobile = this.isMobileViewport();
         const sidebarCollapsed = mobile ? !this.mobileSidebarOpen : Boolean(ui.sidebarCollapsed);
         shell.classList.toggle('is-mobile-viewport', mobile);
         shell.classList.toggle('is-sidebar-collapsed', sidebarCollapsed);
-        shell.classList.toggle('is-sidebar-drawer-open', mobile && this.mobileSidebarOpen);
+        shell.classList.toggle('is-sidebar-drawer-open', isWorkbench && mobile && this.mobileSidebarOpen);
         shell.classList.toggle('is-library-collapsed', Boolean(ui.libraryCollapsed));
         shell.classList.toggle('is-preview-collapsed', Boolean(ui.previewCollapsed));
         const sidebarToggle = shell.querySelector('#cps-sidebar-toggle i');
@@ -1013,6 +1026,7 @@ export class PromptStudioApp {
         }
         const sidebarToggleBtn = shell.querySelector('#cps-sidebar-toggle');
         if (sidebarToggleBtn) {
+            sidebarToggleBtn.hidden = !isWorkbench;
             sidebarToggleBtn.title = mobile
                 ? (this.mobileSidebarOpen ? '收起提示词预设抽屉' : '展开提示词预设抽屉')
                 : '收起/展开预设栏';
@@ -1061,6 +1075,7 @@ export class PromptStudioApp {
         if (target === 'settings') {
             this.renderSettings({ preserveScroll: false });
         } else if (target === 'wardrobe') {
+            this.maybeScheduleDbSyncForCurrentCard?.(300);
             // Entering the wardrobe on a phone always starts with the quick
             // workbench collapsed into the slim bottom bar.
             const rootEl = this.root?.querySelector('#cps-wardrobe-root');
@@ -2695,6 +2710,7 @@ export class PromptStudioApp {
                 return;
             }
             case 'toggle-sidebar': {
+                if (this.uiState().activeTab !== 'workbench') return;
                 if (this.isMobileViewport()) {
                     this.mobileSidebarOpen = !this.mobileSidebarOpen;
                     this.applyShellState();
@@ -2953,6 +2969,15 @@ export class PromptStudioApp {
                 return this.wardrobeBundleWriteFlow(el.dataset.mode === 'replace' ? 'replace' : 'append');
             case 'wardrobe-bundle-clear':
                 return this.clearAllWardrobeSelections();
+            case 'assets-selection-clear': {
+                this.mixOutfitIds?.clear?.();
+                for (const k of ['outfitCombo', 'pose', 'scene', 'fullCombo']) {
+                    this.presetSelectedSet(k).clear();
+                }
+                this.renderWardrobe();
+                this.renderQuickWorkbench?.();
+                return;
+            }
             case 'preset-select-toggle': {
                 const kind = el.dataset.kind || '';
                 const id = el.dataset.id || '';
@@ -3092,6 +3117,11 @@ export class PromptStudioApp {
                 return;
             case 'module-import':
                 return this.openModuleImportDialog?.(el.dataset.module || '');
+            case 'wardrobe-all-export':
+                this.openWardrobeAllExportDialog?.();
+                return;
+            case 'wardrobe-all-import':
+                return this.openWardrobeAllImportDialog?.();
             case 'character-gender-filter': {
                 setUiState({ characterGenderFilter: el.dataset.value || 'all' });
                 this.renderWardrobe();
@@ -3868,9 +3898,9 @@ export class PromptStudioApp {
     /* Profile management                                                  */
     /* ------------------------------------------------------------------ */
 
-    async switchProfile(profileId) {
+    async switchProfile(profileId, { silent = false } = {}) {
         if (!profileId || profileId === this.currentProfile()?.id) return true;
-        if (this.workflowDirty) {
+        if (this.workflowDirty && !silent) {
             const confirmed = await confirmDialog({
                 title: '工作流未保存',
                 message: '切换配置档案会丢失当前工作流 JSON 的未保存修改。继续切换？',
@@ -3889,7 +3919,10 @@ export class PromptStudioApp {
         this.updateFixedTriggerBadge();
         this.updateQuickWorkbenchStatus?.();
         this.updateQuickDockSeedButton?.();
-        toast(`已切换到「${profile.name}」。`, 'success');
+        if (!silent) toast(`已切换到「${profile.name}」。`, 'success');
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            try { window.dispatchEvent(new CustomEvent('cps:profile-changed', { detail: { activeProfileId: profile.id, activeProfileName: profile.name } })); } catch {}
+        }
         return true;
     }
 

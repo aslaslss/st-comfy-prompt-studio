@@ -15,6 +15,8 @@ import {
     restoreDatabaseBackup,
     buildModuleExportPayload,
     validateModuleExportPayload,
+    buildWardrobeBundlePayload,
+    validateWardrobeBundlePayload,
     mergeModuleRecordsByName,
     restoreBlobFields,
     CHARACTER_BLOB_FIELDS,
@@ -60,6 +62,15 @@ const MODULE_META = Object.freeze({
     fullCombos: { label: '完整搭配预设', filePrefix: 'CPS_full_combos', hasImages: true },
     atKeywords: { label: '@自定义快捷词库', filePrefix: 'CPS_at_keywords', hasImages: false },
 });
+
+const WARDROBE_BUNDLE_META = Object.freeze([
+    { key: 'characters', label: '角色预设', unit: '条' },
+    { key: 'outfits', label: '服装单品', unit: '件' },
+    { key: 'outfitCombos', label: '服装搭配', unit: '套' },
+    { key: 'posePresets', label: '表情动作', unit: '条' },
+    { key: 'scenePresets', label: '场景预设', unit: '条' },
+    { key: 'fullCombos', label: '完整搭配', unit: '套' },
+]);
 
 function sanitizeSettingsApiKeys(settingsCopy) {
     if (!settingsCopy || typeof settingsCopy !== 'object') return settingsCopy;
@@ -549,6 +560,246 @@ export const backupMethods = {
                 toast(`导入完成：新增 ${added} 条、覆盖 ${overwritten} 条、跳过重复 ${skipped} 条。`, 'success');
             } catch (error) {
                 this.reportError(error, `导入 ${meta.label} 失败`);
+            } finally {
+                run.disabled = false;
+            }
+        });
+        footer.append(cancel, run);
+        modal.footer.appendChild(footer);
+        modal.footer.hidden = false;
+    },
+
+    /* ---- All-in-one wardrobe preset bundle export / import ---- */
+
+    openWardrobeAllExportDialog() {
+        const source = {
+            characters: this.characters || [],
+            outfits: this.outfits || [],
+            outfitCombos: this.outfitCombos || [],
+            posePresets: this.posePresets || [],
+            scenePresets: this.scenePresets || [],
+            fullCombos: this.fullCombos || [],
+        };
+        const counts = Object.fromEntries(WARDROBE_BUNDLE_META.map((m) => [m.key, source[m.key].length]));
+        const totalAll = Object.values(counts).reduce((sum, n) => sum + n, 0);
+        if (!totalAll) {
+            toast('当前没有任何可导出的预设数据。', 'info');
+            return;
+        }
+        const selected = new Set(WARDROBE_BUNDLE_META.map((m) => m.key));
+        let includeImages = false;
+        const modal = this.openAppDialog({
+            title: '一键导出全部预设 JSON',
+            subtitle: '一次覆盖全部 6 类预设：角色预设 + 服装单品 + 服装搭配 + 表情动作 + 场景预设 + 完整搭配（默认全选）。',
+            body: `
+                <div class="cps-export-options">
+                    <div class="cps-wardrobe-bundle-grid">
+                        ${WARDROBE_BUNDLE_META.map((m) => `<label class="cps-check"><input type="checkbox" data-bundle-module="${m.key}" ${checkbox(selected.has(m.key))}><span>${m.label} (${counts[m.key]})</span></label>`).join('')}
+                    </div>
+                    <label class="cps-check"><input type="checkbox" id="cps-bundle-exp-img"><span>携带封面图（转为 Base64，体积较大）</span></label>
+                    <p class="cps-note">导出的 JSON 可通过「导入全部」一键恢复，同时向下兼容旧版单模块 JSON 导入。</p>
+                </div>`,
+        });
+        modal.body.addEventListener('change', (e) => {
+            const key = e.target?.dataset?.bundleModule;
+            if (key) {
+                if (e.target.checked) selected.add(key);
+                else selected.delete(key);
+            }
+            if (e.target?.id === 'cps-bundle-exp-img') includeImages = e.target.checked;
+        });
+        const footer = document.createElement('div');
+        footer.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const run = document.createElement('button');
+        run.type = 'button';
+        run.className = 'cps-btn cps-btn-primary';
+        run.innerHTML = '<i class="fa-solid fa-file-export"></i>一键导出 JSON';
+        run.addEventListener('click', async () => {
+            const modules = WARDROBE_BUNDLE_META.map((m) => m.key).filter((key) => selected.has(key));
+            if (!modules.length) {
+                toast('请至少勾选一类要导出的预设。', 'info');
+                return;
+            }
+            run.disabled = true;
+            try {
+                const payload = await buildWardrobeBundlePayload(source, { includeImages, modules });
+                const total = modules.reduce((sum, key) => sum + (payload.counts[key] || 0), 0);
+                if (!total) {
+                    toast('所选分类当前没有数据可导出。', 'info');
+                    modal.close();
+                    return;
+                }
+                const text = JSON.stringify(payload, null, 2);
+                const kb = (text.length / 1024).toFixed(1);
+                downloadBlob(
+                    `ComfyPromptStudio_presets_all_${new Date().toISOString().slice(0, 10)}.json`,
+                    new Blob([text], { type: 'application/json;charset=utf-8' }),
+                );
+                modal.close();
+                const summary = WARDROBE_BUNDLE_META
+                    .filter((m) => modules.includes(m.key))
+                    .map((m) => `${m.label} ${payload.counts[m.key] || 0}`)
+                    .join('、');
+                toast(`已一键导出全部预设（共 ${total} 条 · ${kb} KB${includeImages ? ' · 含封面图' : ''}）：${summary}。`, 'success');
+            } catch (error) {
+                this.reportError(error, '一键导出全部预设失败');
+            } finally {
+                run.disabled = false;
+            }
+        });
+        footer.append(cancel, run);
+        modal.footer.appendChild(footer);
+        modal.footer.hidden = false;
+    },
+
+    async openWardrobeAllImportDialog() {
+        const file = await pickFile({ accept: '.json,application/json' });
+        if (!file) return;
+        let parsed;
+        try {
+            parsed = JSON.parse(await file.text());
+        } catch (error) {
+            this.reportError(new Error(`JSON 解析失败：${error.message}`), '一键导入全部预设失败');
+            return;
+        }
+        let validated;
+        try {
+            validated = validateWardrobeBundlePayload(parsed);
+        } catch (error) {
+            toast(error.message || '预设 JSON 校验失败。', 'error');
+            return;
+        }
+        const totalIncoming = Object.values(validated.counts).reduce((sum, n) => sum + n, 0);
+        if (!totalIncoming) {
+            toast('导入文件中没有有效条目。', 'info');
+            return;
+        }
+        let strategy = 'skip';
+        const legacyNote = validated.isLegacySingleModule
+            ? `<p class="cps-note">检测到旧版单模块 JSON（${MODULE_META[validated.moduleKey]?.label || validated.moduleKey}），已自动兼容合并到对应分类。</p>`
+            : '';
+        const modal = this.openAppDialog({
+            title: '一键导入全部预设',
+            subtitle: `已识别 ${totalIncoming} 条记录${validated.includeImages ? '（含封面图）' : '（纯文本）'}，同时兼容新版一键全量包与旧版单模块 JSON。`,
+            body: `
+                <div class="cps-export-options">
+                    <div class="cps-wardrobe-bundle-grid">
+                        ${WARDROBE_BUNDLE_META.map((m) => `<span class="cps-wardrobe-bundle-count ${validated.counts[m.key] ? 'has-data' : ''}">${m.label} (${validated.counts[m.key]})</span>`).join('')}
+                    </div>
+                    <label class="cps-check"><input type="radio" name="cps-bundle-imp-strategy" value="skip" checked><span>跳过同名重复（默认 · 保护已有数据）</span></label>
+                    <label class="cps-check"><input type="radio" name="cps-bundle-imp-strategy" value="overwrite"><span>同名覆盖更新（以导入文件替换同名条目）</span></label>
+                    ${legacyNote}
+                </div>`,
+        });
+        modal.body.addEventListener('change', (e) => {
+            if (e.target?.name === 'cps-bundle-imp-strategy') strategy = e.target.value;
+        });
+        const footer = document.createElement('div');
+        footer.className = 'cps-form-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'cps-btn cps-btn-ghost';
+        cancel.textContent = '取消';
+        cancel.addEventListener('click', () => modal.close());
+        const run = document.createElement('button');
+        run.type = 'button';
+        run.className = 'cps-btn cps-btn-primary';
+        run.innerHTML = '<i class="fa-solid fa-file-import"></i>开始导入';
+        run.addEventListener('click', async () => {
+            run.disabled = true;
+            try {
+                const totals = { added: 0, overwritten: 0, skipped: 0 };
+                const tally = (res) => {
+                    totals.added += res.added || 0;
+                    totals.overwritten += res.overwritten || 0;
+                    totals.skipped += res.skipped || 0;
+                };
+                const data = validated.data;
+                if (data.characters.length) {
+                    const restored = [];
+                    for (const raw of data.characters) {
+                        const rec = normalizeCharacter(await restoreBlobFields(raw, CHARACTER_BLOB_FIELDS));
+                        await ensureThumbBlob(rec, 'coverBlob', 'coverThumbBlob');
+                        restored.push(rec);
+                    }
+                    const res = mergeModuleRecordsByName(this.characters || [], restored, { strategy, keyField: 'name', normalize: normalizeCharacter });
+                    if (res.toSave.length) await saveCharacters(res.toSave);
+                    tally(res);
+                    this.characters = await getCharacters();
+                }
+                if (data.outfits.length) {
+                    const restored = [];
+                    for (const raw of data.outfits) {
+                        const rec = normalizeOutfit(await restoreBlobFields(raw, OUTFIT_BLOB_FIELDS));
+                        await ensureThumbBlob(rec, 'previewBlob', 'previewThumbBlob');
+                        restored.push(rec);
+                    }
+                    const res = mergeModuleRecordsByName(this.outfits || [], restored, { strategy, keyField: 'name', normalize: normalizeOutfit });
+                    if (res.toSave.length) await saveOutfits(res.toSave);
+                    tally(res);
+                    this.outfits = await getOutfits();
+                }
+                if (data.outfitCombos.length) {
+                    const restored = [];
+                    for (const raw of data.outfitCombos) {
+                        const rec = normalizeOutfitCombo(await restoreBlobFields(raw, COMBO_BLOB_FIELDS));
+                        await ensureThumbBlob(rec, 'coverBlob', 'coverThumbBlob');
+                        restored.push(rec);
+                    }
+                    const res = mergeModuleRecordsByName(this.outfitCombos || [], restored, { strategy, keyField: 'name', normalize: normalizeOutfitCombo });
+                    for (const rec of res.toSave) await saveOutfitCombo(rec);
+                    tally(res);
+                    this.outfitCombos = await getOutfitCombos();
+                }
+                if (data.posePresets.length) {
+                    const restored = [];
+                    for (const raw of data.posePresets) {
+                        const rec = normalizePosePreset(await restoreBlobFields(raw, COMBO_BLOB_FIELDS));
+                        await ensureThumbBlob(rec, 'coverBlob', 'coverThumbBlob');
+                        restored.push(rec);
+                    }
+                    const res = mergeModuleRecordsByName(this.posePresets || [], restored, { strategy, keyField: 'name', normalize: normalizePosePreset });
+                    for (const rec of res.toSave) await savePosePreset(rec);
+                    tally(res);
+                    this.posePresets = await getPosePresets();
+                }
+                if (data.scenePresets.length) {
+                    const restored = [];
+                    for (const raw of data.scenePresets) {
+                        const rec = normalizeScenePreset(await restoreBlobFields(raw, COMBO_BLOB_FIELDS));
+                        await ensureThumbBlob(rec, 'coverBlob', 'coverThumbBlob');
+                        restored.push(rec);
+                    }
+                    const res = mergeModuleRecordsByName(this.scenePresets || [], restored, { strategy, keyField: 'name', normalize: normalizeScenePreset });
+                    for (const rec of res.toSave) await saveScenePreset(rec);
+                    tally(res);
+                    this.scenePresets = await getScenePresets();
+                }
+                if (data.fullCombos.length) {
+                    const restored = [];
+                    for (const raw of data.fullCombos) {
+                        const rec = normalizeFullCombo(await restoreBlobFields(raw, COMBO_BLOB_FIELDS));
+                        await ensureThumbBlob(rec, 'coverBlob', 'coverThumbBlob');
+                        restored.push(rec);
+                    }
+                    const res = mergeModuleRecordsByName(this.fullCombos || [], restored, { strategy, keyField: 'name', normalize: normalizeFullCombo });
+                    for (const rec of res.toSave) await saveFullCombo(rec);
+                    tally(res);
+                    this.fullCombos = await getFullCombos();
+                }
+                this.invalidateAtIndex?.();
+                modal.close();
+                this.renderWardrobe?.();
+                this.renderSidebar?.();
+                this.renderAtHitBar?.();
+                toast(`导入完成：新增 ${totals.added} 条、覆盖 ${totals.overwritten} 条、跳过重复 ${totals.skipped} 条。`, 'success');
+            } catch (error) {
+                this.reportError(error, '一键导入全部预设失败');
             } finally {
                 run.disabled = false;
             }

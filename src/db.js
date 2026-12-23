@@ -1121,11 +1121,154 @@ export function validateModuleExportPayload(moduleKey, parsed) {
     return { items: parsed.items };
 }
 
+export const WARDROBE_BUNDLE_EXPORT_TYPE = 'cps-wardrobe-bundle';
+
+export const WARDROBE_BUNDLE_MODULE_KEYS = Object.freeze([
+    'characters',
+    'outfits',
+    'outfitCombos',
+    'posePresets',
+    'scenePresets',
+    'fullCombos',
+]);
+
+/**
+ * Builds a single all-in-one JSON-safe payload covering all 6 wardrobe preset categories.
+ * `modules` may restrict which categories are serialized (defaults to all 6).
+ */
+export async function buildWardrobeBundlePayload(source = {}, { includeImages = false, modules = null } = {}) {
+    const wanted = Array.isArray(modules) && modules.length
+        ? new Set(modules)
+        : (modules instanceof Set && modules.size ? modules : null);
+    const pick = (key) => !wanted || wanted.has(key);
+    const src = source && typeof source === 'object' ? source : {};
+    const toList = (value) => (Array.isArray(value) ? value : []);
+
+    const characters = [];
+    if (pick('characters')) {
+        for (const record of toList(src.characters)) {
+            characters.push(await serializeBlobFields(normalizeCharacter(record), CHARACTER_BLOB_FIELDS, { includeImages }));
+        }
+    }
+    const outfits = [];
+    if (pick('outfits')) {
+        for (const record of toList(src.outfits)) {
+            outfits.push(await serializeBlobFields(normalizeOutfit(record), OUTFIT_BLOB_FIELDS, { includeImages }));
+        }
+    }
+    const outfitCombos = [];
+    if (pick('outfitCombos')) {
+        for (const record of toList(src.outfitCombos)) {
+            outfitCombos.push(await serializeBlobFields(normalizeOutfitCombo(record), COMBO_BLOB_FIELDS, { includeImages }));
+        }
+    }
+    const posePresets = [];
+    if (pick('posePresets')) {
+        for (const record of toList(src.posePresets)) {
+            posePresets.push(await serializeBlobFields(normalizePosePreset(record), COMBO_BLOB_FIELDS, { includeImages }));
+        }
+    }
+    const scenePresets = [];
+    if (pick('scenePresets')) {
+        for (const record of toList(src.scenePresets)) {
+            scenePresets.push(await serializeBlobFields(normalizeScenePreset(record), COMBO_BLOB_FIELDS, { includeImages }));
+        }
+    }
+    const fullCombos = [];
+    if (pick('fullCombos')) {
+        for (const record of toList(src.fullCombos)) {
+            fullCombos.push(await serializeBlobFields(normalizeFullCombo(record), COMBO_BLOB_FIELDS, { includeImages }));
+        }
+    }
+    const data = { characters, outfits, outfitCombos, posePresets, scenePresets, fullCombos };
+    const counts = {};
+    for (const key of WARDROBE_BUNDLE_MODULE_KEYS) counts[key] = data[key].length;
+    return {
+        schemaVersion: 1,
+        cpsExportType: WARDROBE_BUNDLE_EXPORT_TYPE,
+        includeImages: Boolean(includeImages),
+        exportedAt: new Date().toISOString(),
+        counts,
+        data,
+    };
+}
+
+/**
+ * Validates an all-in-one wardrobe preset bundle, while also accepting legacy
+ * single-module JSON files (cps-module-characters / outfits / poses / scenes / full-combos).
+ */
+export function validateWardrobeBundlePayload(parsed) {
+    if (!parsed || typeof parsed !== 'object') {
+        throw new Error('JSON 格式不正确：根节点必须是对象。');
+    }
+    const toList = (value) => (Array.isArray(value) ? value : []);
+    const summarize = (data) => {
+        const counts = {};
+        for (const key of WARDROBE_BUNDLE_MODULE_KEYS) counts[key] = data[key].length;
+        return counts;
+    };
+    if (parsed.cpsExportType === WARDROBE_BUNDLE_EXPORT_TYPE) {
+        const src = parsed.data && typeof parsed.data === 'object' ? parsed.data : {};
+        const data = {
+            characters: toList(src.characters),
+            outfits: toList(src.outfits),
+            outfitCombos: toList(src.outfitCombos),
+            posePresets: toList(src.posePresets),
+            scenePresets: toList(src.scenePresets),
+            fullCombos: toList(src.fullCombos),
+        };
+        return {
+            isLegacySingleModule: false,
+            moduleKey: '',
+            includeImages: Boolean(parsed.includeImages),
+            data,
+            counts: summarize(data),
+        };
+    }
+    const legacyMap = {
+        [MODULE_EXPORT_TYPES.characters]: 'characters',
+        [MODULE_EXPORT_TYPES.outfits]: 'outfits',
+        [MODULE_EXPORT_TYPES.poses]: 'poses',
+        [MODULE_EXPORT_TYPES.scenes]: 'scenes',
+        [MODULE_EXPORT_TYPES.fullCombos]: 'fullCombos',
+    };
+    const moduleKey = legacyMap[String(parsed.cpsExportType || '')];
+    if (!moduleKey) {
+        throw new Error(`无法识别的预设文件格式：${parsed.cpsExportType || '未知格式'}。请选择「导出全部」生成的 JSON，或旧版单模块 JSON。`);
+    }
+    const data = {
+        characters: [],
+        outfits: [],
+        outfitCombos: [],
+        posePresets: [],
+        scenePresets: [],
+        fullCombos: [],
+    };
+    if (moduleKey === 'characters') {
+        data.characters = toList(parsed.items);
+    } else if (moduleKey === 'outfits') {
+        data.outfits = Array.isArray(parsed.outfits) ? parsed.outfits : toList(parsed.items);
+        data.outfitCombos = toList(parsed.outfitCombos);
+    } else if (moduleKey === 'poses') {
+        data.posePresets = toList(parsed.items);
+    } else if (moduleKey === 'scenes') {
+        data.scenePresets = toList(parsed.items);
+    } else if (moduleKey === 'fullCombos') {
+        data.fullCombos = toList(parsed.items);
+    }
+    return {
+        isLegacySingleModule: true,
+        moduleKey,
+        includeImages: Boolean(parsed.includeImages),
+        data,
+        counts: summarize(data),
+    };
+}
+
 /**
  * Pure merge helper for modular import with skip / overwrite by name (case-insensitive).
  */
-export function mergeModuleRecordsByName(existingList, incomingList, { strategy = 'skip', keyField = 'name', normalize = (x) => x } = {}) {
-    const existingByKey = new Map();
+export function mergeModuleRecordsByName(existingList, incomingList, { strategy = 'skip', keyField = 'name', normalize = (x) => x } = {}) {    const existingByKey = new Map();
     for (const item of existingList || []) {
         const key = String(item?.[keyField] || '').trim().toLowerCase();
         if (key) existingByKey.set(key, item);
@@ -1144,9 +1287,40 @@ export function mergeModuleRecordsByName(existingList, incomingList, { strategy 
         const hit = existingByKey.get(key);
         if (hit) {
             if (strategy === 'overwrite') {
+                // Non-destructive overwrite: importing a text-only JSON must never wipe
+                // local cover/preview images, character LoRAs or card bindings.
+                const keepFields = {};
+                for (const field of ['coverBlob', 'coverThumbBlob', 'previewBlob', 'previewThumbBlob']) {
+                    if ((norm[field] === null || norm[field] === undefined) && hit[field] !== undefined) {
+                        keepFields[field] = hit[field];
+                    }
+                }
+                if (norm.coverBlob == null && norm.coverThumbBlob == null && hit.coverHistoryId !== undefined) {
+                    keepFields.coverHistoryId = hit.coverHistoryId;
+                }
+                if (norm.previewBlob == null && norm.previewThumbBlob == null && hit.previewHistoryId !== undefined) {
+                    keepFields.previewHistoryId = hit.previewHistoryId;
+                }
+                const isCharacterRecord = Object.prototype.hasOwnProperty.call(hit, 'boundLoras')
+                    || Object.prototype.hasOwnProperty.call(norm, 'boundLoras');
+                if (isCharacterRecord) {
+                    const normLoras = Array.isArray(norm.boundLoras) ? norm.boundLoras : [];
+                    const hitLoras = Array.isArray(hit.boundLoras) ? hit.boundLoras : [];
+                    if (!normLoras.length && hitLoras.length) {
+                        keepFields.boundLoras = hit.boundLoras;
+                        if (hit.autoApplyBoundLoras !== undefined) {
+                            keepFields.autoApplyBoundLoras = hit.autoApplyBoundLoras;
+                        }
+                    }
+                    if (!String(norm.boundCardKey || '').trim() && String(hit.boundCardKey || '').trim()) {
+                        keepFields.boundCardKey = hit.boundCardKey;
+                        if (hit.boundCardName !== undefined) keepFields.boundCardName = hit.boundCardName;
+                    }
+                }
                 const merged = normalize({
                     ...hit,
                     ...norm,
+                    ...keepFields,
                     id: hit.id,
                     createdAt: hit.createdAt || norm.createdAt,
                     updatedAt: Date.now(),

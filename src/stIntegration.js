@@ -1993,6 +1993,66 @@ export async function aiComposeTags({ chatCount = 6, libraryTags = [], currentTa
  *
  * @returns {Promise<{sceneSummary:string, characters:object[], scenePrompt:string, raw:string, messages:object[], excerpt:string, characterName:string}>}
  */
+/**
+ * Safely reads live structured story context exposed by companion statusbar
+ * extensions (`__ubStoryContextSnapshot()`). Returns null when absent or invalid.
+ */
+export function readCompanionStoryContext(win = globalThis) {
+    let raw = null;
+    try {
+        if (typeof win?.__ubStoryContextSnapshot === 'function') {
+            raw = win.__ubStoryContextSnapshot();
+        } else if (win?.parent && win.parent !== win && typeof win.parent.__ubStoryContextSnapshot === 'function') {
+            raw = win.parent.__ubStoryContextSnapshot();
+        }
+    } catch {
+        return null;
+    }
+    if (!raw || typeof raw !== 'object') return null;
+    const cleanStr = (v, max = 160) => String(v ?? '').trim().slice(0, max);
+    const location = cleanStr(raw.location);
+    const weather = cleanStr(raw.weather);
+    const timeOfDay = cleanStr(raw.timeOfDay);
+    const season = cleanStr(raw.season);
+    const isLewd = typeof raw.isLewd === 'boolean' ? raw.isLewd : null;
+    const selectedPlays = Array.isArray(raw.selectedPlays)
+        ? raw.selectedPlays.map((p) => cleanStr(p, 80)).filter(Boolean).slice(0, 20)
+        : [];
+    const presentCharacters = Array.isArray(raw.presentCharacters)
+        ? raw.presentCharacters
+            .map((c) => {
+                if (typeof c === 'string') {
+                    const name = cleanStr(c, 80);
+                    return name ? { name, emotion: '', status: '', clothing: '', pregnancyStage: '' } : null;
+                }
+                if (!c || typeof c !== 'object') return null;
+                const name = cleanStr(c.name, 80);
+                if (!name) return null;
+                return {
+                    name,
+                    emotion: cleanStr(c.emotion, 60),
+                    status: cleanStr(c.status, 100),
+                    clothing: cleanStr(c.clothing, 200),
+                    pregnancyStage: cleanStr(c.pregnancyStage, 60),
+                };
+            })
+            .filter(Boolean)
+            .slice(0, 12)
+        : [];
+    if (!location && !weather && !timeOfDay && !season && isLewd === null && !selectedPlays.length && !presentCharacters.length) {
+        return null;
+    }
+    return {
+        location,
+        weather,
+        timeOfDay,
+        season,
+        isLewd,
+        selectedPlays,
+        presentCharacters,
+    };
+}
+
 export async function generateStoryPrompt({
     chatCount = 6,
     style = 'moss',
@@ -2002,6 +2062,7 @@ export async function generateStoryPrompt({
     allowAllCharacters = false,
     config = null,
     hooks = null,
+    companionContext = undefined,
 } = {}) {
     const { excerpt, messages, characterName } = getRecentChatExcerpt(chatCount);
     if (!excerpt) {
@@ -2010,6 +2071,9 @@ export async function generateStoryPrompt({
             hint: '请先在 SillyTavern 中打开一段包含对话的聊天记录。',
         });
     }
+    const resolvedCompanion = companionContext === undefined
+        ? readCompanionStoryContext()
+        : companionContext;
     const systemPrompt = buildStoryPromptSystemPrompt({ style, allowAllCharacters });
     const userPrompt = buildStoryPromptUserPrompt({
         excerpt,
@@ -2018,6 +2082,7 @@ export async function generateStoryPrompt({
         extra,
         characterName,
         style,
+        companionContext: resolvedCompanion,
     });
     const raw = await requestAiCompletion({
         systemPrompt,

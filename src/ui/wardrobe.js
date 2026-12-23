@@ -208,6 +208,9 @@ export const wardrobeMethods = {
         const changed = String(prev.cardKey || '') !== String(info.cardKey || '');
         if (changed) {
             this._wardrobeDirty = true;
+            if (getDbSyncSettings().enabled) {
+                this.scheduleDbAssetSync?.(500);
+            }
             const session = this.extractSession;
             if (session && !session.running && !session.preview) {
                 session.wiEntries = [];
@@ -836,6 +839,20 @@ export const wardrobeMethods = {
             if (!existing) setUiState({ activeCharacterId: record.id });
             await this.reloadWardrobeData();
             this.renderWardrobe();
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                try {
+                    window.dispatchEvent(new CustomEvent('cps:presets-changed', {
+                        detail: {
+                            kind: 'character',
+                            id: record.id,
+                            name: record.name,
+                            appearance: record.appearance || '',
+                            style: record.style || 'moss',
+                            action: existing ? 'updated' : 'created',
+                        },
+                    }));
+                } catch {}
+            }
             modal.close();
             toast(existing ? '角色已更新。' : `角色「${record.name}」已保存。`, 'success');
         });
@@ -1290,6 +1307,9 @@ export const wardrobeMethods = {
                     </div>
                     <div class="cps-wardrobe-panel-head-ops">
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm cps-wardrobe-extract-btn" data-action="extract-open" title="从世界书 / 数据库 / Tag 提取预设"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span class="cps-extract-btn-text">提取</span><span class="cps-extract-btn-short">提取</span>${this.extractButtonBadgeHtml ? this.extractButtonBadgeHtml() : ''}</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="dbsync-run-now" title="立即从当前聊天数据库同步角色（0 AI，支持任意角色表模板）"><i class="fa-solid fa-database" aria-hidden="true"></i><span class="cps-btn-full">同步库</span><span class="cps-btn-short">同步</span></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="wardrobe-all-export" title="一键导出全部 6 类预设（角色 / 服装 / 搭配 / 动作 / 场景 / 完整搭配）"><i class="fa-solid fa-file-export" aria-hidden="true"></i><span class="cps-btn-full">导出全部</span><span class="cps-btn-short">导出</span></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="wardrobe-all-import" title="一键导入全部预设包（同时兼容旧版单模块 JSON）"><i class="fa-solid fa-file-import" aria-hidden="true"></i><span class="cps-btn-full">导入全部</span><span class="cps-btn-short">导入</span></button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="wardrobe-toggle-chars" aria-expanded="${charsCollapsed ? 'false' : 'true'}">
                             <i class="fa-solid fa-chevron-${charsCollapsed ? 'down' : 'up'}" aria-hidden="true"></i>${charsCollapsed ? '展开' : '收起'}
                         </button>
@@ -1313,6 +1333,7 @@ export const wardrobeMethods = {
                 </div>
                 ${assetsCollapsed ? '' : `
                     ${this.autoStorySyncWardrobeBarHtml ? this.autoStorySyncWardrobeBarHtml() : ''}
+                    <div id="cps-assets-selection-slot">${this.assetsSelectionTrayHtml()}</div>
                     <div id="cps-wardrobe-body">${assetBodyHtml}</div>`}
             </section>`;
         if (dockEl) {
@@ -1500,8 +1521,6 @@ export const wardrobeMethods = {
                             <div class="cps-wardrobe-tool-actions cps-char-tool-actions">
                                 <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="character-new"><i class="fa-solid fa-plus" aria-hidden="true"></i><span class="cps-btn-full">新建角色</span><span class="cps-btn-short">新建</span></button>
                                 <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="character-smart-classify" title="按角色名、简介与外貌一键本地智能归类族裔（0 AI 耗时）"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span class="cps-btn-full">智能归类</span><span class="cps-btn-short">归类</span></button>
-                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-export" data-module="characters" title="导出角色预设 JSON"><i class="fa-solid fa-file-export" aria-hidden="true"></i><span class="cps-btn-full">导出 JSON</span><span class="cps-btn-short">导出</span></button>
-                                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-import" data-module="characters" title="导入角色预设 JSON"><i class="fa-solid fa-file-import" aria-hidden="true"></i><span class="cps-btn-full">导入 JSON</span><span class="cps-btn-short">导入</span></button>
                                 <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="character-clear" ${clearableCount ? '' : 'disabled'} title="${clearLabel}：仅删除角色预设，不会删除全局衣柜服装与总图库原图"><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span class="cps-btn-full">${clearLabel}</span><span class="cps-btn-short">清空</span></button>
                             </div>
                         </div>
@@ -1600,9 +1619,8 @@ export const wardrobeMethods = {
         ? `<img class="cps-gallery-img" src="${htmlValue(coverUrl)}" alt="${htmlValue(character.name)} 封面" loading="lazy">`
         : `<span class="cps-gallery-placeholder cps-gallery-placeholder-char"><span class="cps-gallery-initial">${htmlValue(initial)}</span></span>`}
                             <span class="cps-gallery-overlay">
-                                ${bottomBadges}
                                 <span class="cps-character-title">
-                                    <b>${htmlValue(character.name)}</b>
+                                    <b>${htmlValue(character.name)}</b>${bottomBadges}
                                 </span>
                                 ${summaryText ? `<span class="cps-character-card-summary">${htmlValue(summaryText)}</span>` : ''}
                             </span>
@@ -1690,29 +1708,26 @@ export const wardrobeMethods = {
                 existing.remove();
             }
         } else if (kind === 'outfit') {
-            const trayHtml = this.outfitMixTrayHtml();
-            const existingTray = this.root.querySelector('#cps-mix-tray');
-            const list = this.root.querySelector('#cps-outfit-closet-list');
-            const previewEl = this.root.querySelector('#cps-mix-preview');
-            const inDetail = Boolean(previewEl?.closest('#cps-character-detail'));
-            const hint = previewEl?.previousElementSibling?.classList?.contains('cps-mix-hint')
-                ? previewEl.previousElementSibling
-                : (list?.previousElementSibling?.classList?.contains('cps-mix-hint') ? list.previousElementSibling : null);
-            if (existingTray) {
-                if (inDetail && !this.mixOutfitIds.size) existingTray.remove();
-                else existingTray.outerHTML = trayHtml;
-            } else if (hint) {
-                hint.outerHTML = trayHtml;
-            } else if (previewEl) {
-                previewEl.insertAdjacentHTML('beforebegin', trayHtml);
-            } else if (list) {
-                list.insertAdjacentHTML('beforebegin', trayHtml);
+            const detailPreview = this.root.querySelector('#cps-character-detail #cps-mix-preview');
+            const previewEls = Array.from(this.root.querySelectorAll('#cps-mix-preview'));
+            if (detailPreview) {
+                const trayHtml = this.outfitMixTrayHtml();
+                const existingTray = this.root.querySelector('#cps-character-detail #cps-mix-tray');
+                const hint = detailPreview.previousElementSibling?.classList?.contains('cps-mix-hint') ? detailPreview.previousElementSibling : null;
+                if (existingTray) {
+                    if (!this.mixOutfitIds.size) existingTray.remove();
+                    else existingTray.outerHTML = trayHtml;
+                } else if (hint) {
+                    hint.outerHTML = trayHtml;
+                } else if (this.mixOutfitIds.size) {
+                    detailPreview.insertAdjacentHTML('beforebegin', trayHtml);
+                }
             }
-            if (previewEl) {
-                const character = inDetail ? this.activeCharacter(this.uiState().activeCharacterId) : null;
+            for (const previewEl of previewEls) {
+                const character = previewEl.closest('#cps-character-detail') ? this.activeCharacter(this.uiState().activeCharacterId) : null;
                 previewEl.outerHTML = this.mixPreviewHtml({ character });
             }
-            const delBtn = this.root.querySelector('[data-action="outfit-delete-selected"]');
+            const delBtn = this.root.querySelector('#cps-wardrobe-body .cps-outfit-delete-selected');
             if (delBtn) {
                 const count = this.mixOutfitIds.size;
                 delBtn.disabled = !count;
@@ -1720,25 +1735,9 @@ export const wardrobeMethods = {
             }
             const detailHeadMeta = this.root.querySelector('#cps-detail-wardrobe .cps-detail-mix .cps-detail-block-head .cps-meta');
             if (detailHeadMeta) detailHeadMeta.textContent = `已选 ${this.mixOutfitIds.size} 件`;
-        } else {
-            const presetKind = String(kind || '');
-            const list = presetKind === 'outfitCombo' ? (this.outfitCombos || [])
-                : presetKind === 'pose' ? (this.posePresets || [])
-                    : presetKind === 'scene' ? (this.scenePresets || [])
-                        : (this.fullCombos || []);
-            const trayHtml = this.presetSelectionTrayHtml(presetKind, list);
-            const grid = this.root.querySelector('#cps-wardrobe-body .cps-preset-visual-grid');
-            if (grid) {
-                const prev = grid.previousElementSibling;
-                const hasTray = Boolean(prev && prev.classList?.contains('cps-preset-select-tray'));
-                if (trayHtml) {
-                    if (hasTray) prev.outerHTML = trayHtml;
-                    else grid.insertAdjacentHTML('beforebegin', trayHtml);
-                } else if (hasTray) {
-                    prev.remove();
-                }
-            }
         }
+        const assetsSlot = this.root.querySelector('#cps-assets-selection-slot');
+        if (assetsSlot) assetsSlot.innerHTML = this.assetsSelectionTrayHtml();
         const bundleSlot = this.root.querySelector('#cps-quick-bundle-slot');
         if (bundleSlot) bundleSlot.innerHTML = this.quickBundleBarHtml();
     },
@@ -2001,8 +2000,6 @@ export const wardrobeMethods = {
                     <div class="cps-wardrobe-tool-actions">
                         ${sourceTab === 'closet' ? `<button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建服装</button>` : ''}
                         ${sourceTab === 'combos' ? `<button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-combo-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建服装搭配</button>` : ''}
-                        ${sourceTab !== 'library' ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-export" data-module="outfits" title="导出服装单品与搭配 JSON"><i class="fa-solid fa-file-export" aria-hidden="true"></i>导出 JSON</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-import" data-module="outfits" title="导入服装单品与搭配 JSON"><i class="fa-solid fa-file-import" aria-hidden="true"></i>导入 JSON</button>` : ''}
                         ${sourceTab === 'closet' ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-smart-classify" title="根据服装名称与提示词一键本地智能归类（含 NSFW / 情趣 识别）"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>一键智能归类</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-outfit-delete-selected" data-action="outfit-delete-selected" ${selectedCount ? '' : 'disabled'} title="删除服装卡片左上角已勾选的服装"><i class="fa-solid fa-square-check" aria-hidden="true"></i>删除选中 (${selectedCount})</button>
                         <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-clear-all" ${this.outfits.length ? '' : 'disabled'} title="清空衣柜：不会影响只读的标签库服饰"><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span class="cps-wardrobe-btn-full">一键清空衣柜</span><span class="cps-wardrobe-btn-short">清空衣柜</span></button>` : ''}
@@ -2078,6 +2075,57 @@ export const wardrobeMethods = {
                     ${recatHtml}
                     <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="preset-batch-delete" data-kind="${htmlValue(kind)}">批量删除 (${selected.length})</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="preset-select-clear" data-kind="${htmlValue(kind)}">清空选择</button>
+                </span>
+            </div>`;
+    },
+
+    assetsSelectionTrayHtml() {
+        const outfitSet = this.mixOutfitIds instanceof Set ? this.mixOutfitIds : new Set();
+        const outfits = (this.outfits || []).filter((o) => outfitSet.has(o.id));
+        const outfitCombos = (this.outfitCombos || []).filter((c) => this.presetSelectedSet('outfitCombo').has(c.id));
+        const poses = (this.posePresets || []).filter((p) => this.presetSelectedSet('pose').has(p.id));
+        const scenes = (this.scenePresets || []).filter((s) => this.presetSelectedSet('scene').has(s.id));
+        const fullCombos = (this.fullCombos || []).filter((f) => this.presetSelectedSet('fullCombo').has(f.id));
+        const total = outfits.length + outfitCombos.length + poses.length + scenes.length + fullCombos.length;
+        if (!total) return '';
+        const capsule = (kindShort, name, attrs) => `<span class="cps-mix-tag"><em class="cps-mix-kind">${kindShort}</em>${htmlValue(name)}<button type="button" ${attrs} title="取消选中" aria-label="取消选中 ${htmlValue(name)}">×</button></span>`;
+        const tagsHtml = [
+            ...outfits.map((o) => capsule('服装', o.name, `data-action="outfit-mix-toggle" data-id="${htmlValue(o.id)}"`)),
+            ...outfitCombos.map((c) => capsule('搭配', c.name, `data-action="preset-select-toggle" data-kind="outfitCombo" data-id="${htmlValue(c.id)}"`)),
+            ...poses.map((p) => capsule('动作', p.name, `data-action="preset-select-toggle" data-kind="pose" data-id="${htmlValue(p.id)}"`)),
+            ...scenes.map((s) => capsule('场景', s.name, `data-action="preset-select-toggle" data-kind="scene" data-id="${htmlValue(s.id)}"`)),
+            ...fullCombos.map((f) => capsule('完整', f.name, `data-action="preset-select-toggle" data-kind="fullCombo" data-id="${htmlValue(f.id)}"`)),
+        ].join('');
+        const ui = this.uiState();
+        const assetTab = ['outfits', 'poses', 'scenes', 'fullCombos'].includes(ui.wardrobeAssetTab) ? ui.wardrobeAssetTab : 'outfits';
+        const outfitSourceTab = ['closet', 'combos', 'library'].includes(ui.outfitSourceTab) ? ui.outfitSourceTab : 'closet';
+        const recatHtml = (kind, defs) => `<span class="cps-batch-recat-group">
+                <select class="cps-input cps-select cps-select-sm cps-batch-cat-select" data-batch-cat-kind="${htmlValue(kind)}" aria-label="选择目标子分类">
+                    ${defs.map((c) => `<option value="${htmlValue(c.id)}">${htmlValue(c.label)}</option>`).join('')}
+                </select>
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="preset-batch-recat" data-kind="${htmlValue(kind)}"><i class="fa-solid fa-tags" aria-hidden="true"></i>改分类</button>
+            </span>`;
+        const presetDeleteBtn = (kind, count) => `<button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="preset-batch-delete" data-kind="${htmlValue(kind)}">批量删除 (${count})</button>`;
+        let manageHtml = '';
+        if (assetTab === 'poses' && poses.length) {
+            manageHtml = recatHtml('pose', POSE_CATEGORY_DEFS) + presetDeleteBtn('pose', poses.length);
+        } else if (assetTab === 'scenes' && scenes.length) {
+            manageHtml = recatHtml('scene', SCENE_CATEGORY_DEFS) + presetDeleteBtn('scene', scenes.length);
+        } else if (assetTab === 'outfits' && outfitSourceTab === 'combos' && outfitCombos.length) {
+            manageHtml = recatHtml('outfitCombo', [{ id: 'regular', label: '常规搭配' }, { id: 'nsfw', label: 'NSFW·情趣' }]) + presetDeleteBtn('outfitCombo', outfitCombos.length);
+        } else if (assetTab === 'outfits' && outfitSourceTab === 'closet' && outfits.length) {
+            manageHtml = `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-save-set"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>存为套装</button><button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-delete-selected">批量删除 (${outfits.length})</button>`;
+        } else if (assetTab === 'fullCombos' && fullCombos.length) {
+            manageHtml = presetDeleteBtn('fullCombo', fullCombos.length);
+        }
+        return `
+            <div class="cps-mix-tray cps-assets-selection-tray" id="cps-assets-selection-tray">
+                <span class="cps-mix-tray-title"><i class="fa-solid fa-check-double" aria-hidden="true"></i>已选 ${total} 项：${tagsHtml}</span>
+                <span class="cps-mix-tray-actions">
+                    <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="wardrobe-bundle-write" data-mode="append">全部写入工作台</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="wardrobe-bundle-write" data-mode="replace">全部替换</button>
+                    ${manageHtml}
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="assets-selection-clear">清空已选</button>
                 </span>
             </div>`;
     },
@@ -2376,7 +2424,6 @@ export const wardrobeMethods = {
                 </div>
                 <span class="cps-meta cps-combo-toolbar-meta">共 ${list.length}${activeCat !== 'all' ? ` / ${all.length}` : ''} 套服装搭配预设 · 自动注册为 @名称，支持封面预览与跨设备 JSON 导入导出</span>
             </div>
-            ${this.presetSelectionTrayHtml('outfitCombo', list)}
             <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
             ${this.presetPagerHtml('outfitCombos', list.length, page, pageSize)}`;
     },
@@ -2422,7 +2469,6 @@ export const wardrobeMethods = {
             }).join('')
             : '<div class="cps-inline-empty">还没有符合条件的表情动作预设。点击「新建表情动作」创建，或在工作台剧情槽「存为 ▾ → 存为表情动作预设」。</div>';
         return `
-            ${this.presetSelectionTrayHtml('pose', filtered)}
             <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
             ${this.presetPagerHtml('poses', filtered.length, page, pageSize)}`;
     },
@@ -2457,8 +2503,6 @@ export const wardrobeMethods = {
                         <div class="cps-wardrobe-tool-actions">
                             <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="pose-preset-new"><i class="fa-solid fa-plus"></i>新建表情动作</button>
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="pose-smart-classify" title="根据名称与英文提示词一键本地智能归类并补齐单/多人定位"><i class="fa-solid fa-wand-magic-sparkles"></i>一键智能归类</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-export" data-module="poses"><i class="fa-solid fa-file-export"></i>导出 JSON</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-import" data-module="poses"><i class="fa-solid fa-file-import"></i>导入 JSON</button>
                             <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="pose-preset-clear-all" ${(this.posePresets || []).length ? '' : 'disabled'} title="一键清空全部表情动作预设"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>清空全部动作</button>
                         </div>
                     </div>
@@ -2502,7 +2546,6 @@ export const wardrobeMethods = {
             })).join('')
             : '<div class="cps-inline-empty">还没有场景预设。点击「新建场景预设」，或在工作台剧情槽「存为 ▾ → 存为场景预设」。</div>';
         return `
-            ${this.presetSelectionTrayHtml('scene', filtered)}
             <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
             ${this.presetPagerHtml('scenes', filtered.length, page, pageSize)}`;
     },
@@ -2529,8 +2572,6 @@ export const wardrobeMethods = {
                         <div class="cps-wardrobe-tool-actions">
                             <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="scene-preset-new"><i class="fa-solid fa-plus"></i>新建场景预设</button>
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="scene-smart-classify" title="根据名称与英文提示词一键本地智能归类现有场景"><i class="fa-solid fa-wand-magic-sparkles"></i>一键智能归类</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-export" data-module="scenes"><i class="fa-solid fa-file-export"></i>导出 JSON</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-import" data-module="scenes"><i class="fa-solid fa-file-import"></i>导入 JSON</button>
                             <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="scene-preset-clear-all" ${(this.scenePresets || []).length ? '' : 'disabled'} title="一键清空全部场景预设"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>清空全部场景</button>
                         </div>
                     </div>
@@ -2566,7 +2607,6 @@ export const wardrobeMethods = {
             }).join('')
             : '<div class="cps-inline-empty">还没有完整搭配预设。完整搭配仅包含「服装 + 动作 + 场景 + 连接词」（不含角色），可任意套用到不同角色而不覆盖角色槽。</div>';
         return `
-            ${this.presetSelectionTrayHtml('fullCombo', filtered)}
             <div class="cps-preset-visual-grid cps-gallery-grid">${cards}</div>
             ${this.presetPagerHtml('fullCombos', filtered.length, page, pageSize)}`;
     },
@@ -2581,8 +2621,6 @@ export const wardrobeMethods = {
                         <div class="cps-searchbox cps-searchbox-sm"><i class="fa-solid fa-magnifying-glass"></i><input id="cps-fullcombo-search" class="cps-input" type="search" value="${htmlValue(this.fullComboQuery || '')}" placeholder="搜索搭配名 / 服装 / 动作 / 场景" autocomplete="off"></div>
                         <div class="cps-wardrobe-tool-actions">
                             <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="full-combo-new"><i class="fa-solid fa-plus"></i>新建完整搭配</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-export" data-module="fullCombos"><i class="fa-solid fa-file-export"></i>导出 JSON</button>
-                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="module-import" data-module="fullCombos"><i class="fa-solid fa-file-import"></i>导入 JSON</button>
                             <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="full-combo-clear-all" ${(this.fullCombos || []).length ? '' : 'disabled'} title="一键清空全部完整搭配预设"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>清空全部完整搭配</button>
                         </div>
                     </div>
@@ -3261,7 +3299,6 @@ export const wardrobeMethods = {
         const ui = this.uiState();
         const partFilter = ui.activeOutfitPart || 'all';
         const filtered = filterOutfits(this.outfits, { category: partFilter, query: this.outfitQuery });
-        const tray = this.outfitMixTrayHtml();
         return `
             <div class="cps-wardrobe-filters cps-outfit-part-filters">
                 <span class="cps-filter-label">部位</span>
@@ -3271,7 +3308,6 @@ export const wardrobeMethods = {
                 <div class="cps-searchbox"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="cps-outfit-search" class="cps-input" type="search" placeholder="搜索服装名称 / 描述 / 来源角色" value="${htmlValue(this.outfitQuery)}" autocomplete="off"></div>
                 <span class="cps-meta">${filtered.length} / ${this.outfits.length} 件</span>
             </div>
-            ${tray}
             ${this.mixPreviewHtml({ character: null })}
             <div class="cps-outfit-list cps-gallery-grid" id="cps-outfit-closet-list">${this.outfitClosetListHtml({ outfits: filtered })}</div>`;
     },
@@ -4582,6 +4618,20 @@ export const wardrobeMethods = {
         }
         await this.reloadWardrobeData();
         this.renderWardrobe();
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            try {
+                window.dispatchEvent(new CustomEvent('cps:presets-changed', {
+                    detail: {
+                        kind: 'character',
+                        id: updated.id,
+                        name: updated.name,
+                        appearance: updated.appearance || '',
+                        style: updated.style || 'moss',
+                        action: 'updated',
+                    },
+                }));
+            } catch {}
+        }
         toast(`角色「${updated.name}」资料已保存。`, 'success');
     },
 

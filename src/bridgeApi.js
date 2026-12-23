@@ -15,6 +15,8 @@
 import {
     getSettings,
     getProfiles,
+    getApiProfiles,
+    getActiveApiProfile,
     getWorkflows,
     getAutoCoverConfig,
     getChatIllustrationSettings,
@@ -25,6 +27,8 @@ import {
     saveDbSyncSettings,
     getExtractPrefs,
     setActiveProfile,
+    setUiState,
+    normalizeSeedMode,
     makeId,
 } from './profileManager.js';
 import {
@@ -32,6 +36,9 @@ import {
     saveCharacter,
     getOutfits,
     saveOutfit,
+    getOutfitCombos,
+    saveOutfitCombo,
+    normalizeOutfitCombo,
     getScenePresets,
     saveScenePreset,
     normalizeScenePreset,
@@ -44,6 +51,8 @@ import {
 } from './db.js';
 import {
     normalizeCharacter,
+    normalizeCharacterRace,
+    inferCharacterRace,
     normalizeOutfit,
     OUTFIT_PART_IDS,
     classifyOutfitPart,
@@ -52,9 +61,12 @@ import { enforceBilingualAliases } from './atKeywordEngine.js';
 import {
     inferSceneCategory,
     inferPoseCategory,
+    inferPoseActorScope,
+    POSE_CATEGORY_DEFS,
     getExtractStyle,
     MOSS_EXTRACTION_RULES,
 } from './extractPrompts.js';
+import { mergeDbZhAppearance } from './dbAssetSync.js';
 import {
     DIRECTOR_TWEAKS,
     normalizeDirectorStyle,
@@ -67,6 +79,55 @@ import { createImageThumbnail } from './uiKit.js';
 
 export const BRIDGE_API_VERSION = 1;
 const VALID_STYLES = new Set(['moss', 'tag', 'anima', 'nai']);
+const VALID_POSE_CATEGORY_IDS = new Set(POSE_CATEGORY_DEFS.map((item) => item.id));
+
+function maskSecretKey(rawKey) {
+    const key = String(rawKey || '').trim();
+    if (!key) return '';
+    if (key.length <= 8) return '****';
+    return `${key.slice(0, 4)}****${key.slice(-4)}`;
+}
+
+function resolveBridgePoseCategoryAndScope({ name = '', prompt = '', aliases = [], category = '', actorScope = '' } = {}) {
+    const rawCat = String(category || '').trim();
+    const rawCatLower = rawCat.toLowerCase();
+    const explicitScope = String(actorScope || '').trim().toLowerCase();
+    let normalizedCategory = '';
+    let inferredScopeFromCat = '';
+
+    if (rawCatLower) {
+        if (/(?:duo|multi|pair|couple|group|双人|多人|情侣|群体)/.test(rawCatLower)) {
+            inferredScopeFromCat = 'multi';
+        }
+        if (VALID_POSE_CATEGORY_IDS.has(rawCatLower)) {
+            normalizedCategory = rawCatLower;
+        } else if (/(?:nsfw|erotic|adult|sex|r18|18\+|hentai|lewd|侍奉|色情|成人|工口|性爱|体位)/.test(rawCatLower)) {
+            normalizedCategory = 'nsfw';
+        } else if (/(?:duo|multi|pair|couple|group|双人|多人|情侣)/.test(rawCatLower)) {
+            normalizedCategory = 'duo';
+        } else if (/(?:intimate|romance|romantic|affection|hug|kiss|亲密|互动|恋爱)/.test(rawCatLower)) {
+            normalizedCategory = 'intimate';
+        } else if (/(?:expression|expr|face|emotion|表情|神态)/.test(rawCatLower)) {
+            normalizedCategory = 'expression';
+        } else if (/(?:daily|pose|posture|casual|combat|action|dynamic|sport|日常|姿势|战斗|动态)/.test(rawCatLower)) {
+            normalizedCategory = 'daily';
+        }
+    }
+
+    if (!normalizedCategory || !VALID_POSE_CATEGORY_IDS.has(normalizedCategory)) {
+        const guessed = inferPoseCategory({ name, prompt, aliases });
+        normalizedCategory = VALID_POSE_CATEGORY_IDS.has(guessed) ? guessed : 'other';
+    }
+
+    const finalActorScope = (explicitScope === 'solo' || explicitScope === 'multi')
+        ? explicitScope
+        : (inferredScopeFromCat || inferPoseActorScope({ name, prompt, category: normalizedCategory, aliases }));
+
+    return {
+        category: normalizedCategory,
+        actorScope: finalActorScope === 'multi' ? 'multi' : 'solo',
+    };
+}
 
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                     */
@@ -158,18 +219,17 @@ function findCharacterRecord(characters, name, cardKey, { cardOnly = false } = {
     const needle = normKey(name);
     if (!needle) return null;
     const list = Array.isArray(characters) ? characters : [];
-    const isTagChar = (c) => String(c?.sourceType || '') === 'tag';
     // 1. Bound to current card + name/alias match
     if (cardKey) {
         const cardHit = list.find((c) => c?.boundCardKey === cardKey && collectNameKeys(c).has(needle));
         if (cardHit) return cardHit;
     }
-    // 2. Unbound character + name/alias match (global Tag characters are skipped)
-    const unboundHit = list.find((c) => !c?.boundCardKey && !isTagChar(c) && collectNameKeys(c).has(needle));
+    // 2. Unbound global character + name/alias match (includes global Tag characters)
+    const unboundHit = list.find((c) => !c?.boundCardKey && collectNameKeys(c).has(needle));
     if (unboundHit) return unboundHit;
-    // 3. Any card fallback (unless cardOnly; global Tag characters are skipped)
+    // 3. Any card fallback (unless cardOnly)
     if (!cardOnly) {
-        return list.find((c) => !isTagChar(c) && collectNameKeys(c).has(needle)) || null;
+        return list.find((c) => collectNameKeys(c).has(needle)) || null;
     }
     return null;
 }
@@ -316,6 +376,29 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
         const pendingZhCount = typeof app?.getDbSyncPendingZhCharacters === 'function'
             ? app.getDbSyncPendingZhCharacters().length
             : charList.filter((c) => c && !String(c.appearance || '').trim() && String(c.pendingZhAppearance || '').trim()).length;
+        const ui = settings?.ui || {};
+        const theme = String(ui.theme || 'dark').trim().toLowerCase() === 'light' ? 'light' : 'dark';
+        const seedMode = normalizeSeedMode(ui.seedMode, Boolean(ui.lockLastSeed));
+        const fixedSeed = String(ui.fixedSeed ?? '').trim();
+        const lastSeed = ui.lastSeed !== undefined && ui.lastSeed !== null && String(ui.lastSeed).trim() !== ''
+            ? Number(ui.lastSeed)
+            : null;
+        const chatIllustrationEnabled = Boolean(getChatIllustrationSettings().enabled);
+        const autoStorySyncEnabled = Boolean(getAutoStorySyncSettings().enabled);
+        const dbSyncEnabled = Boolean(dbSyncCfg.enabled);
+        const counts = {
+            characters: charList.length,
+            outfits: Array.isArray(app?.outfits) ? app.outfits.length : 0,
+            outfitCombos: Array.isArray(app?.outfitCombos) ? app.outfitCombos.length : 0,
+            poses: Array.isArray(app?.posePresets) ? app.posePresets.length : 0,
+            scenes: Array.isArray(app?.scenePresets) ? app.scenePresets.length : 0,
+            fullCombos: Array.isArray(app?.fullCombos) ? app.fullCombos.length : 0,
+        };
+        const queue = {
+            active: Number(queueStats.active || 0),
+            pending: Number(queueStats.pending || 0),
+            total: Number(queueStats.total || 0),
+        };
         return {
             ready: Boolean(app?.booted),
             apiVersion: BRIDGE_API_VERSION,
@@ -328,19 +411,32 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
             width: Number(active?.gen?.width || 0),
             height: Number(active?.gen?.height || 0),
             style,
+            theme,
+            seed: {
+                mode: seedMode,
+                fixedSeed,
+                lastSeed,
+            },
+            counts,
+            featureToggles: {
+                chatIllustration: chatIllustrationEnabled,
+                autoStorySync: autoStorySyncEnabled,
+                dbSync: dbSyncEnabled,
+            },
+            queue,
             profiles,
             characters,
             dbSync: {
-                enabled: Boolean(dbSyncCfg.enabled),
+                enabled: dbSyncEnabled,
                 autoTranslateZh: Boolean(dbSyncCfg.autoTranslateZh),
                 pendingZhCount,
                 hasDrawAssetTable: Boolean(app?.dbSyncHasDrawAssetTable),
             },
-            chatIllustrationEnabled: Boolean(getChatIllustrationSettings().enabled),
-            autoStorySyncEnabled: Boolean(getAutoStorySyncSettings().enabled),
+            chatIllustrationEnabled,
+            autoStorySyncEnabled,
             autoCoverEnabled: Boolean(getAutoCoverConfig().enabled),
-            queueLength: Number(queueStats.total || 0),
-            activeJobs: Number(queueStats.active || 0),
+            queueLength: queue.total,
+            activeJobs: queue.active,
         };
     }
 
@@ -441,6 +537,180 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 cfg: Number(p.gen?.cfg || 0),
                 model: String(p.gen?.model || ''),
             }));
+        },
+
+        async setActiveProfile(profileId) {
+            const targetId = String(profileId || '').trim();
+            const profilesMap = getProfiles();
+            if (!targetId || !profilesMap?.[targetId]) {
+                throw new Error(`找不到绘图配置「${profileId}」。`);
+            }
+            const app = await readyApp();
+            if (typeof app.switchProfile === 'function') {
+                await app.switchProfile(targetId, { silent: true });
+            } else {
+                setActiveProfile(targetId);
+                app.renderHeaderStatus?.();
+                dispatchWindowEvent('cps:profile-changed', {
+                    activeProfileId: targetId,
+                    activeProfileName: String(profilesMap[targetId]?.name || ''),
+                });
+            }
+            const nextActive = getProfiles()?.[targetId] || profilesMap[targetId];
+            return {
+                ok: true,
+                activeProfileId: targetId,
+                activeProfileName: String(nextActive?.name || ''),
+            };
+        },
+
+        async setTheme(theme) {
+            const nextTheme = String(theme || '').trim().toLowerCase();
+            if (nextTheme !== 'dark' && nextTheme !== 'light') {
+                throw new Error(`无效的主题「${theme}」，仅支持 dark / light。`);
+            }
+            const app = await readyApp();
+            const curTheme = String(getSettings()?.ui?.theme || 'dark').trim().toLowerCase() === 'light' ? 'light' : 'dark';
+            if (curTheme !== nextTheme) {
+                if (typeof app.saveUi === 'function') {
+                    app.saveUi({ theme: nextTheme });
+                } else {
+                    setUiState({ theme: nextTheme });
+                }
+                if (typeof app.applyTheme === 'function') {
+                    app.applyTheme();
+                } else {
+                    dispatchWindowEvent('cps:theme-changed', { theme: nextTheme });
+                }
+            }
+            return { ok: true, theme: nextTheme };
+        },
+
+        async getSeedState() {
+            await readyApp();
+            const ui = getSettings()?.ui || {};
+            const seedMode = normalizeSeedMode(ui.seedMode, Boolean(ui.lockLastSeed));
+            const fixedSeed = String(ui.fixedSeed ?? '').trim();
+            const lastSeed = ui.lastSeed !== undefined && ui.lastSeed !== null && String(ui.lastSeed).trim() !== ''
+                ? Number(ui.lastSeed)
+                : null;
+            return { ok: true, seedMode, fixedSeed, lastSeed };
+        },
+
+        async setSeedState({ seedMode, fixedSeed, mode, seed } = {}) {
+            const app = await readyApp();
+            const ui = getSettings()?.ui || {};
+            const patch = {};
+            const effectiveMode = seedMode !== undefined ? seedMode : mode;
+            const effectiveFixedSeed = fixedSeed !== undefined ? fixedSeed : seed;
+            if (effectiveMode !== undefined) {
+                const raw = String(effectiveMode || '').trim().toLowerCase().replace(/-/g, '_');
+                if (!['random', 'lock_last', 'fixed'].includes(raw)) {
+                    throw new Error(`无效的种子模式「${effectiveMode}」，仅支持 random / lock_last / fixed。`);
+                }
+                patch.seedMode = raw;
+                patch.lockLastSeed = raw === 'lock_last';
+            }
+            if (effectiveFixedSeed !== undefined) {
+                const rawFixed = String(effectiveFixedSeed ?? '').trim();
+                if (!rawFixed) {
+                    patch.fixedSeed = '';
+                } else {
+                    const parsed = Math.floor(Number(rawFixed));
+                    if (!Number.isFinite(parsed) || parsed < 0) {
+                        throw new Error(`无效的固定种子「${effectiveFixedSeed}」，需为非负整数。`);
+                    }
+                    patch.fixedSeed = String(parsed);
+                }
+            }
+            if (Object.keys(patch).length > 0) {
+                if (typeof app.saveUi === 'function') {
+                    app.saveUi(patch);
+                } else {
+                    setUiState(patch);
+                }
+                app.updateQuickDockSeedButton?.();
+                app.renderQuickWorkbench?.();
+            }
+            const nextUi = getSettings()?.ui || ui;
+            return {
+                ok: true,
+                seedMode: normalizeSeedMode(nextUi.seedMode, Boolean(nextUi.lockLastSeed)),
+                fixedSeed: String(nextUi.fixedSeed ?? '').trim(),
+                lastSeed: nextUi.lastSeed !== undefined && nextUi.lastSeed !== null && String(nextUi.lastSeed).trim() !== ''
+                    ? Number(nextUi.lastSeed)
+                    : null,
+            };
+        },
+
+        async getApiProfiles({ includeSecrets = false } = {}) {
+            await readyApp();
+            const settings = getSettings() || {};
+            const profilesMap = getApiProfiles() || {};
+            const active = getActiveApiProfile();
+            const list = Object.values(profilesMap).map((item) => {
+                const rawKey = String(item?.apiKey || '');
+                return {
+                    ...item,
+                    id: String(item?.id || ''),
+                    name: String(item?.name || ''),
+                    apiKey: includeSecrets ? rawKey : maskSecretKey(rawKey),
+                    hasApiKey: Boolean(rawKey.trim()),
+                };
+            });
+            return {
+                ok: true,
+                activeApiProfileId: String(active?.id || settings.activeApiProfileId || ''),
+                apiProfiles: list,
+            };
+        },
+
+        async getAssetSummary({ cardOnly = false } = {}) {
+            const app = await readyApp();
+            const cardKey = app.currentStCardKey?.() || '';
+            const CAP = 120;
+            const filterByCard = (items) => {
+                const list = Array.isArray(items) ? items : [];
+                if (!cardOnly || !cardKey) return list;
+                return list.filter((item) => !item?.boundCardKey || String(item.boundCardKey) === String(cardKey));
+            };
+            const mapBasic = (item) => ({
+                id: String(item?.id || ''),
+                name: String(item?.name || ''),
+                primaryAlias: String(item?.aliases?.[0] || item?.name || ''),
+                category: String(item?.category || ''),
+            });
+            const chars = filterByCard(app.characters).slice(0, CAP).map((c) => ({
+                id: String(c?.id || ''),
+                name: String(c?.name || ''),
+                primaryAlias: String(c?.aliases?.[0] || c?.name || ''),
+                category: String(c?.raceCategory || ''),
+                gender: String(c?.gender || ''),
+                style: String(c?.style || ''),
+                boundCardKey: String(c?.boundCardKey || ''),
+                boundLorasCount: Array.isArray(c?.boundLoras) ? c.boundLoras.length : 0,
+                hasCover: hasCoverBlob(c),
+                recommendedOutfitsCount: Array.isArray(c?.recommendedOutfitIds) ? c.recommendedOutfitIds.length : 0,
+            }));
+            const outfits = filterByCard(app.outfits).slice(0, CAP).map(mapBasic);
+            const outfitCombos = filterByCard(app.outfitCombos).slice(0, CAP).map(mapBasic);
+            const poses = filterByCard(app.posePresets).slice(0, CAP).map((p) => ({
+                ...mapBasic(p),
+                actorScope: String(p?.actorScope || ''),
+            }));
+            const scenes = filterByCard(app.scenePresets).slice(0, CAP).map(mapBasic);
+            const fullCombos = filterByCard(app.fullCombos).slice(0, CAP).map(mapBasic);
+            return {
+                ok: true,
+                cardOnly: Boolean(cardOnly),
+                cardKey,
+                characters: chars,
+                outfits,
+                outfitCombos,
+                poses,
+                scenes,
+                fullCombos,
+            };
         },
 
         /* 2. @ Catalog & Expansion */
@@ -708,15 +978,29 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
             const cardKey = app.currentStCardKey?.() || '';
             const cardName = String(app.activeStCard?.cardName || '').trim();
             const chars = await getCharacters();
-            const existing = findCharacterRecord(chars, name, cardKey, { cardOnly: false });
-            const now = Date.now();
             const incomingAliases = Array.isArray(input.aliases) ? input.aliases : [];
+            let existing = findCharacterRecord(chars, name, cardKey, { cardOnly: false });
+            if (!existing) {
+                for (const alias of incomingAliases) {
+                    const aliasKey = String(alias || '').trim();
+                    if (!aliasKey) continue;
+                    existing = findCharacterRecord(chars, aliasKey, cardKey, { cardOnly: false });
+                    if (existing) break;
+                }
+            }
+            const now = Date.now();
             const incomingCoverBlob = input.coverBlob instanceof Blob
                 ? input.coverBlob
                 : (input.coverDataUrl ? dataUrlToBlob(input.coverDataUrl) : null);
             const incomingThumbBlob = incomingCoverBlob
                 ? await createImageThumbnail(incomingCoverBlob).catch(() => null)
                 : null;
+
+            const incomingDbZh = String(input.dbZhAppearance || input.pendingZhAppearance || '').trim();
+            const incomingPendingZhClothing = String(input.pendingZhClothing || '').trim();
+            const incomingRace = String(input.raceCategory || '').trim()
+                ? normalizeCharacterRace(input.raceCategory, '')
+                : '';
 
             if (existing) {
                 const mergedAliases = enforceBilingualAliases(
@@ -725,28 +1009,52 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 );
                 const incomingAppearance = String(input.appearance || '').trim();
                 const keepExistingAppearance = Boolean(String(existing.appearance || '').trim());
-                const nextAppearance = incomingAppearance && (!keepExistingAppearance || options.overwriteAppearance === true)
+                let nextAppearance = incomingAppearance && (!keepExistingAppearance || options.overwriteAppearance === true)
                     ? incomingAppearance
                     : existing.appearance;
+                let nextPendingZhAppearance = String(existing.pendingZhAppearance || '').trim();
+                let nextDbZhAppearance = String(existing.dbZhAppearance || '').trim();
+                if (incomingDbZh) {
+                    const mergedZh = mergeDbZhAppearance(
+                        { ...existing, appearance: nextAppearance },
+                        incomingDbZh,
+                        incomingAppearance,
+                    );
+                    if (!keepExistingAppearance || options.overwriteAppearance === true) {
+                        nextAppearance = mergedZh.appearance;
+                    }
+                    nextPendingZhAppearance = mergedZh.pendingZhAppearance || nextPendingZhAppearance;
+                    nextDbZhAppearance = mergedZh.dbZhAppearance || nextDbZhAppearance;
+                }
+                const nextPendingZhClothing = String(existing.pendingZhClothing || '').trim()
+                    || incomingPendingZhClothing;
+                const nextRaceCategory = (existing.raceCategory && existing.raceCategory !== 'other')
+                    ? existing.raceCategory
+                    : (incomingRace || existing.raceCategory || 'other');
                 const incomingSummary = String(input.summary || '').trim();
                 const nextSummary = incomingSummary && (!String(existing.summary || '').trim() || options.overwriteSummary === true)
                     ? incomingSummary
                     : existing.summary;
-                const shouldWriteCover = Boolean(incomingCoverBlob && (!hasCoverBlob(existing) || options.overwriteCover === true));
+                const shouldWriteCover = Boolean(incomingCoverBlob && ((!hasCoverBlob(existing) && !existing.coverHistoryId) || options.overwriteCover === true));
                 const keepUnboundTag = existing.sourceType === 'tag' && !existing.boundCardKey;
-                const nextBoundCardKey = existing.boundCardKey || (keepUnboundTag ? '' : cardKey);
+                const nextBoundCardKey = keepUnboundTag ? '' : (existing.boundCardKey || cardKey);
+                const nextBoundCardName = keepUnboundTag ? '' : (existing.boundCardName || (nextBoundCardKey ? cardName : ''));
 
                 const updated = normalizeCharacter({
                     ...existing,
                     aliases: mergedAliases,
                     gender: (existing.gender && existing.gender !== 'other') ? existing.gender : (input.gender || existing.gender || 'other'),
+                    raceCategory: nextRaceCategory,
                     style: existing.style || input.style || 'moss',
                     appearance: nextAppearance,
+                    dbZhAppearance: nextDbZhAppearance,
+                    pendingZhAppearance: nextPendingZhAppearance,
+                    pendingZhClothing: nextPendingZhClothing,
                     summary: nextSummary,
-                    sourceType: existing.sourceType || input.sourceType || 'bridge',
-                    sourceName: existing.sourceName || input.sourceName || '',
+                    sourceType: keepUnboundTag ? 'tag' : (existing.sourceType || input.sourceType || 'bridge'),
+                    sourceName: keepUnboundTag ? (existing.sourceName || '') : (existing.sourceName || input.sourceName || ''),
                     boundCardKey: nextBoundCardKey,
-                    boundCardName: existing.boundCardName || (nextBoundCardKey ? cardName : ''),
+                    boundCardName: nextBoundCardName,
                     fanwork: existing.fanwork || input.fanwork || '',
                     fanTags: (existing.fanTags?.length ? existing.fanTags : (input.fanTags ?? [])),
                     // Strictly protect user-configured LoRAs and recommended outfits!
@@ -763,13 +1071,26 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 return { ok: true, action: 'updated', id: updated.id, character: updated };
             }
 
+            const createdMergedZh = incomingDbZh
+                ? mergeDbZhAppearance({}, incomingDbZh, String(input.appearance || '').trim())
+                : null;
+            const createdAppearance = createdMergedZh ? createdMergedZh.appearance : String(input.appearance || '').trim();
             const created = normalizeCharacter({
                 id: makeId('char'),
                 name,
                 aliases: enforceBilingualAliases(incomingAliases, name),
                 gender: input.gender || '',
+                raceCategory: incomingRace || inferCharacterRace({
+                    name,
+                    appearance: createdAppearance,
+                    summary: String(input.summary || '').trim(),
+                    pendingZhAppearance: incomingDbZh,
+                }),
                 style: input.style || (typeof app.directorStyle === 'function' ? app.directorStyle() : 'moss'),
-                appearance: String(input.appearance || '').trim(),
+                appearance: createdAppearance,
+                dbZhAppearance: createdMergedZh?.dbZhAppearance || '',
+                pendingZhAppearance: createdMergedZh?.pendingZhAppearance || '',
+                pendingZhClothing: incomingPendingZhClothing,
                 summary: String(input.summary || '').trim(),
                 sourceType: input.sourceType || 'bridge',
                 sourceName: String(input.sourceName || '').trim(),
@@ -794,15 +1115,79 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
             const prompt = String(input.prompt || '').trim();
             if (!name) throw new Error('服装名称不能为空。');
             const cardKey = app.currentStCardKey?.() || '';
+            const incomingAliases = Array.isArray(input.aliases) ? input.aliases : [];
+            const now = Date.now();
+            const incomingCoverBlob = input.previewBlob instanceof Blob
+                ? input.previewBlob
+                : (input.coverBlob instanceof Blob
+                    ? input.coverBlob
+                    : (input.previewDataUrl
+                        ? dataUrlToBlob(input.previewDataUrl)
+                        : (input.coverDataUrl ? dataUrlToBlob(input.coverDataUrl) : null)));
+            const incomingThumbBlob = incomingCoverBlob
+                ? await createImageThumbnail(incomingCoverBlob).catch(() => null)
+                : null;
+
+            if (input.outfitCombo === true) {
+                const [combos, chars] = await Promise.all([getOutfitCombos(), getCharacters()]);
+                const ownerChar = input.characterName
+                    ? findCharacterRecord(chars, input.characterName, cardKey, { cardOnly: false })
+                    : null;
+                const existingCombo = findPresetByNameOrAlias(combos, name, incomingAliases);
+                let savedCombo = null;
+                let action = 'created';
+                if (existingCombo) {
+                    action = 'matched';
+                    const mergedAliases = enforceBilingualAliases(
+                        [...(existingCombo.aliases || []), ...incomingAliases],
+                        existingCombo.name || name,
+                    );
+                    const shouldWriteCover = Boolean(incomingCoverBlob && (!hasCoverBlob(existingCombo) || options.overwriteCover === true));
+                    const shouldUpdatePrompt = Boolean(prompt && (!String(existingCombo.prompt || '').trim() || options.overwritePrompt === true));
+                    if (shouldWriteCover || shouldUpdatePrompt || mergedAliases.length !== (existingCombo.aliases || []).length) {
+                        action = 'updated';
+                        savedCombo = normalizeOutfitCombo({
+                            ...existingCombo,
+                            aliases: mergedAliases,
+                            prompt: shouldUpdatePrompt ? prompt : existingCombo.prompt,
+                            coverBlob: shouldWriteCover ? incomingCoverBlob : existingCombo.coverBlob,
+                            coverThumbBlob: shouldWriteCover ? incomingThumbBlob : existingCombo.coverThumbBlob,
+                            updatedAt: now,
+                        });
+                        await saveOutfitCombo(savedCombo);
+                    } else {
+                        savedCombo = existingCombo;
+                    }
+                } else {
+                    savedCombo = normalizeOutfitCombo({
+                        id: makeId('ocombo'),
+                        name,
+                        aliases: enforceBilingualAliases(incomingAliases, name),
+                        style: input.style || (typeof app.directorStyle === 'function' ? app.directorStyle() : 'moss'),
+                        prompt,
+                        characterId: ownerChar?.id || '',
+                        characterName: ownerChar?.name || String(input.characterName || '').trim(),
+                        sourceName: String(input.sourceName || '').trim(),
+                        coverBlob: incomingCoverBlob || null,
+                        coverThumbBlob: incomingThumbBlob || null,
+                        createdAt: now,
+                        updatedAt: now,
+                    });
+                    await saveOutfitCombo(savedCombo);
+                }
+                await app.reloadComboPresets?.().catch(() => {});
+                safeRefreshWardrobe(app, { kind: 'outfit_combo', id: savedCombo.id, action });
+                return { ok: true, action, id: savedCombo.id, outfitCombo: savedCombo, outfit: savedCombo, characterId: ownerChar?.id || '' };
+            }
+
             const [outfits, chars] = await Promise.all([getOutfits(), getCharacters()]);
             const ownerChar = input.characterName
                 ? findCharacterRecord(chars, input.characterName, cardKey, { cardOnly: false })
                 : null;
-            const rawPart = String(input.part || input.category || '').trim();
+            const rawPart = String(input.part || input.category || '').trim().toLowerCase();
             const category = OUTFIT_PART_IDS.includes(rawPart)
                 ? rawPart
                 : classifyOutfitPart(`${name} ${prompt}`);
-            const incomingAliases = Array.isArray(input.aliases) ? input.aliases : [];
 
             let existing = findPresetByNameOrAlias(outfits, name, incomingAliases);
             if (!existing && prompt) {
@@ -815,14 +1200,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                     existing = outfits.find((o) => String(o.id) === String(dupCheck.matchedId)) || null;
                 }
             }
-
-            const now = Date.now();
-            const incomingCoverBlob = input.coverBlob instanceof Blob
-                ? input.coverBlob
-                : (input.coverDataUrl ? dataUrlToBlob(input.coverDataUrl) : null);
-            const incomingThumbBlob = incomingCoverBlob
-                ? await createImageThumbnail(incomingCoverBlob).catch(() => null)
-                : null;
 
             let savedOutfit = null;
             let action = 'created';
@@ -958,9 +1335,15 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
             const poses = await getPosePresets();
             const incomingAliases = Array.isArray(input.aliases) ? input.aliases : [];
             const existing = findPresetByNameOrAlias(poses, name, incomingAliases);
-            const category = String(input.category || '').trim()
-                ? String(input.category).trim()
-                : inferPoseCategory({ name, prompt, aliases: incomingAliases });
+            const resolved = resolveBridgePoseCategoryAndScope({
+                name,
+                prompt,
+                aliases: incomingAliases,
+                category: input.category,
+                actorScope: input.actorScope,
+            });
+            const category = resolved.category;
+            const actorScope = resolved.actorScope;
             const now = Date.now();
             const incomingCoverBlob = input.coverBlob instanceof Blob
                 ? input.coverBlob
@@ -976,10 +1359,17 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 );
                 const shouldWriteCover = Boolean(incomingCoverBlob && (!hasCoverBlob(existing) || options.overwriteCover === true));
                 const shouldUpdatePrompt = Boolean(prompt && (!String(existing.prompt || '').trim() || options.overwritePrompt === true));
+                const existingValidCat = VALID_POSE_CATEGORY_IDS.has(String(existing.category || '').trim())
+                    ? String(existing.category).trim()
+                    : '';
+                const nextActorScope = (input.actorScope === 'solo' || input.actorScope === 'multi')
+                    ? input.actorScope
+                    : (existing.actorScope === 'solo' || existing.actorScope === 'multi' ? existing.actorScope : actorScope);
                 const updated = normalizePosePreset({
                     ...existing,
                     aliases: mergedAliases,
-                    category: existing.category || category,
+                    category: existingValidCat || category,
+                    actorScope: nextActorScope,
                     prompt: shouldUpdatePrompt ? prompt : existing.prompt,
                     coverBlob: shouldWriteCover ? incomingCoverBlob : existing.coverBlob,
                     coverThumbBlob: shouldWriteCover ? incomingThumbBlob : existing.coverThumbBlob,
@@ -996,6 +1386,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 name,
                 aliases: enforceBilingualAliases(incomingAliases, name),
                 category,
+                actorScope,
                 style: input.style || (typeof app.directorStyle === 'function' ? app.directorStyle() : 'moss'),
                 prompt,
                 sourceName: String(input.sourceName || '').trim(),
@@ -1080,13 +1471,17 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
             characterName = '',
             positive = '',
             negative = '',
+            outfitPrompt = '',
+            scenePrompt = '',
+            seed = null,
             profileId = '',
             openCharacterEditor = false,
+            openCharacterDetail = false,
         } = {}) {
             const app = await readyApp();
             if (profileId && getProfiles()?.[profileId]) {
                 if (typeof app.switchProfile === 'function') {
-                    await app.switchProfile(profileId);
+                    await app.switchProfile(profileId, { silent: true });
                 } else {
                     setActiveProfile(profileId);
                     app.renderHeaderStatus?.();
@@ -1100,6 +1495,35 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
             }
             if (typeof app.switchTab === 'function') {
                 app.switchTab(targetTab);
+            }
+            if (seed !== null && seed !== undefined && String(seed).trim() !== '') {
+                const parsedSeed = Math.floor(Number(seed));
+                if (Number.isFinite(parsedSeed) && parsedSeed >= 0) {
+                    const fixedSeedStr = String(parsedSeed);
+                    if (typeof app.saveUi === 'function') {
+                        app.saveUi({ seedMode: 'fixed', fixedSeed: fixedSeedStr, lockLastSeed: false });
+                    } else {
+                        setUiState({ seedMode: 'fixed', fixedSeed: fixedSeedStr, lockLastSeed: false });
+                    }
+                    app.updateQuickDockSeedButton?.();
+                }
+            }
+            let slotsUpdated = false;
+            if (app.directorSlots && typeof app.directorSlots === 'object') {
+                if (typeof outfitPrompt === 'string' && outfitPrompt.trim()) {
+                    app.directorSlots.outfit = outfitPrompt.trim();
+                    slotsUpdated = true;
+                }
+                if (typeof scenePrompt === 'string' && scenePrompt.trim()) {
+                    app.directorSlots.scene = scenePrompt.trim();
+                    slotsUpdated = true;
+                }
+            }
+            if (slotsUpdated) {
+                app.syncEditorFromDirectorSlots?.();
+                app.renderDirectorBlocks?.();
+                app.renderDirectorHeaderControls?.();
+                app.renderQuickWorkbench?.();
             }
             if (typeof positive === 'string' && positive.trim()) {
                 if (typeof app.setEditorText === 'function') {
@@ -1128,6 +1552,16 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                         if (!prevIds.map(String).includes(String(charRec.id))) {
                             app.pendingClassifyCharacterIds = [...prevIds, charRec.id];
                         }
+                        if (app.directorSlots && typeof app.directorSlots === 'object' && !(typeof positive === 'string' && positive.trim())) {
+                            const primaryAlias = String(charRec.aliases?.[0] || charRec.name || '').trim();
+                            if (primaryAlias && !String(app.directorSlots.character || '').trim()) {
+                                app.directorSlots.character = `@${primaryAlias}`;
+                                app.directorSlots.characterNames = [charRec.name];
+                                app.directorSlots.primaryCharacterId = charRec.id;
+                                app.syncEditorFromDirectorSlots?.();
+                            }
+                        }
+                        app.renderDirectorBlocks?.();
                         app.renderDirectorHeaderControls?.();
                         app.renderQuickWorkbench?.();
                     }

@@ -30,6 +30,7 @@ import {
     getShujukuApi,
     loadShujukuTables,
     extractDirectDatabaseAssets,
+    isCharacterInfoTable,
     DRAW_ASSET_TABLE_RE,
     NAME_HEADER_RE,
     IMAGE_PROMPT_HEADER_RE,
@@ -121,10 +122,12 @@ function findCharByName(list, name, cardKey) {
         const hit = list.find((c) => c?.boundCardKey === cardKey && collectNameKeys(c).has(needle));
         if (hit) return hit;
     }
-    // Global Tag characters must never be hijacked by DB sync name collisions.
-    const unbound = list.find((c) => !c?.boundCardKey && !isTagChar(c) && collectNameKeys(c).has(needle));
-    if (unbound) return unbound;
-    return list.find((c) => !isTagChar(c) && collectNameKeys(c).has(needle)) || null;
+    // 2) Unbound non-Tag characters first, then unbound global Tag characters, then other cards.
+    const unboundNonTag = list.find((c) => !c?.boundCardKey && !isTagChar(c) && collectNameKeys(c).has(needle));
+    if (unboundNonTag) return unboundNonTag;
+    const unboundTag = list.find((c) => !c?.boundCardKey && isTagChar(c) && collectNameKeys(c).has(needle));
+    if (unboundTag) return unboundTag;
+    return list.find((c) => collectNameKeys(c).has(needle)) || null;
 }
 
 function findByNameOrAlias(list, name) {
@@ -182,6 +185,44 @@ export const dbAssetSyncMethods = {
             }
         } catch {
             // Ignore in headless/non-ST environments.
+        }
+
+        // 3) Run an initial 0-AI sync shortly after boot when enabled (do not wait
+        //    for an APP_READY that may already have fired before init).
+        if (getDbSyncSettings().enabled) {
+            this.scheduleDbAssetSync(600);
+        }
+    },
+
+    /**
+     * Composite sync scope: character card + current chat branch. Switching to
+     * another chat of the same card must still sync that chat's database tables.
+     */
+    currentDbSyncScopeKey() {
+        try {
+            const ctx = getSTContext();
+            const cardKey = this.currentStCardKey?.() || this.activeStCard?.cardKey || '';
+            const chatId = String(ctx?.chatId || ctx?.chat_metadata?.file_name || '').trim();
+            return `${cardKey}::${chatId}`;
+        } catch {
+            const cardKey = this.currentStCardKey?.() || this.activeStCard?.cardKey || '';
+            return `${cardKey}::`;
+        }
+    },
+
+    /**
+     * Silent sync trigger for open()/switchTab('wardrobe'): runs once per
+     * card+chat scope per session so repeated tab switches never spam empty syncs.
+     */
+    maybeScheduleDbSyncForCurrentCard(delayMs = 300) {
+        try {
+            if (!getDbSyncSettings().enabled) return false;
+            const scopeKey = this.currentDbSyncScopeKey();
+            if (this._dbSyncLastScopeKey && this._dbSyncLastScopeKey === scopeKey) return false;
+            this.scheduleDbAssetSync(delayMs);
+            return true;
+        } catch {
+            return false;
         }
     },
 
@@ -300,6 +341,7 @@ export const dbAssetSyncMethods = {
         const activeCard = this.activeStCard || getActiveStCardInfo() || {};
         const cardKey = this.currentStCardKey?.() || activeCard.cardKey || '';
         const cardName = String(activeCard.cardName || '').trim();
+        const scopeKey = this.currentDbSyncScopeKey();
         const targetFilter = Array.isArray(targetNames) && targetNames.length
             ? new Set(targetNames.map(normNameKey).filter(Boolean))
             : null;
@@ -313,6 +355,8 @@ export const dbAssetSyncMethods = {
 
             const extracted = extractDirectDatabaseAssets(tables);
             this.dbSyncHasDrawAssetTable = Boolean(extracted.hasDrawAssetTable);
+            const characterTableCount = (tables || []).filter((t) => isCharacterInfoTable(t)).length;
+            const recognizedCharacters = extracted.directCharacters.length + extracted.zhSkeletonCharacters.length;
 
             let chars = await getCharacters();
             let outfits = await getOutfits();
@@ -322,6 +366,8 @@ export const dbAssetSyncMethods = {
 
             const stats = {
                 hasDrawAssetTable: Boolean(extracted.hasDrawAssetTable),
+                characterTables: characterTableCount,
+                recognizedCharacters,
                 charactersCreated: 0,
                 charactersUpdated: 0,
                 skeletonsCreated: 0,
@@ -337,19 +383,22 @@ export const dbAssetSyncMethods = {
                 const zhRefCombined = [item.zhAppearance, item.nsfwBody].filter(Boolean).join('；');
                 const existing = findCharByName(chars, item.name, cardKey);
                 if (existing) {
-                    const mergedZh = mergeDbZhAppearance(existing, zhRefCombined, item.appearance);
-                    const nextAppearance = mergedZh.appearance;
-                    const nextGender = (existing.gender && existing.gender !== 'other')
+                    const protectTag = existing.sourceType === 'tag' && !existing.boundCardKey;
+                    const mergedZh = mergeDbZhAppearance(existing, zhRefCombined, protectTag ? '' : item.appearance);
+                    const nextAppearance = protectTag ? existing.appearance : mergedZh.appearance;
+                    const nextGender = protectTag
                         ? existing.gender
-                        : (item.gender || existing.gender || 'other');
-                    const nextSummary = String(existing.summary || '').trim() || item.summary || '';
-                    const keepUnboundTag = existing.sourceType === 'tag' && !existing.boundCardKey;
-                    const nextBoundCardKey = existing.boundCardKey || (keepUnboundTag ? '' : cardKey);
-                    const nextBoundCardName = existing.boundCardName || (nextBoundCardKey ? cardName : '');
+                        : ((existing.gender && existing.gender !== 'other')
+                            ? existing.gender
+                            : (item.gender || existing.gender || 'other'));
+                    const nextSummary = protectTag ? existing.summary : (String(existing.summary || '').trim() || item.summary || '');
+                    const nextBoundCardKey = protectTag ? '' : (existing.boundCardKey || cardKey);
+                    const nextBoundCardName = protectTag ? '' : (existing.boundCardName || (nextBoundCardKey ? cardName : ''));
                     const changed = nextAppearance !== existing.appearance
                         || nextGender !== existing.gender
                         || nextSummary !== existing.summary
                         || nextBoundCardKey !== existing.boundCardKey
+                        || nextBoundCardName !== existing.boundCardName
                         || mergedZh.dbZhAppearance !== String(existing.dbZhAppearance || '').trim()
                         || mergedZh.pendingZhAppearance !== String(existing.pendingZhAppearance || '')
                         || (existing.pendingZhAppearance && nextAppearance);
@@ -362,6 +411,8 @@ export const dbAssetSyncMethods = {
                             pendingZhClothing: existing.pendingZhClothing || item.zhClothing || '',
                             dbZhAppearance: mergedZh.dbZhAppearance,
                             summary: nextSummary,
+                            sourceType: protectTag ? 'tag' : existing.sourceType,
+                            sourceName: protectTag ? existing.sourceName : existing.sourceName,
                             boundCardKey: nextBoundCardKey,
                             boundCardName: nextBoundCardName,
                             // Strictly protect user LoRAs, covers, outfits & aliases
@@ -409,13 +460,16 @@ export const dbAssetSyncMethods = {
                 const zhAppCombined = [sk.zhAppearance, sk.nsfwBody].filter(Boolean).join('；');
                 const existing = findCharByName(chars, sk.name, cardKey);
                 if (existing) {
+                    const protectTag = existing.sourceType === 'tag' && !existing.boundCardKey;
                     const mergedZh = mergeDbZhAppearance(existing, zhAppCombined, '');
                     const nextPendingZh = mergedZh.pendingZhAppearance;
                     const nextPendingCloth = String(existing.pendingZhClothing || '').trim() || sk.zhClothing || '';
-                    const nextGender = (existing.gender && existing.gender !== 'other')
+                    const nextGender = protectTag
                         ? existing.gender
-                        : (sk.gender || existing.gender || 'other');
-                    const nextSummary = String(existing.summary || '').trim() || sk.summary || '';
+                        : ((existing.gender && existing.gender !== 'other')
+                            ? existing.gender
+                            : (sk.gender || existing.gender || 'other'));
+                    const nextSummary = protectTag ? existing.summary : (String(existing.summary || '').trim() || sk.summary || '');
                     const nextDbZh = mergedZh.dbZhAppearance;
                     if (
                         nextPendingZh !== (existing.pendingZhAppearance || '')
@@ -431,6 +485,10 @@ export const dbAssetSyncMethods = {
                             pendingZhAppearance: nextPendingZh,
                             pendingZhClothing: nextPendingCloth,
                             dbZhAppearance: nextDbZh,
+                            sourceType: protectTag ? 'tag' : existing.sourceType,
+                            sourceName: existing.sourceName,
+                            boundCardKey: protectTag ? '' : existing.boundCardKey,
+                            boundCardName: protectTag ? '' : existing.boundCardName,
                             boundLoras: existing.boundLoras,
                             autoApplyBoundLoras: existing.autoApplyBoundLoras,
                             recommendedOutfitIds: existing.recommendedOutfitIds,
@@ -629,18 +687,30 @@ export const dbAssetSyncMethods = {
             }
 
             if (manual && !silentToast) {
-                const summaryParts = [];
-                if (stats.charactersCreated) summaryParts.push(`新增角色 ${stats.charactersCreated}`);
-                if (stats.skeletonsCreated) summaryParts.push(`中文骨架 ${stats.skeletonsCreated}`);
-                if (stats.outfitsCreated) summaryParts.push(`服装 ${stats.outfitsCreated}`);
-                if (stats.scenesCreated) summaryParts.push(`场景 ${stats.scenesCreated}`);
-                if (stats.translated) summaryParts.push(`已转译外貌 ${stats.translated}`);
-                const msg = summaryParts.length
-                    ? `数据库同步完成：${summaryParts.join(' · ')}`
-                    : (tables.length ? '数据库已是最新，没有需要新增的资产。' : '未读取到数据库表格（请确认数据库插件已启用）。');
-                toast(msg, summaryParts.length ? 'success' : 'info');
+                if (!tables.length) {
+                    toast('未读取到数据库表格（请确认数据库插件已启用，或当前聊天包含数据库表快照）。', 'info');
+                } else if (recognizedCharacters === 0) {
+                    toast(`数据库同步完成：读取到 ${tables.length} 张表，但未识别到角色表或角色行（请检查表头是否包含「姓名/角色名」以及「外貌/性别/简介」等列）。`, 'info');
+                } else {
+                    const summaryParts = [];
+                    if (characterTableCount) summaryParts.push(`识别 ${characterTableCount} 张角色表`);
+                    if (stats.charactersCreated) summaryParts.push(`新增角色 ${stats.charactersCreated}`);
+                    if (stats.skeletonsCreated) summaryParts.push(`中文骨架 ${stats.skeletonsCreated} 人（可在角色详情一键转译为英文）`);
+                    if (stats.charactersUpdated) summaryParts.push(`更新角色 ${stats.charactersUpdated}`);
+                    if (stats.outfitsCreated) summaryParts.push(`服装 ${stats.outfitsCreated}`);
+                    if (stats.scenesCreated) summaryParts.push(`场景 ${stats.scenesCreated}`);
+                    if (stats.translated) summaryParts.push(`已转译外貌 ${stats.translated}`);
+                    if (!summaryParts.length) summaryParts.push(`角色均已是最新（共 ${recognizedCharacters} 人）`);
+                    toast(`数据库同步完成：${summaryParts.join(' · ')}`, 'success');
+                }
             }
 
+            // Only lock the card+chat scope after tables were actually read; an empty
+            // read usually means the DB plugin / chat is not ready yet, so the next
+            // open()/wardrobe visit should retry automatically.
+            if (tables.length > 0) {
+                this._dbSyncLastScopeKey = scopeKey;
+            }
             return {
                 ok: true,
                 ...stats,

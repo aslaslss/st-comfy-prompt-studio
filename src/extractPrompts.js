@@ -1305,6 +1305,7 @@ export function buildStoryPromptUserPrompt({
     extra = '',
     characterName = '',
     style = 'moss',
+    companionContext = null,
 } = {}) {
     const spec = getExtractStyle(style);
     const charLines = (characters || []).map((item) => {
@@ -1316,7 +1317,37 @@ export function buildStoryPromptUserPrompt({
         return `- id: ${id} | name: ${name} | gender: ${gender}${summary ? ` | summary: ${summary}` : ''}${card ? ` | card: ${card}` : ''}`;
     });
     const outfitLines = (outfits || []).map((item) => `- id: ${cleanText(item?.id)} | name: ${cleanText(item?.name)}`);
-    return [
+    const companionLines = [];
+    if (companionContext && typeof companionContext === 'object') {
+        const envParts = [];
+        if (cleanText(companionContext.location)) envParts.push(`地点：${cleanText(companionContext.location)}`);
+        if (cleanText(companionContext.season)) envParts.push(`季节：${cleanText(companionContext.season)}`);
+        if (cleanText(companionContext.weather)) envParts.push(`天气：${cleanText(companionContext.weather)}`);
+        if (cleanText(companionContext.timeOfDay)) envParts.push(`时段：${cleanText(companionContext.timeOfDay)}`);
+        if (typeof companionContext.isLewd === 'boolean') {
+            envParts.push(`亲密/色色态：${companionContext.isLewd ? '是' : '否'}`);
+        }
+        if (envParts.length) companionLines.push(`- 场景环境：${envParts.join(' | ')}`);
+        const plays = Array.isArray(companionContext.selectedPlays)
+            ? companionContext.selectedPlays.map((p) => cleanText(p)).filter(Boolean)
+            : [];
+        if (plays.length) companionLines.push(`- 当前勾选玩法：${plays.join('、')}`);
+        const present = Array.isArray(companionContext.presentCharacters)
+            ? companionContext.presentCharacters.filter((c) => c && cleanText(c.name))
+            : [];
+        if (present.length) {
+            companionLines.push('- 在场角色清单：');
+            for (const c of present) {
+                const details = [];
+                if (cleanText(c.emotion)) details.push(`情绪=${cleanText(c.emotion)}`);
+                if (cleanText(c.clothing)) details.push(`穿着=${cleanText(c.clothing)}`);
+                if (cleanText(c.status)) details.push(`状态=${cleanText(c.status)}`);
+                if (cleanText(c.pregnancyStage)) details.push(`孕期=${cleanText(c.pregnancyStage)}`);
+                companionLines.push(`  - ${cleanText(c.name)}${details.length ? `（${details.join('；')}）` : ''}`);
+            }
+        }
+    }
+    const sections = [
         STORY_PROMPT_INPUT_MARKER,
         '请阅读以下聊天剧情并输出剧情分析 JSON：',
         '',
@@ -1330,11 +1361,22 @@ export function buildStoryPromptUserPrompt({
         '## 推荐服装索引（剧情穿着一致时优先复用这些 id）',
         outfitLines.length ? outfitLines.join('\n') : '（暂无推荐服装）',
         '',
+    ];
+    if (companionLines.length) {
+        sections.push(
+            '## 状态栏实时场景真值（高置信参考，优先采信）',
+            ...companionLines,
+            '请优先按上方在场角色名匹配角色库 `matchedCharacterId`，并结合实时地点、天气、穿着与状态生成 `scenePrompt` 与 `clothingPrompt`。',
+            '',
+        );
+    }
+    sections.push(
         '## 最近聊天剧情',
         cleanText(excerpt) || '（无聊天内容）',
         '',
         '只输出 JSON。',
-    ].join('\n');
+    );
+    return sections.join('\n');
 }
 
 function normalizeStoryCharacter(raw) {
