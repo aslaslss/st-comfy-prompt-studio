@@ -224,9 +224,12 @@ export const wardrobeMethods = {
         const changed = String(prev.cardKey || '') !== String(info.cardKey || '');
         if (changed) {
             this._wardrobeDirty = true;
-            if (info.cardKey) {
-                this.applyWorldWorkspaceForCard?.(info.cardKey);
+            const nextWsKey = String(info.cardKey || info.cardName || '');
+            if (nextWsKey && this._lastWorldWorkspaceCardKey !== nextWsKey) {
+                this._lastWorldWorkspaceCardKey = nextWsKey;
+                this.applyWorldWorkspaceForCard?.(info.cardKey, info.cardName);
             }
+            this.renderRpFloatWindow?.();
             if (getDbSyncSettings().enabled) {
                 this.scheduleDbAssetSync?.(500);
             }
@@ -1894,6 +1897,7 @@ export const wardrobeMethods = {
                     <span class="cps-outfit-mini-actions">
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append">追加</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace">替换</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs${isCurrentOutfit ? ' is-active' : ''}" data-action="outfit-set-current" data-id="${htmlValue(outfit.id)}" data-char-id="${htmlValue(character.id)}" title="设为该角色当前穿着">${isCurrentOutfit ? '✓ 当前穿着' : '👗 设为当前穿着'}</button>
                     </span>
                 </div>`;
             }).join('')}</div>`
@@ -3434,9 +3438,111 @@ export const wardrobeMethods = {
                 <div class="cps-outfit-card-actions">
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="append" title="把服装描述追加写入编辑区"><i class="fa-solid fa-file-import" aria-hidden="true"></i>写入</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-write" data-id="${htmlValue(outfit.id)}" data-mode="replace" title="把服装描述替换写入编辑区"><i class="fa-solid fa-rotate" aria-hidden="true"></i>替换</button>
+                    ${(() => {
+                        const activeChar = this.activeCharacter?.(this.uiState?.().activeCharacterId);
+                        if (!activeChar) return '';
+                        const isCur = activeChar.currentOutfitId === outfit.id;
+                        return `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs${isCur ? ' is-active' : ''}" data-action="outfit-set-current" data-id="${htmlValue(outfit.id)}" data-char-id="${htmlValue(activeChar.id)}" title="设为当前角色正在穿的服装">${isCur ? '✓ 当前穿着' : '👗 设为当前穿着'}</button>`;
+                    })()}
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="outfit-prompt-preview" data-id="${htmlValue(outfit.id)}" title="预览完整提示词" aria-expanded="${promptOpen ? 'true' : 'false'}"><i class="fa-solid fa-eye" aria-hidden="true"></i>预览</button>
                 </div>
             </article>`;
+    },
+
+    async setCharacterCurrentOutfitFlow(outfitId, characterId = '') {
+        const outfit = (this.outfits || []).find((item) => item.id === outfitId);
+        if (!outfit) {
+            toast('未找到该服装记录。', 'warning');
+            return null;
+        }
+        const charId = characterId || this.uiState?.().activeCharacterId || '';
+        const character = this.activeCharacter?.(charId);
+        if (!character) {
+            toast('请先进入某个角色详情后再设为当前穿着。', 'info');
+            return null;
+        }
+        const oneShotBridge = (() => {
+            try { if (typeof globalThis.__ubOneShotPromptBridge?.push === 'function') return globalThis.__ubOneShotPromptBridge; } catch { /* ignore */ }
+            try {
+                if (globalThis.parent && globalThis.parent !== globalThis && typeof globalThis.parent.__ubOneShotPromptBridge?.push === 'function') {
+                    return globalThis.parent.__ubOneShotPromptBridge;
+                }
+            } catch { /* ignore */ }
+            return null;
+        })();
+        const applyWear = async (pushToStory = false) => {
+            const updated = normalizeCharacter({
+                ...character,
+                currentOutfitId: outfit.id,
+                updatedAt: new Date().toISOString(),
+            });
+            await saveCharacter(updated);
+            await this.reloadWardrobeData?.().catch(() => {});
+            this.renderWardrobe?.();
+            this.renderRpFloatWindow?.();
+            if (pushToStory && oneShotBridge) {
+                try {
+                    const summary = `【换装同步】${character.name} 现在换上了「${outfit.name}」${outfit.prompt ? `（${String(outfit.prompt).slice(0, 120)}）` : ''}。`;
+                    const res = await oneShotBridge.push({
+                        source: 'comfy_outfit',
+                        category: '换装同步',
+                        title: `${character.name} 换装`,
+                        content: summary,
+                        visibility: 'mention',
+                        peer: character.name,
+                    });
+                    if (res && res.ok === false) {
+                        throw new Error(res.reason || '状态栏未启用一次性注入槽');
+                    }
+                    toast(`已设为「${character.name}」当前穿着，并已推入下轮正文。`, 'success');
+                    return updated;
+                } catch (err) {
+                    toast(`已设为当前穿着，但推入正文失败：${err?.message || err}`, 'warning');
+                    return updated;
+                }
+            }
+            toast(`已将「${outfit.name}」设为「${character.name}」的当前穿着。`, 'success');
+            return updated;
+        };
+        if (!oneShotBridge) {
+            return applyWear(false);
+        }
+        return new Promise((resolve) => {
+            let settled = false;
+            const modal = this.openAppDialog({
+                title: '👗 设为当前穿着',
+                subtitle: `将「${outfit.name}」设为「${character.name}」当前穿着的服装。`,
+                body: `
+                    <label class="cps-check" style="margin-top:4px">
+                        <input type="checkbox" id="cps-wear-push-oneshot">
+                        <span>同时把本次换装推入下轮正文（可选，勾选后生效）</span>
+                    </label>`,
+                onClose: () => {
+                    if (!settled) { settled = true; resolve(null); }
+                },
+            });
+            const footer = document.createElement('div');
+            footer.className = 'cps-form-actions';
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'cps-btn cps-btn-ghost';
+            cancelBtn.textContent = '取消';
+            cancelBtn.addEventListener('click', () => modal.close());
+            const confirmBtn = document.createElement('button');
+            confirmBtn.type = 'button';
+            confirmBtn.className = 'cps-btn cps-btn-primary';
+            confirmBtn.textContent = '确认换上';
+            confirmBtn.addEventListener('click', async () => {
+                if (settled) return;
+                settled = true;
+                const pushChecked = Boolean(modal.body.querySelector('#cps-wear-push-oneshot')?.checked);
+                modal.close();
+                resolve(await applyWear(pushChecked));
+            });
+            footer.append(cancelBtn, confirmBtn);
+            modal.footer.appendChild(footer);
+            modal.footer.hidden = false;
+        });
     },
 
     outfitClosetListHtml({ outfits = [] } = {}) {

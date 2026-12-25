@@ -599,6 +599,12 @@ export class PromptStudioApp {
         // Re-calibrate the active SillyTavern character card every time the
         // workbench opens (covers hosts that miss CHAT_CHANGED).
         this.refreshActiveStCard({ silent: true });
+        const openedCard = this.activeStCard || getActiveStCardInfo();
+        const openedWsKey = String(openedCard?.cardKey || openedCard?.cardName || '');
+        if (openedWsKey && this._lastWorldWorkspaceCardKey !== openedWsKey) {
+            this._lastWorldWorkspaceCardKey = openedWsKey;
+            this.applyWorldWorkspaceForCard?.(openedCard.cardKey, openedCard.cardName);
+        }
         this.maybeScheduleDbSyncForCurrentCard?.(300);
         // Mobile always starts with the presets sidebar collapsed so the
         // editor owns the full viewport; desktop keeps its saved preference.
@@ -810,7 +816,20 @@ export class PromptStudioApp {
         };
         window.addEventListener('resize', this.onWindowResize);
         this.activeStCard = getActiveStCardInfo();
-        this.unbindStCardEvents = subscribeStCardChanges(() => this.handleStCardChanged());
+        const initWsKey = String(this.activeStCard?.cardKey || this.activeStCard?.cardName || '');
+        if (initWsKey) {
+            this._lastWorldWorkspaceCardKey = initWsKey;
+            this.applyWorldWorkspaceForCard?.(this.activeStCard.cardKey, this.activeStCard.cardName);
+        }
+        this.unbindStCardEvents = subscribeStCardChanges((nextInfo) => {
+            this.handleStCardChanged(nextInfo);
+            const curCard = this.activeStCard || getActiveStCardInfo();
+            const curWsKey = String(curCard?.cardKey || curCard?.cardName || '');
+            if (curWsKey && this._lastWorldWorkspaceCardKey !== curWsKey) {
+                this._lastWorldWorkspaceCardKey = curWsKey;
+                this.applyWorldWorkspaceForCard?.(curCard.cardKey, curCard.cardName);
+            }
+        });
         this.initAutoStorySync?.();
         this.applyTheme();
         this.wasMobileViewport = this.isMobileViewport();
@@ -3386,6 +3405,8 @@ export class PromptStudioApp {
                 return this.copyOutfitPromptText(el.dataset.id || '');
             case 'outfit-write':
                 return this.writeOutfitFlow(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'outfit-set-current':
+                return this.setCharacterCurrentOutfitFlow?.(el.dataset.id || '', el.dataset.charId || '');
             case 'outfit-combine-write':
                 return this.writeMixedOutfitsFlow(el.dataset.mode === 'replace' ? 'replace' : 'append', el.dataset.withCharacter === '1');
             case 'outfit-save-set':
@@ -6435,7 +6456,16 @@ export class PromptStudioApp {
             const trigText = triggerResult.matches.map((m) => String(m.rule?.addPositive || m.rule?.name || '').trim()).filter(Boolean).join(', ');
             if (trigText) promptSegments.push({ kind: 'trigger', label: '触发器', text: trigText });
         }
-        if (dynOverlay.active && dynOverlay.modifiersText) {
+        if (dynOverlay.active && Array.isArray(dynOverlay.segments) && dynOverlay.segments.length) {
+            for (const seg of dynOverlay.segments) {
+                if (!seg?.text) continue;
+                promptSegments.push({
+                    kind: seg.kind || (seg.key === 'phoneRemoteToy' ? 'remote-toy' : 'dynamic'),
+                    label: seg.label || '动态状态',
+                    text: String(seg.text).trim(),
+                });
+            }
+        } else if (dynOverlay.active && dynOverlay.modifiersText) {
             promptSegments.push({ kind: 'dynamic', label: '动态状态', text: dynOverlay.modifiersText });
         }
         if (!options.skipFixedPrompts && fixedSnapshot?.post) {
@@ -7137,8 +7167,8 @@ Object.assign(
         openVlmImageBuilderModal() { return openVlmImageBuilderModal(this); },
         handleManualFreeVram(opts) { return handleManualFreeVram(this, opts); },
         applyWorldWorkspace(id, opts) { return applyWorldWorkspace(this, id, opts); },
-        applyWorldWorkspaceForCard(cardKey) { return applyWorldWorkspaceForCard(this, cardKey); },
-        buildPromptXRayHtml(segments) { return buildPromptXRayHtml(segments); },
+        applyWorldWorkspaceForCard(cardKey, cardName) { return applyWorldWorkspaceForCard(this, cardKey, cardName); },
+        buildPromptXRayHtml(segments, opts) { return buildPromptXRayHtml(segments, opts); },
     },
 );
 

@@ -169,6 +169,94 @@ function extractChatFallbackHints(chatText = '') {
     };
 }
 
+function readPhoneRemoteToyState() {
+    const win = typeof window !== 'undefined' ? window : globalThis;
+    try {
+        if (typeof win?.__ubpCoreApi?.getRemoteToyState === 'function') {
+            return win.__ubpCoreApi.getRemoteToyState();
+        }
+        if (typeof globalThis.__ubpCoreApi?.getRemoteToyState === 'function') {
+            return globalThis.__ubpCoreApi.getRemoteToyState();
+        }
+    } catch { /* ignore */ }
+    try {
+        if (win?.parent && win.parent !== win && typeof win.parent.__ubpCoreApi?.getRemoteToyState === 'function') {
+            return win.parent.__ubpCoreApi.getRemoteToyState();
+        }
+    } catch { /* ignore cross-origin parent */ }
+    return null;
+}
+
+function resolveRemoteToyEntryForCharacter(remoteState, characterName = '') {
+    if (!remoteState || typeof remoteState !== 'object') return null;
+    const target = String(characterName || '').trim().toLowerCase();
+    if (!target) return null;
+    const matchesName = (candidate) => {
+        const n = String(candidate || '').trim().toLowerCase();
+        return Boolean(n && (n === target || n.includes(target) || target.includes(n)));
+    };
+    if (Array.isArray(remoteState)) {
+        return remoteState.find((item) => item && typeof item === 'object'
+            && matchesName(item.peer || item.characterName || item.targetName || item.name || item.charName)) || null;
+    }
+    const listCandidates = [remoteState.items, remoteState.targets, remoteState.activeTargets, remoteState.characters].filter(Array.isArray);
+    for (const list of listCandidates) {
+        const hit = list.find((item) => item && typeof item === 'object'
+            && matchesName(item.peer || item.characterName || item.targetName || item.name || item.charName));
+        if (hit) return hit;
+    }
+    const directName = remoteState.peer || remoteState.characterName || remoteState.targetName || remoteState.name || remoteState.charName || remoteState.activeCharacter;
+    if (matchesName(directName)) return remoteState;
+    if (remoteState.byCharacter && typeof remoteState.byCharacter === 'object') {
+        for (const [k, v] of Object.entries(remoteState.byCharacter)) {
+            if (v && typeof v === 'object' && (matchesName(k) || matchesName(v.peer || v.characterName || v.targetName || v.name || v.charName))) {
+                return v;
+            }
+        }
+    }
+    return null;
+}
+
+function mapPhoneRemoteToyPhrase(remoteState, characterName, isTagStyle) {
+    const entry = resolveRemoteToyEntryForCharacter(remoteState, characterName);
+    if (!entry) return '';
+    if (entry.enabled === false || entry.active === false) return '';
+    const level = pickNumber(entry, ['level', 'intensity', 'gear', 'power', 'strength']);
+    const hasLevel = Number.isFinite(level) && level > 0;
+    const hasChallenge = Boolean(
+        entry.challengeActive
+        || entry.challengeScene
+        || (Array.isArray(entry.challengeRules) && entry.challengeRules.length > 0)
+        || entry.enduranceChallenge
+        || entry.enduranceActive
+        || (entry.challenge && entry.challenge.active !== false)
+        || entry.catalyst
+        || entry.catalystActive
+        || (Array.isArray(entry.catalysts) && entry.catalysts.length > 0),
+    );
+    const isEdging = Boolean(
+        entry.edging
+        || entry.isEdging
+        || entry.denial
+        || /寸止|边缘|edging|denial|overdrive/i.test(String(entry.wave || entry.mode || entry.status || entry.state || '')),
+    );
+    if (!hasLevel && !hasChallenge && !isEdging) return '';
+
+    if ((hasLevel && level >= 5) || isEdging) {
+        return isTagStyle
+            ? 'heavy blush, trembling, watery eyes, tears in eyes, parted lips, dazed expression, sweat'
+            : 'deeply flushed cheeks, visibly trembling posture, glistening tears at the corners of dazed eyes, parted lips struggling to hold composure';
+    }
+    if ((hasLevel && level >= 3) || hasChallenge) {
+        return isTagStyle
+            ? 'blush, biting lip, holding back, light sweat, tense posture, shaky breath'
+            : 'flushed cheeks, biting lower lip while trying to hold back, light sheen of sweat and subtly tense posture';
+    }
+    return isTagStyle
+        ? 'light blush, shy expression, slightly flustered, averted gaze'
+        : 'soft shy blush across cheeks, slightly flustered expression with subtle tension';
+}
+
 /**
  * Computes temporary dynamic visual modifiers from live RP state.
  * Pure switch-based: active strictly when `settings.enabled === true`.
@@ -178,6 +266,7 @@ function extractChatFallbackHints(chatText = '') {
  * @param {string} [options.style] 'moss' | 'tag' | 'anima' | 'nai'
  * @param {string} [options.characterName] target character name
  * @param {object|null} [options.snapshot] optional override for window.__ubStoryContextSnapshot()
+ * @param {object|null} [options.remoteToyState] optional override for __ubpCoreApi.getRemoteToyState()
  * @param {string} [options.recentChatText] optional fallback text when snapshot is unavailable
  */
 export function buildDynamicStateOverlay({
@@ -185,6 +274,7 @@ export function buildDynamicStateOverlay({
     style = 'moss',
     characterName = '',
     snapshot = undefined,
+    remoteToyState = undefined,
     recentChatText = '',
 } = {}) {
     const cfg = settings && typeof settings === 'object' ? settings : { enabled: false };
@@ -213,45 +303,48 @@ export function buildDynamicStateOverlay({
     if (!snapshotUsed && cfg.chatFallback !== false && recentChatText) {
         liveSnapshot = extractChatFallbackHints(recentChatText);
     }
-    if (!liveSnapshot || typeof liveSnapshot !== 'object') {
-        return {
-            enabled: true,
-            active: false,
-            modifiersText: '',
-            segments: [],
-            snapshotUsed: false,
-        };
-    }
 
     const isTagStyle = style === 'tag' || style === 'nai' || style === 'anima';
-    const record = extractTargetRecord(liveSnapshot, characterName) || liveSnapshot;
     const segments = [];
 
-    if (cfg.emotion !== false) {
-        const rawEmotion = pickText(record, ['emotion', 'mood', 'attitude', 'expression'])
-            || pickText(liveSnapshot, ['emotion', 'mood']);
-        const text = mapEmotionPhrase(rawEmotion, isTagStyle);
-        if (text) segments.push({ key: 'emotion', label: '表情情绪', text });
+    if (liveSnapshot && typeof liveSnapshot === 'object') {
+        const record = extractTargetRecord(liveSnapshot, characterName) || liveSnapshot;
+
+        if (cfg.emotion !== false) {
+            const rawEmotion = pickText(record, ['emotion', 'mood', 'attitude', 'expression'])
+                || pickText(liveSnapshot, ['emotion', 'mood']);
+            const text = mapEmotionPhrase(rawEmotion, isTagStyle);
+            if (text) segments.push({ key: 'emotion', kind: 'dynamic', label: '表情情绪', text });
+        }
+        if (cfg.environment !== false) {
+            const weather = pickText(liveSnapshot, ['weather']) || pickText(record, ['weather']);
+            const timeOfDay = pickText(liveSnapshot, ['timeOfDay', 'time', 'period']) || pickText(record, ['timeOfDay']);
+            const text = mapEnvironmentPhrase(weather, timeOfDay, isTagStyle);
+            if (text) segments.push({ key: 'environment', kind: 'dynamic', label: '天气时段', text });
+        }
+        if (cfg.damage !== false) {
+            const rawDamage = pickText(record, ['damage', 'clothesState', 'clothingState', 'status'])
+                || pickText(liveSnapshot, ['damage', 'status']);
+            const text = mapDamagePhrase(rawDamage, isTagStyle);
+            if (text) segments.push({ key: 'damage', kind: 'dynamic', label: '战损湿身', text });
+        }
+        if (cfg.physiology !== false) {
+            const text = mapPhysiologyPhrase(record, liveSnapshot, isTagStyle);
+            if (text) segments.push({ key: 'physiology', kind: 'dynamic', label: '生理发情', text });
+        }
+        if (cfg.pregnancy !== false) {
+            const text = mapPregnancyPhrase(record, liveSnapshot, isTagStyle);
+            if (text) segments.push({ key: 'pregnancy', kind: 'dynamic', label: '孕期体型', text });
+        }
     }
-    if (cfg.environment !== false) {
-        const weather = pickText(liveSnapshot, ['weather']) || pickText(record, ['weather']);
-        const timeOfDay = pickText(liveSnapshot, ['timeOfDay', 'time', 'period']) || pickText(record, ['timeOfDay']);
-        const text = mapEnvironmentPhrase(weather, timeOfDay, isTagStyle);
-        if (text) segments.push({ key: 'environment', label: '天气时段', text });
-    }
-    if (cfg.damage !== false) {
-        const rawDamage = pickText(record, ['damage', 'clothesState', 'clothingState', 'status'])
-            || pickText(liveSnapshot, ['damage', 'status']);
-        const text = mapDamagePhrase(rawDamage, isTagStyle);
-        if (text) segments.push({ key: 'damage', label: '战损湿身', text });
-    }
-    if (cfg.physiology !== false) {
-        const text = mapPhysiologyPhrase(record, liveSnapshot, isTagStyle);
-        if (text) segments.push({ key: 'physiology', label: '生理发情', text });
-    }
-    if (cfg.pregnancy !== false) {
-        const text = mapPregnancyPhrase(record, liveSnapshot, isTagStyle);
-        if (text) segments.push({ key: 'pregnancy', label: '孕期体型', text });
+
+    // Optional phone remote-toy contrast modifier: strictly gated by BOTH enabled AND phoneRemoteToy
+    if (cfg.phoneRemoteToy === true) {
+        const liveRemote = remoteToyState !== undefined ? remoteToyState : readPhoneRemoteToyState();
+        const toyText = mapPhoneRemoteToyPhrase(liveRemote, characterName, isTagStyle);
+        if (toyText) {
+            segments.push({ key: 'phoneRemoteToy', kind: 'remote-toy', label: '中控台反差', text: toyText });
+        }
     }
 
     const modifiersText = segments.map((s) => s.text).filter(Boolean).join(', ');

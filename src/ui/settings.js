@@ -281,10 +281,12 @@ export const settingsMethods = {
                         <label for="cps-builtin-wf-select">一键加载内置工作流模板</label>
                         <div class="cps-input-row">
                             <select id="cps-builtin-wf-select" class="cps-input cps-select">
+                                <option value="">-- 选择要导入的内置模板（不点「导入模板」不会生效） --</option>
                                 ${(BUILTIN_WORKFLOW_TEMPLATES || []).map((tpl) => `<option value="${htmlValue(tpl.id)}">${htmlValue(tpl.name)} · ${htmlValue(tpl.description || '')}</option>`).join('')}
                             </select>
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-v25-act="load-builtin-wf"><i class="fa-solid fa-download"></i>导入模板</button>
                         </div>
+                        <span class="cps-meta">说明：上方「工作流预设」才是当前生效主工作流；导入模板后可直接在上方切换或删除，并在下方 JSON 框 / 简易修改 / 可视化中编辑。</span>
                     </div>
                 </div>
                 <div class="cps-settings-grid cps-settings-grid-2" style="margin-top:8px">
@@ -412,27 +414,37 @@ export const settingsMethods = {
     worldWorkspacesSectionHtml(profileList = []) {
         const workspaces = getWorldWorkspaces();
         const active = getActiveWorldWorkspace();
+        const profileNameById = new Map((profileList || []).map((p) => [p.id, p.name]));
         return this.settingsSection('world-workspaces', '世界观套件（多画风一键切换）', '将配置档案、工作流与固定提示词打包为世界观套件，可手动一键切换，也可按角色卡关键词自动匹配。', `
             <div class="cps-v25-ws-list">
-                ${workspaces.length ? workspaces.map((ws) => `
-                    <div class="cps-v25-ws-row ${active?.id === ws.id ? 'is-active' : ''}">
+                ${workspaces.length ? workspaces.map((ws) => {
+                    const isCurrent = active?.id === ws.id;
+                    const profName = ws.dailyProfileId ? (profileNameById.get(ws.dailyProfileId) || ws.dailyProfileId) : '未绑定（沿用当前档案）';
+                    const kwList = (ws.cardKeywords && ws.cardKeywords.length ? ws.cardKeywords : ws.boundCards) || [];
+                    return `
+                    <div class="cps-v25-ws-row ${isCurrent ? 'is-active' : ''}">
                         <div class="cps-v25-ws-info">
-                            <b>${htmlValue(ws.name)}</b>
-                            <span class="cps-meta">关键词：${htmlValue((ws.cardKeywords || []).join(', ') || '未设置')}</span>
+                            <div class="cps-v25-ws-title-line"><b>${htmlValue(ws.name)}</b>${isCurrent ? '<span class="cps-pill cps-pill-accent">已启用</span>' : ''}</div>
+                            <span class="cps-meta">绑定档案：${htmlValue(profName)} · 自动匹配关键词：${htmlValue(kwList.join(', ') || '未设置')}</span>
                         </div>
                         <div class="cps-btn-row">
-                            <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-v25-act="ws-apply" data-ws-id="${htmlValue(ws.id)}">${active?.id === ws.id ? '已启用' : '切换'}</button>
-                            <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-xs" data-v25-act="ws-delete" data-ws-id="${htmlValue(ws.id)}"><i class="fa-solid fa-trash-can"></i></button>
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-v25-act="ws-apply" data-ws-id="${htmlValue(ws.id)}">${isCurrent ? '已启用' : '切换'}</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-v25-act="ws-edit" data-ws-id="${htmlValue(ws.id)}"><i class="fa-solid fa-pen"></i>编辑</button>
+                            ${ws.builtin ? '' : `<button type="button" class="cps-btn cps-btn-danger-outline cps-btn-xs" data-v25-act="ws-delete" data-ws-id="${htmlValue(ws.id)}" title="删除自定义套件"><i class="fa-solid fa-trash-can"></i></button>`}
                         </div>
-                    </div>`).join('') : '<div class="cps-meta">还没有世界观套件，可在下方新建并将当前配置档案保存为套件。</div>'}
+                    </div>`;
+                }).join('') : '<div class="cps-meta">还没有世界观套件，可在下方新建并将当前配置档案保存为套件。</div>'}
             </div>
+            <input id="cps-v25-ws-edit-id" type="hidden" value="">
             <div class="cps-settings-grid cps-settings-grid-3" style="margin-top:10px">
                 <label class="cps-field"><span>套件名称</span><input id="cps-v25-ws-name" class="cps-input cps-input-sm" type="text" placeholder="如：古风仙侠 / 现代写实"></label>
-                <label class="cps-field"><span>绑定配置档案</span><select id="cps-v25-ws-profile" class="cps-input cps-select cps-input-sm">${profileList.map((p) => `<option value="${htmlValue(p.id)}">${htmlValue(p.name)}</option>`).join('')}</select></label>
+                <label class="cps-field"><span>绑定配置档案</span><select id="cps-v25-ws-profile" class="cps-input cps-select cps-input-sm"><option value="">不切换档案（沿用当前）</option>${profileList.map((p) => `<option value="${htmlValue(p.id)}">${htmlValue(p.name)}</option>`).join('')}</select></label>
                 <label class="cps-field"><span>角色卡自动匹配关键词（逗号分隔）</span><input id="cps-v25-ws-keywords" class="cps-input cps-input-sm" type="text" placeholder="如：古风, 仙侠, 修仙"></label>
             </div>
             <div class="cps-form-actions cps-form-actions-left" style="margin-top:8px">
-                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-v25-act="ws-create"><i class="fa-solid fa-plus"></i>保存为世界观套件</button>
+                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" id="cps-v25-ws-submit" data-v25-act="ws-create"><i class="fa-solid fa-plus"></i>保存为世界观套件</button>
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" id="cps-v25-ws-cancel-edit" data-v25-act="ws-cancel-edit" hidden>取消编辑</button>
+                <span class="cps-meta" id="cps-v25-ws-form-hint"></span>
             </div>`);
     },
 
@@ -446,6 +458,9 @@ export const settingsMethods = {
                 <label class="cps-check"><input type="checkbox" data-v25-ds="damage" ${checkbox(ds.damage !== false)}><span>战损湿身状态</span></label>
                 <label class="cps-check"><input type="checkbox" data-v25-ds="physiology" ${checkbox(ds.physiology !== false)}><span>生理潮红汗湿</span></label>
                 <label class="cps-check"><input type="checkbox" data-v25-ds="pregnancy" ${checkbox(ds.pregnancy !== false)}><span>孕期体型变化</span></label>
+            </div>
+            <div style="margin-top:8px">
+                <label class="cps-check"><input type="checkbox" data-v25-ds="phoneRemoteToy" ${checkbox(ds.phoneRemoteToy === true)}><span>⚡ 联动小手机中控台状态（仅中控台开启且命中该角色时临时叠加隐忍/脸红神态，默认关）</span></label>
             </div>`);
     },
 
@@ -520,6 +535,7 @@ export const settingsMethods = {
             const act = btn.dataset.v25Act;
             if (act === 'load-builtin-wf') {
                 const selId = root.querySelector('#cps-builtin-wf-select')?.value;
+                if (!selId) { toast('请先从下拉框选择一个内置工作流模板。', 'info'); return; }
                 const tpl = (BUILTIN_WORKFLOW_TEMPLATES || []).find((t) => t.id === selId);
                 if (!tpl) return;
                 try {
@@ -533,14 +549,62 @@ export const settingsMethods = {
                 toast(`已导入内置工作流模板「${tpl.name}」并设为当前工作流。`, 'success');
                 return;
             }
+            if (act === 'ws-edit') {
+                const id = btn.dataset.wsId || '';
+                const ws = getWorldWorkspaces().find((item) => item.id === id);
+                if (!ws) return;
+                const idInput = root.querySelector('#cps-v25-ws-edit-id');
+                const nameInput = root.querySelector('#cps-v25-ws-name');
+                const profSelect = root.querySelector('#cps-v25-ws-profile');
+                const kwInput = root.querySelector('#cps-v25-ws-keywords');
+                const submitBtn = root.querySelector('#cps-v25-ws-submit');
+                const cancelBtn = root.querySelector('#cps-v25-ws-cancel-edit');
+                const hintEl = root.querySelector('#cps-v25-ws-form-hint');
+                if (idInput) idInput.value = ws.id;
+                if (nameInput) nameInput.value = ws.name || '';
+                if (profSelect) profSelect.value = ws.dailyProfileId || '';
+                const kws = (ws.cardKeywords && ws.cardKeywords.length ? ws.cardKeywords : ws.boundCards) || [];
+                if (kwInput) kwInput.value = kws.join(', ');
+                if (submitBtn) submitBtn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i>更新世界观套件';
+                if (cancelBtn) cancelBtn.hidden = false;
+                if (hintEl) hintEl.textContent = `正在编辑：${ws.name}`;
+                nameInput?.focus?.();
+                return;
+            }
+            if (act === 'ws-cancel-edit') {
+                const idInput = root.querySelector('#cps-v25-ws-edit-id');
+                const nameInput = root.querySelector('#cps-v25-ws-name');
+                const profSelect = root.querySelector('#cps-v25-ws-profile');
+                const kwInput = root.querySelector('#cps-v25-ws-keywords');
+                const submitBtn = root.querySelector('#cps-v25-ws-submit');
+                const cancelBtn = root.querySelector('#cps-v25-ws-cancel-edit');
+                const hintEl = root.querySelector('#cps-v25-ws-form-hint');
+                if (idInput) idInput.value = '';
+                if (nameInput) nameInput.value = '';
+                if (profSelect) profSelect.value = '';
+                if (kwInput) kwInput.value = '';
+                if (submitBtn) submitBtn.innerHTML = '<i class="fa-solid fa-plus"></i>保存为世界观套件';
+                if (cancelBtn) cancelBtn.hidden = true;
+                if (hintEl) hintEl.textContent = '';
+                return;
+            }
             if (act === 'ws-create') {
+                const editId = String(root.querySelector('#cps-v25-ws-edit-id')?.value || '').trim();
                 const name = String(root.querySelector('#cps-v25-ws-name')?.value || '').trim();
                 if (!name) { toast('请输入世界观套件名称。', 'warning'); return; }
-                const profileId = root.querySelector('#cps-v25-ws-profile')?.value || this.currentProfile()?.id || '';
+                const profileId = String(root.querySelector('#cps-v25-ws-profile')?.value || '').trim();
                 const cardKeywords = String(root.querySelector('#cps-v25-ws-keywords')?.value || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-                saveWorldWorkspace({ name, profileId, cardKeywords, boundCards: cardKeywords });
+                saveWorldWorkspace({
+                    ...(editId ? { id: editId } : {}),
+                    name,
+                    dailyProfileId: profileId,
+                    profileId,
+                    cardKeywords,
+                    boundCards: cardKeywords,
+                });
                 this.renderSettings();
-                toast(`已保存世界观套件「${name}」。`, 'success');
+                this.renderRpFloatWindow?.();
+                toast(editId ? `已更新世界观套件「${name}」。` : `已保存世界观套件「${name}」。`, 'success');
                 return;
             }
             if (act === 'ws-apply') {
@@ -555,9 +619,14 @@ export const settingsMethods = {
             if (act === 'ws-delete') {
                 const id = btn.dataset.wsId || '';
                 if (id) {
-                    deleteWorldWorkspace(id);
-                    this.renderSettings();
-                    toast('已删除世界观套件。', 'info');
+                    try {
+                        deleteWorldWorkspace(id);
+                        this.renderSettings();
+                        this.renderRpFloatWindow?.();
+                        toast('已删除世界观套件。', 'info');
+                    } catch (err) {
+                        toast(err?.message || '删除失败。', 'warning');
+                    }
                 }
             }
         });

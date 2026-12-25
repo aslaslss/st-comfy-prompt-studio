@@ -28,6 +28,7 @@ import {
 } from './wardrobe.js';
 import { getSTContext } from './stIntegration.js';
 import { resolveImageBlob } from './diskStorage.js';
+import { getPhoneCoreApi, saveImageToPhoneModal } from './v25Features.js';
 import { toast, openModal, copyText, formatDateTime, createImageThumbnail } from './uiKit.js';
 import { htmlValue } from './ui/helpers.js';
 
@@ -131,7 +132,7 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
 /**
  * Fullscreen HD lightbox with zoom toggle, prev/next navigation, and prompt/seed inspection.
  */
-export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer = null, onSetCover = null, onInpaint = null, onUpscaleDetailer = null, onRenderXRay = null, onXRayRegenerate = null, onClose = null } = {}) {
+export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer = null, onSetCover = null, onInpaint = null, onUpscaleDetailer = null, onSaveToPhone = null, onRenderXRay = null, onXRayRegenerate = null, onClose = null } = {}) {
     const list = (items || []).filter((item) => item && item.url);
     if (!list.length) return null;
     let index = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
@@ -164,6 +165,7 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
                     ${onOpenDrawer ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="edit"><i class="fa-solid fa-sliders"></i>快捷修改</button>` : ''}
                     ${onInpaint ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="inpaint"><i class="fa-solid fa-paintbrush"></i>局部重绘</button>` : ''}
                     ${onUpscaleDetailer ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="upscale"><i class="fa-solid fa-wand-magic-sparkles"></i>修脸/高清</button>` : ''}
+                    ${onSaveToPhone ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="save-phone"><i class="fa-solid fa-mobile-screen-button"></i>📱 存进小手机</button>` : ''}
                     ${onSetCover ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="cover-char"><i class="fa-solid fa-user"></i>设为人物封面</button>` : ''}
                     ${onSetCover ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="cover-outfit"><i class="fa-solid fa-shirt"></i>设为服装封面</button>` : ''}
                     <button type="button" class="cps-icon-btn" data-lb="close" title="关闭 (Esc)" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
@@ -271,6 +273,8 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
         } else if (action === 'upscale') {
             close();
             onUpscaleDetailer?.(cur);
+        } else if (action === 'save-phone') {
+            onSaveToPhone?.(cur);
         } else if (action === 'cover-char') {
             onSetCover?.(cur, 'character');
         } else if (action === 'cover-outfit') {
@@ -344,10 +348,12 @@ export const imageActionMethods = {
             createdUrls.length = 0;
         };
         const canUpscale = typeof this.hasUpscaleDetailerConfigured === 'function' && this.hasUpscaleDetailerConfigured();
+        const hasPhoneApi = Boolean(getPhoneCoreApi());
         return openUnifiedLightbox(normalized, startIndex, {
             onOpenDrawer: opts.onOpenDrawer ?? ((cur) => this.openQuickImageEditDrawer(cur, { onRegenerated: () => onChanged?.() })),
             onInpaint: opts.onInpaint ?? ((cur) => this.openInpaintModal?.(cur)),
             onUpscaleDetailer: opts.onUpscaleDetailer ?? (canUpscale ? ((cur) => this.runUpscaleDetailer?.(cur)) : null),
+            onSaveToPhone: opts.onSaveToPhone !== undefined ? opts.onSaveToPhone : (hasPhoneApi ? ((cur) => saveImageToPhoneModal(this, cur)) : null),
             onRenderXRay: opts.onRenderXRay ?? ((segs, disabledSet) => this.buildPromptXRayHtml?.(segs, { interactive: true, disabledIndices: Array.from(disabledSet || []) }) || ''),
             onXRayRegenerate: opts.onXRayRegenerate ?? ((cur, activePositive) => {
                 this.generate?.({

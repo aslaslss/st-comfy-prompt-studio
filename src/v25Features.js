@@ -24,6 +24,7 @@ import {
     saveRpFloatWindowSettings,
     getStoragePolicy,
     getWorldWorkspaces,
+    getActiveWorldWorkspace,
     setActiveWorkspaceId,
     makeId,
 } from './profileManager.js';
@@ -51,12 +52,13 @@ import {
     normalizeCharacter,
     normalizeOutfit,
     classifyOutfitPart,
+    characterBoundCardKey,
     CHARACTER_WORLD_THEMES,
     CHARACTER_RACE_CATEGORIES,
     OUTFIT_STYLE_THEMES,
 } from './wardrobe.js';
 import { enforceBilingualAliases } from './atKeywordEngine.js';
-import { requestAiCompletion } from './stIntegration.js';
+import { requestAiCompletion, getActiveStCardInfo } from './stIntegration.js';
 import { toast, createImageThumbnail } from './uiKit.js';
 import { htmlValue as escapeHtml } from './ui/helpers.js';
 
@@ -67,6 +69,134 @@ function blobToDataUrl(blob) {
         reader.onload = () => resolve(String(reader.result || ''));
         reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
         reader.readAsDataURL(blob);
+    });
+}
+
+/* -------------------------------------------------------------------------- */
+/* 0. Optional Companion Phone Bridge (Save Image to Album / Vault)           */
+/* -------------------------------------------------------------------------- */
+
+export function getPhoneCoreApi() {
+    if (typeof window === 'undefined') return null;
+    try {
+        if (window.__ubpCoreApi && typeof window.__ubpCoreApi === 'object') return window.__ubpCoreApi;
+    } catch { /* ignore */ }
+    try {
+        if (window.parent && window.parent !== window && window.parent.__ubpCoreApi && typeof window.parent.__ubpCoreApi === 'object') {
+            return window.parent.__ubpCoreApi;
+        }
+    } catch { /* ignore */ }
+    return null;
+}
+
+export async function saveImageToPhoneModal(app, imageItem = {}) {
+    const api = getPhoneCoreApi();
+    if (!api) {
+        toast('未检测到伴生小手机插件，无法存入。', 'warn');
+        return false;
+    }
+    const canAlbum = typeof api.saveDataUrl === 'function';
+    const canVault = typeof api.saveToVault === 'function';
+    if (!canAlbum && !canVault) {
+        toast('当前伴生小手机版本未提供相册保存接口。', 'warn');
+        return false;
+    }
+
+    const chars = Array.isArray(app?.characters) ? app.characters : (Array.isArray(app?.state?.characters) ? app.state.characters : []);
+    const firstCharId = Array.isArray(imageItem?.characterIds) ? imageItem.characterIds[0] : '';
+    const matchedChar = firstCharId ? chars.find((c) => c.id === firstCharId) : null;
+    const defaultCharName = String(imageItem?.characterName || matchedChar?.name || '').trim();
+    const defaultDesc = String(imageItem?.caption || imageItem?.title || imageItem?.positive || '').trim().slice(0, 240);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'cps-v25-modal-overlay';
+    overlay.style.zIndex = '100020';
+    overlay.innerHTML = `
+        <div class="cps-v25-modal-card" style="max-width:440px;">
+            <div class="cps-v25-modal-header">
+                <h3><i class="fa-solid fa-mobile-screen-button"></i> 存进小手机</h3>
+                <button type="button" class="cps-icon-btn" data-phone-act="close" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="cps-v25-modal-body" style="display:flex;flex-direction:column;gap:10px;">
+                <div class="cps-meta">选择要存入的小手机相册位置（仅本地写入伴生小手机，不修改酒馆正文）。</div>
+                <label class="cps-field">
+                    <span class="cps-label">关联角色名（可选）</span>
+                    <input type="text" class="cps-input" data-phone-field="charName" value="${escapeHtml(defaultCharName)}" placeholder="如角色名，可留空">
+                </label>
+                <label class="cps-field">
+                    <span class="cps-label">图片备注 / 提示词摘要（可选）</span>
+                    <textarea class="cps-textarea" rows="2" data-phone-field="desc" placeholder="可选描述...">${escapeHtml(defaultDesc)}</textarea>
+                </label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+                    ${canAlbum ? '<button type="button" class="cps-btn cps-btn-primary" data-phone-act="album" style="flex:1;"><i class="fa-solid fa-images"></i> 存入普通相册</button>' : ''}
+                    ${canVault ? '<button type="button" class="cps-btn cps-btn-ghost" data-phone-act="vault" style="flex:1;"><i class="fa-solid fa-lock"></i> 🔒 存入相册密室</button>' : ''}
+                </div>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+
+    const close = () => { try { overlay.remove(); } catch { /* ignore */ } };
+    const resolveDataUrl = async () => {
+        const blob = await resolveImageBlob(imageItem);
+        if (blob) return blobToDataUrl(blob);
+        const rawUrl = String(imageItem?.url || '').trim();
+        if (rawUrl.startsWith('data:')) return rawUrl;
+        if (rawUrl) {
+            const resp = await fetch(rawUrl);
+            if (resp.ok) return blobToDataUrl(await resp.blob());
+        }
+        return '';
+    };
+
+    return new Promise((resolve) => {
+        let busy = false;
+        overlay.addEventListener('click', async (event) => {
+            if (event.target === overlay || event.target.closest('[data-phone-act="close"]')) {
+                close();
+                resolve(false);
+                return;
+            }
+            const btn = event.target.closest('[data-phone-act="album"], [data-phone-act="vault"]');
+            if (!btn || busy) return;
+            busy = true;
+            const target = btn.dataset.phoneAct;
+            const charName = String(overlay.querySelector('[data-phone-field="charName"]')?.value || '').trim();
+            const desc = String(overlay.querySelector('[data-phone-field="desc"]')?.value || '').trim();
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 写入中…';
+            try {
+                const dataUrl = await resolveDataUrl();
+                if (!dataUrl) throw new Error('无法读取原图数据');
+                const genMeta = imageItem?.positive ? { prompt: String(imageItem.positive).trim() } : undefined;
+                if (target === 'vault') {
+                    const res = await api.saveToVault({
+                        dataUrl,
+                        peer: charName,
+                        desc: desc || '密室私藏',
+                        ...(genMeta ? { gen: genMeta } : {}),
+                    });
+                    if (res && res.ok === false) throw new Error(res.error || '小手机密室写入失败');
+                    toast('已存入小手机相册密室。', 'success');
+                } else {
+                    const res = await api.saveDataUrl(dataUrl, {
+                        source: 'import',
+                        characters: charName ? [charName] : [],
+                        desc: desc || String(imageItem?.title || '').trim(),
+                        ...(genMeta ? { gen: genMeta } : {}),
+                    });
+                    if (!res || !res.path) throw new Error(res?.error || '小手机相册写入失败');
+                    toast('已存入小手机普通相册。', 'success');
+                }
+                close();
+                resolve(true);
+            } catch (err) {
+                toast(`存入小手机失败：${err?.message || err}`, 'error');
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+                busy = false;
+            }
+        });
     });
 }
 
@@ -150,11 +280,30 @@ export async function applyWorldWorkspace(app, workspaceId, { silent = false } =
     return ws;
 }
 
-export async function applyWorldWorkspaceForCard(app, cardKey) {
+export async function applyWorldWorkspaceForCard(app, cardKey, cardName = '') {
     const key = String(cardKey || '').trim();
-    if (!key) return null;
+    const name = String(cardName || '').trim();
+    if (!key && !name) return null;
+    const keyLower = key.toLowerCase();
+    const nameLower = name.toLowerCase();
+    const haystack = [nameLower, keyLower].filter(Boolean).join(' ');
     const workspaces = getWorldWorkspaces();
-    const matched = workspaces.find((ws) => Array.isArray(ws.boundCards) && ws.boundCards.includes(key));
+    const getTokens = (ws) => Array.from(new Set([
+        ...(Array.isArray(ws.boundCards) ? ws.boundCards : []),
+        ...(Array.isArray(ws.cardKeywords) ? ws.cardKeywords : []),
+    ].map((x) => String(x || '').trim()).filter(Boolean)));
+    // 1) Exact match on cardKey or cardName (case-insensitive)
+    let matched = workspaces.find((ws) => getTokens(ws).some((tok) => {
+        const t = tok.toLowerCase();
+        return (keyLower && t === keyLower) || (nameLower && t === nameLower);
+    }));
+    // 2) Substring keyword match against cardName / cardKey (case-insensitive)
+    if (!matched && haystack) {
+        matched = workspaces.find((ws) => getTokens(ws).some((tok) => {
+            const t = tok.toLowerCase();
+            return t.length >= 1 && haystack.includes(t);
+        }));
+    }
     if (!matched) return null;
     return applyWorldWorkspace(app, matched.id, { silent: true });
 }
@@ -170,10 +319,10 @@ export function openInpaintModal(app, imageItem = {}) {
 
     const modal = document.createElement('div');
     modal.id = 'cps-inpaint-modal';
-    modal.className = 'cps-modal-backdrop cps-inpaint-backdrop';
+    modal.className = 'cps-v25-modal-overlay cps-dialog-overlay cps-inpaint-backdrop';
     modal.innerHTML = `
-        <div class="cps-modal cps-inpaint-modal" role="dialog" aria-modal="true" aria-label="局部重绘">
-            <div class="cps-modal-header">
+        <div class="cps-v25-modal-card cps-inpaint-modal" role="dialog" aria-modal="true" aria-label="局部重绘">
+            <div class="cps-v25-modal-header">
                 <h3>🖌️ 局部重绘（Inpaint）</h3>
                 <button type="button" class="cps-icon-btn" data-inpaint="close" aria-label="关闭">✕</button>
             </div>
@@ -514,10 +663,10 @@ export function openVlmImageBuilderModal(app) {
 
     const modal = document.createElement('div');
     modal.id = 'cps-vlm-modal';
-    modal.className = 'cps-modal-backdrop';
+    modal.className = 'cps-v25-modal-overlay cps-dialog-overlay';
     modal.innerHTML = `
-        <div class="cps-modal cps-vlm-modal" role="dialog" aria-modal="true" aria-label="以图建角与拆衣">
-            <div class="cps-modal-header">
+        <div class="cps-v25-modal-card cps-vlm-modal" role="dialog" aria-modal="true" aria-label="以图建角与拆衣">
+            <div class="cps-v25-modal-header">
                 <h3>🖼️ 以图建角 / 拆衣（VLM 识图）</h3>
                 <button type="button" class="cps-icon-btn" data-vlm="close" aria-label="关闭">✕</button>
             </div>
@@ -740,8 +889,75 @@ export function openVlmImageBuilderModal(app) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 6. RP Floating Light Window (default OFF, NO progress bar, NO TTS)         */
+/* 6. RP Draggable Floating Ball + Light Panel (NO progress bar, NO TTS)      */
 /* -------------------------------------------------------------------------- */
+
+function resolveRpPresentCharacters(app) {
+    const out = [];
+    const seen = new Set();
+    let location = '';
+    const outfits = Array.isArray(app?.outfits) ? app.outfits : [];
+    const chars = Array.isArray(app?.characters) ? app.characters : [];
+    const outfitNameForChar = (name) => {
+        const rec = chars.find((c) => c?.name === name);
+        if (!rec?.currentOutfitId) return '';
+        return String(outfits.find((o) => o.id === rec.currentOutfitId)?.name || '').trim();
+    };
+    try {
+        const snap = typeof globalThis.__ubStoryContextSnapshot === 'function' ? globalThis.__ubStoryContextSnapshot() : null;
+        if (snap && typeof snap === 'object') {
+            location = String(snap.location || snap.scene || '').trim();
+            const list = Array.isArray(snap.presentCharacters) ? snap.presentCharacters : [];
+            for (const item of list) {
+                const name = String(typeof item === 'string' ? item : (item?.name || '')).trim();
+                if (!name || seen.has(name)) continue;
+                seen.add(name);
+                const outfitHint = String(
+                    (typeof item === 'object' ? (item?.outfit || item?.clothing || item?.wearing || item?.currentOutfit) : '')
+                    || outfitNameForChar(name)
+                    || '',
+                ).trim();
+                out.push({ name, outfitHint });
+            }
+        }
+    } catch { /* ignore snapshot errors */ }
+
+    if (!out.length) {
+        const cardInfo = (() => {
+            try { return getActiveStCardInfo?.() || {}; } catch { return {}; }
+        })();
+        const cardKey = String(cardInfo.cardKey || '').trim();
+        const bound = cardKey
+            ? chars.filter((c) => characterBoundCardKey(c) === cardKey)
+            : chars;
+        for (const c of bound.slice(0, 6)) {
+            const name = String(c?.name || '').trim();
+            if (!name || seen.has(name)) continue;
+            seen.add(name);
+            const outfitHint = c.currentOutfitId
+                ? String(outfits.find((o) => o.id === c.currentOutfitId)?.name || '').trim()
+                : '';
+            out.push({ name, outfitHint });
+        }
+        if (!out.length && cardInfo.cardName) {
+            const cardName = String(cardInfo.cardName).trim();
+            if (cardName) out.push({ name: cardName, outfitHint: '' });
+        }
+    }
+    return { characters: out.slice(0, 6), location };
+}
+
+function clampRpCoords(x, y, width, height) {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const pad = 8;
+    const maxX = Math.max(pad, vw - Math.max(44, width) - pad);
+    const maxY = Math.max(pad, vh - Math.max(44, height) - pad);
+    return {
+        x: Math.round(Math.max(pad, Math.min(maxX, x))),
+        y: Math.round(Math.max(pad, Math.min(maxY, y))),
+    };
+}
 
 export function renderRpFloatWindow(app) {
     const existing = document.getElementById('cps-rp-float');
@@ -752,46 +968,55 @@ export function renderRpFloatWindow(app) {
     }
     const host = existing || document.createElement('div');
     host.id = 'cps-rp-float';
-    host.className = `cps-rp-float is-${cfg.position || 'right'}${cfg.collapsed ? ' is-collapsed' : ''}`;
+    const isLight = app?.uiState?.()?.theme === 'light' || document.body?.classList?.contains('cps-light-theme');
+    host.className = `cps-rp-float is-${cfg.position || 'right'}${cfg.collapsed ? ' is-collapsed' : ' is-expanded'}${isLight ? ' is-light' : ''}`;
+    host.style.opacity = String(cfg.opacity ?? 0.92);
 
     const dynCfg = getDynamicStateSettings();
-    const snap = (() => {
-        try { return typeof globalThis.__ubStoryContextSnapshot === 'function' ? globalThis.__ubStoryContextSnapshot() : null; } catch { return null; }
-    })();
-    const presentNames = Array.isArray(snap?.presentCharacters)
-        ? snap.presentCharacters.map((c) => String(c?.name || c || '').trim()).filter(Boolean)
-        : (app?.characters || []).slice(0, 4).map((c) => c.name);
+    const { characters: presentChars } = resolveRpPresentCharacters(app);
     const profiles = Object.values(getProfiles() || {});
     const activeProfileId = getSettings()?.activeProfileId || '';
+    const workspaces = getWorldWorkspaces();
+    const activeWsId = getActiveWorldWorkspace()?.id || '';
 
     if (cfg.collapsed) {
-        host.innerHTML = `<button type="button" class="cps-rp-float-ball" data-rp="expand" title="展开跑团绘图轻浮窗">🎨</button>`;
+        host.innerHTML = `<button type="button" class="cps-rp-float-ball" data-rp="expand" title="展开跑团绘图轻浮窗（可拖动到屏幕任意位置）" aria-label="展开跑团绘图轻浮窗">🎨${dynCfg.enabled ? '<span class="cps-rp-dyn-dot" title="动态状态叠加已开启"></span>' : ''}</button>`;
     } else {
         host.innerHTML = `
             <div class="cps-rp-float-card">
-                <div class="cps-rp-float-head">
-                    <span>🎨 跑团轻浮窗</span>
-                    <button type="button" class="cps-icon-btn" data-rp="collapse" title="收起为悬浮球">—</button>
+                <div class="cps-rp-float-head" data-rp-drag-handle="1" title="按住拖动位置">
+                    <span>🎨 跑团快捷面板</span>
+                    <button type="button" class="cps-icon-btn" data-rp="collapse" title="收起为悬浮球" aria-label="收起">—</button>
                 </div>
                 <div class="cps-rp-float-body">
                     <div class="cps-rp-float-row">
                         <span class="cps-rp-label">在场角色</span>
                         <div class="cps-rp-chips">
-                            ${presentNames.length
-                                ? presentNames.slice(0, 5).map((n) => `<button type="button" class="cps-chip cps-chip-sm" data-rp="snap-char" data-name="${escapeHtml(n)}">${escapeHtml(n)}</button>`).join('')
+                            ${presentChars.length
+                                ? presentChars.map((c) => `<button type="button" class="cps-rp-char-pill" data-rp="snap-char" data-name="${escapeHtml(c.name)}" title="${escapeHtml(c.outfitHint ? `当前穿着：${c.outfitHint}（点击单拍）` : `点击单拍 ${c.name}`)}"><b>${escapeHtml(c.name)}</b>${c.outfitHint ? `<small>${escapeHtml(c.outfitHint.slice(0, 12))}</small>` : ''}</button>`).join('')
                                 : '<span class="cps-muted">暂无在场角色</span>'}
                         </div>
                     </div>
-                    <div class="cps-rp-float-row">
-                        <span class="cps-rp-label">画风档案</span>
-                        <select class="cps-select cps-select-sm" data-rp="profile">
-                            ${profiles.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === activeProfileId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
-                        </select>
-                    </div>
                     <div class="cps-rp-float-actions">
-                        <button type="button" class="cps-btn cps-btn-sm cps-btn-primary" data-rp="snap-scene">📸 拍当前场景</button>
-                        <button type="button" class="cps-btn cps-btn-sm${dynCfg.enabled ? ' is-active' : ''}" data-rp="toggle-dyn">${dynCfg.enabled ? '✨ 动态状态:开' : '✨ 动态状态:关'}</button>
-                        <button type="button" class="cps-btn cps-btn-sm" data-rp="open-studio">打开工作台</button>
+                        <button type="button" class="cps-btn cps-btn-xs cps-btn-primary" data-rp="snap-scene">📸 拍当前场景</button>
+                        <button type="button" class="cps-btn cps-btn-xs${dynCfg.enabled ? ' is-active' : ''}" data-rp="toggle-dyn">${dynCfg.enabled ? '✨ 动态:开' : '✨ 动态:关'}</button>
+                        <button type="button" class="cps-btn cps-btn-xs" data-rp="free-vram">🧹 释显存</button>
+                        <button type="button" class="cps-btn cps-btn-xs" data-rp="open-studio">打开工作台</button>
+                    </div>
+                    <div class="cps-rp-float-selects">
+                        <label class="cps-rp-float-row">
+                            <span class="cps-rp-label">画风档案</span>
+                            <select class="cps-select cps-select-sm" data-rp="profile">
+                                ${profiles.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === activeProfileId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
+                            </select>
+                        </label>
+                        <label class="cps-rp-float-row">
+                            <span class="cps-rp-label">世界观套件</span>
+                            <select class="cps-select cps-select-sm" data-rp="workspace">
+                                <option value="">未指定套件</option>
+                                ${workspaces.map((ws) => `<option value="${escapeHtml(ws.id)}" ${ws.id === activeWsId ? 'selected' : ''}>${escapeHtml(ws.name)}</option>`).join('')}
+                            </select>
+                        </label>
                     </div>
                 </div>
             </div>
@@ -799,62 +1024,180 @@ export function renderRpFloatWindow(app) {
     }
 
     if (!existing) {
+        document.body.appendChild(host);
+    }
+
+    // Position host using persisted (x, y) or default edge anchor, clamped within viewport
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const rect = host.getBoundingClientRect();
+    const w = rect.width || (cfg.collapsed ? 44 : 268);
+    const h = rect.height || (cfg.collapsed ? 44 : 240);
+    let targetX = cfg.x;
+    let targetY = cfg.y;
+    if (targetX === null || targetY === null) {
+        targetX = cfg.position === 'left' ? 14 : (vw - w - 14);
+        targetY = Math.max(64, vh - h - 72);
+    }
+    const clamped = clampRpCoords(targetX, targetY, w, h);
+    host.style.left = `${clamped.x}px`;
+    host.style.top = `${clamped.y}px`;
+    host.style.right = 'auto';
+    host.style.bottom = 'auto';
+
+    host._cpsApp = app;
+
+    if (!host._cpsRpBound) {
+        host._cpsRpBound = true;
+        let dragState = null;
+        let suppressNextClick = false;
+
+        host.addEventListener('pointerdown', (ev) => {
+            if (ev.button !== undefined && ev.button !== 0) return;
+            const handle = ev.target.closest('.cps-rp-float-ball, [data-rp-drag-handle]');
+            if (!handle || ev.target.closest('[data-rp="collapse"]')) return;
+            const r = host.getBoundingClientRect();
+            dragState = {
+                pointerId: ev.pointerId,
+                startX: ev.clientX,
+                startY: ev.clientY,
+                origLeft: r.left,
+                origTop: r.top,
+                width: r.width,
+                height: r.height,
+                moved: false,
+            };
+            try { handle.setPointerCapture?.(ev.pointerId); } catch { /* ignore */ }
+        });
+
+        host.addEventListener('pointermove', (ev) => {
+            if (!dragState || ev.pointerId !== dragState.pointerId) return;
+            const dx = ev.clientX - dragState.startX;
+            const dy = ev.clientY - dragState.startY;
+            if (!dragState.moved && Math.hypot(dx, dy) > 5) {
+                dragState.moved = true;
+                host.classList.add('is-dragging');
+            }
+            if (!dragState.moved) return;
+            ev.preventDefault();
+            const pos = clampRpCoords(dragState.origLeft + dx, dragState.origTop + dy, dragState.width, dragState.height);
+            host.style.left = `${pos.x}px`;
+            host.style.top = `${pos.y}px`;
+        });
+
+        const finishDrag = (ev) => {
+            if (!dragState || ev.pointerId !== dragState.pointerId) return;
+            const wasMoved = dragState.moved;
+            host.classList.remove('is-dragging');
+            if (wasMoved) {
+                suppressNextClick = true;
+                setTimeout(() => { suppressNextClick = false; }, 120);
+                const r = host.getBoundingClientRect();
+                const pos = clampRpCoords(r.left, r.top, r.width, r.height);
+                saveRpFloatWindowSettings({ x: pos.x, y: pos.y });
+            }
+            dragState = null;
+        };
+        host.addEventListener('pointerup', finishDrag);
+        host.addEventListener('pointercancel', finishDrag);
+
         host.addEventListener('click', async (ev) => {
+            if (suppressNextClick) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                return;
+            }
+            const curApp = host._cpsApp;
             const btn = ev.target.closest('[data-rp]');
             if (!btn) return;
             const act = btn.getAttribute('data-rp');
             if (act === 'collapse') {
-                saveRpFloatWindowSettings({ collapsed: true });
-                renderRpFloatWindow(app);
+                const r = host.getBoundingClientRect();
+                saveRpFloatWindowSettings({ collapsed: true, x: Math.round(r.left), y: Math.round(r.top) });
+                renderRpFloatWindow(curApp);
                 return;
             }
             if (act === 'expand') {
-                saveRpFloatWindowSettings({ collapsed: false });
-                renderRpFloatWindow(app);
+                const r = host.getBoundingClientRect();
+                saveRpFloatWindowSettings({ collapsed: false, x: Math.round(r.left), y: Math.round(r.top) });
+                renderRpFloatWindow(curApp);
                 return;
             }
             if (act === 'toggle-dyn') {
                 const cur = getDynamicStateSettings();
                 saveDynamicStateSettings({ enabled: !cur.enabled });
-                renderRpFloatWindow(app);
+                renderRpFloatWindow(curApp);
                 toast(!cur.enabled ? '已开启动态状态叠加' : '已关闭动态状态叠加', 'info');
                 return;
             }
+            if (act === 'free-vram') {
+                await handleManualFreeVram(curApp, { silent: false });
+                return;
+            }
             if (act === 'open-studio') {
-                app?.open?.();
+                curApp?.open?.();
                 return;
             }
             if (act === 'snap-scene') {
-                const curSnap = typeof globalThis.__ubStoryContextSnapshot === 'function' ? globalThis.__ubStoryContextSnapshot() : null;
-                const loc = String(curSnap?.location || curSnap?.scene || '').trim();
-                const names = Array.isArray(curSnap?.presentCharacters)
-                    ? curSnap.presentCharacters.map((c) => String(c?.name || '').trim()).filter(Boolean)
-                    : [];
-                const prompt = [...names.map((n) => `@${n}`), loc].filter(Boolean).join(', ');
-                if (typeof app?.generate === 'function') {
-                    app.generate({ overridePositive: prompt || undefined, source: 'rp_float', priority: TASK_PRIORITY.P1 })
+                const { characters, location } = resolveRpPresentCharacters(curApp);
+                const prompt = [...characters.map((c) => `@${c.name}`), location].filter(Boolean).join(', ');
+                if (typeof curApp?.generate === 'function') {
+                    curApp.generate({ overridePositive: prompt || undefined, source: 'rp_float', priority: TASK_PRIORITY.P1 })
                         .catch((err) => toast(`出图失败：${formatComfyError(err)}`, 'error'));
                 }
                 return;
             }
             if (act === 'snap-char') {
                 const name = btn.getAttribute('data-name') || '';
-                if (name && typeof app?.generate === 'function') {
-                    app.generate({ overridePositive: `@${name}`, source: 'rp_float', priority: TASK_PRIORITY.P1 })
+                if (name && typeof curApp?.generate === 'function') {
+                    curApp.generate({ overridePositive: `@${name}`, source: 'rp_float', priority: TASK_PRIORITY.P1 })
                         .catch((err) => toast(`出图失败：${formatComfyError(err)}`, 'error'));
                 }
             }
         });
         host.addEventListener('change', async (ev) => {
-            const sel = ev.target.closest('[data-rp="profile"]');
-            if (!sel) return;
-            const pid = sel.value;
-            if (pid && typeof app?.switchProfile === 'function') {
-                await app.switchProfile(pid, { silent: false }).catch(() => {});
-                renderRpFloatWindow(app);
+            const curApp = host._cpsApp;
+            const profSel = ev.target.closest('[data-rp="profile"]');
+            if (profSel) {
+                const pid = profSel.value;
+                if (pid && typeof curApp?.switchProfile === 'function') {
+                    await curApp.switchProfile(pid, { silent: false }).catch(() => {});
+                    renderRpFloatWindow(curApp);
+                }
+                return;
+            }
+            const wsSel = ev.target.closest('[data-rp="workspace"]');
+            if (wsSel) {
+                const wsId = wsSel.value;
+                if (wsId) {
+                    await applyWorldWorkspace(curApp, wsId, { silent: false });
+                } else {
+                    setActiveWorkspaceId('');
+                    renderRpFloatWindow(curApp);
+                }
             }
         });
-        document.body.appendChild(host);
+        if (typeof window !== 'undefined' && !window._cpsRpResizeBound) {
+            window._cpsRpResizeBound = true;
+            window.addEventListener('resize', () => {
+                const el = document.getElementById('cps-rp-float');
+                if (!el) return;
+                const r = el.getBoundingClientRect();
+                const pos = clampRpCoords(r.left, r.top, r.width, r.height);
+                el.style.left = `${pos.x}px`;
+                el.style.top = `${pos.y}px`;
+            });
+            const onStoryContextUpdated = () => {
+                const el = document.getElementById('cps-rp-float');
+                if (el && el._cpsApp) renderRpFloatWindow(el._cpsApp);
+            };
+            window.addEventListener('ub:story-context-updated', onStoryContextUpdated);
+            try {
+                if (window.parent && window.parent !== window) {
+                    window.parent.addEventListener('ub:story-context-updated', onStoryContextUpdated);
+                }
+            } catch { /* ignore cross-origin parent */ }
+        }
     }
 }
 

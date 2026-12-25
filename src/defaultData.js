@@ -304,13 +304,14 @@ export const DEFAULT_DYNAMIC_STATE = {
     damage: true, // 战损 / 衣衫凌乱
     physiology: true, // 生理 / 瑟瑟反应
     pregnancy: true, // 孕育动态体型
+    phoneRemoteToy: false, // ⚡ 联动小手机中控台现场反差（默认关闭）
     chatFallback: true, // 无状态栏时从近期聊天/数据库轻量提取
 };
 
 /** RP floating light window (default OFF, independent switch). */
 export const DEFAULT_RP_FLOAT_WINDOW = {
     enabled: false,
-    collapsed: false,
+    collapsed: true,
     position: 'right',
 };
 

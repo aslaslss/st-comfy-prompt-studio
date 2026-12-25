@@ -968,6 +968,7 @@ export const dbAssetSyncMethods = {
                     if (tab === 'wardrobe') this.renderWardrobe?.();
                     else if (tab === 'settings') this.renderSettings?.({ preserveScroll: true });
                 }
+                this.renderRpFloatWindow?.();
             } catch {
                 // ignore
             }

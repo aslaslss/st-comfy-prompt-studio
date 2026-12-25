@@ -1033,7 +1033,6 @@ function buildDefaultSettings() {
 
 export function normalizeDynamicStateSettings(input) {
     const src = isPlainObject(input) ? input : {};
-    const base = DEFAULT_DYNAMIC_STATE || {};
     return {
         enabled: src.enabled === true,
         emotion: src.emotion !== false,
@@ -1041,16 +1040,26 @@ export function normalizeDynamicStateSettings(input) {
         damage: src.damage !== false,
         physiology: src.physiology !== false,
         pregnancy: src.pregnancy !== false,
+        phoneRemoteToy: src.phoneRemoteToy === true,
         chatFallback: src.chatFallback !== false,
     };
 }
 
 export function normalizeRpFloatWindowSettings(input) {
     const src = isPlainObject(input) ? input : {};
+    const pos = (src.position || src.edge) === 'left' ? 'left' : 'right';
+    const opNum = Number(src.opacity);
+    const opacity = Number.isFinite(opNum) ? Math.max(0.3, Math.min(1, Math.round(opNum * 100) / 100)) : 0.92;
+    const x = Number.isFinite(Number(src.x)) && src.x !== null && src.x !== '' ? Math.round(Number(src.x)) : null;
+    const y = Number.isFinite(Number(src.y)) && src.y !== null && src.y !== '' ? Math.round(Number(src.y)) : null;
     return {
         enabled: src.enabled === true,
-        collapsed: src.collapsed === true,
-        position: src.position === 'left' ? 'left' : 'right',
+        collapsed: src.collapsed !== false,
+        position: pos,
+        edge: pos,
+        opacity,
+        x,
+        y,
     };
 }
 
@@ -1071,6 +1080,11 @@ export function normalizeWorldWorkspaces(input) {
     const list = Array.isArray(input) && input.length ? input : deepClone(DEFAULT_WORLD_WORKSPACES || []);
     const seen = new Set();
     const out = [];
+    const parseList = (val) => {
+        if (Array.isArray(val)) return val.map((x) => String(x || '').trim()).filter(Boolean);
+        if (typeof val === 'string') return val.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+        return [];
+    };
     for (const raw of list) {
         if (!isPlainObject(raw)) continue;
         const id = String(raw.id || makeId('world')).trim() || makeId('world');
@@ -1080,22 +1094,42 @@ export function normalizeWorldWorkspaces(input) {
         const allowedThemes = ['modern', 'ancient', 'fantasy', 'scifi', 'campus', 'fanwork', 'other', 'all'];
         const theme = allowedThemes.includes(raw.worldTheme) ? raw.worldTheme : 'other';
         const allowedStyles = ['moss', 'tag', 'anima', 'nai'];
+        const hasKw = raw.cardKeywords !== undefined;
+        const hasBound = raw.boundCards !== undefined;
+        const syncedCards = Array.from(new Set(
+            hasKw && !hasBound
+                ? parseList(raw.cardKeywords)
+                : (!hasKw && hasBound
+                    ? parseList(raw.boundCards)
+                    : [...parseList(raw.cardKeywords), ...parseList(raw.boundCards)]),
+        ));
+        const dailyProfileId = String(raw.dailyProfileId !== undefined && raw.dailyProfileId !== '' ? raw.dailyProfileId : (raw.profileId || '')).trim();
         out.push({
             id,
             name,
             builtin: raw.builtin === true,
             worldTheme: theme === 'all' ? 'other' : theme,
-            dailyProfileId: String(raw.dailyProfileId || ''),
-            nsfwProfileId: String(raw.nsfwProfileId || ''),
+            dailyProfileId,
+            nsfwProfileId: String(raw.nsfwProfileId || '').trim(),
             promptStyle: allowedStyles.includes(raw.promptStyle) ? raw.promptStyle : 'moss',
-            boundCards: Array.isArray(raw.boundCards) ? Array.from(new Set(raw.boundCards.map((x) => String(x || '').trim()).filter(Boolean))) : [],
+            cardKeywords: [...syncedCards],
+            boundCards: [...syncedCards],
             updatedAt: raw.updatedAt || nowIso(),
         });
     }
     // Always keep the 4 built-in presets available, while preserving user edits to them.
     for (const builtin of DEFAULT_WORLD_WORKSPACES || []) {
         if (!out.some((item) => item.id === builtin.id)) {
-            out.push({ ...deepClone(builtin), updatedAt: nowIso() });
+            const cloned = deepClone(builtin);
+            const cards = Array.from(new Set([...parseList(cloned.cardKeywords), ...parseList(cloned.boundCards)]));
+            out.push({
+                ...cloned,
+                dailyProfileId: String(cloned.dailyProfileId || cloned.profileId || '').trim(),
+                nsfwProfileId: String(cloned.nsfwProfileId || '').trim(),
+                cardKeywords: [...cards],
+                boundCards: [...cards],
+                updatedAt: nowIso(),
+            });
         }
     }
     return out;

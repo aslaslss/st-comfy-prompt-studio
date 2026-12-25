@@ -21,6 +21,7 @@ import {
     saveOutfit,
 } from '../db.js';
 import { resolveImageBlob } from '../diskStorage.js';
+import { getPhoneCoreApi, saveImageToPhoneModal } from '../v25Features.js';
 import { sendImageToChat, renameDownload } from '../stIntegration.js';
 import {
     genderLabel,
@@ -615,6 +616,24 @@ export const historyMethods = {
                 modal.close();
             });
             footer.appendChild(removeFromCharacter);
+        }
+        if (getPhoneCoreApi()) {
+            const savePhone = document.createElement('button');
+            savePhone.type = 'button';
+            savePhone.className = 'cps-btn cps-btn-ghost';
+            savePhone.dataset.historyAction = 'save-to-phone';
+            savePhone.innerHTML = '<i class="fa-solid fa-mobile-screen-button"></i>📱 存进小手机';
+            savePhone.addEventListener('click', () => {
+                saveImageToPhoneModal(this, {
+                    record,
+                    blob: first?.blob || null,
+                    diskPath: first?.diskPath || '',
+                    positive: record.positive || '',
+                    characterIds: record.characterIds || [],
+                    title: record.workflowName || 'ComfyUI 生图',
+                });
+            });
+            footer.appendChild(savePhone);
         }
         footer.append(send, download, remove, close);
         modal.footer.appendChild(footer);
