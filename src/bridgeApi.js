@@ -53,6 +53,7 @@ import {
     getHistory,
     getHistoryById,
 } from './db.js';
+import { resolveImageBlob } from './diskStorage.js';
 import {
     normalizeCharacter,
     normalizeCharacterRace,
@@ -529,7 +530,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         const items = [];
         for (const rec of matched) {
             const firstImg = rec.images?.[0] || null;
-            const thumbBlob = firstImg?.thumbBlob || firstImg?.blob || null;
+            const thumbBlob = firstImg?.thumbBlob || firstImg?.blob || (firstImg ? await resolveImageBlob(firstImg).catch(() => null) : null);
             const thumbDataUrl = thumbBlob ? await blobToDataUrl(thumbBlob).catch(() => '') : '';
             items.push({
                 historyId: String(rec.id || ''),
@@ -1747,7 +1748,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 const list = [];
                 for (const rec of recs) {
                     const firstImg = rec.images?.[0] || null;
-                    const blob = firstImg?.thumbBlob || firstImg?.blob || null;
+                    const blob = firstImg?.thumbBlob || firstImg?.blob || (firstImg ? await resolveImageBlob(firstImg).catch(() => null) : null);
                     const thumbDataUrl = blob ? await blobToDataUrl(blob).catch(() => '') : '';
                     list.push({
                         historyId: String(rec.id || ''),
