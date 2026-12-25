@@ -977,6 +977,7 @@ function buildDefaultSettings() {
             wardrobeCharsCollapsed: false,
             wardrobeAssetsCollapsed: false,
             wardrobeQuickCollapsed: false,
+            slotHeights: {},
             outfitSourceTab: 'closet',
             activeCharacterId: '',
             characterGenderFilter: 'all',

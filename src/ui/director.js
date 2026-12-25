@@ -803,6 +803,7 @@ export const directorMethods = {
                 <div class="cps-dir-slot-body" ${col.character ? 'hidden' : ''}>
                     <textarea id="cps-slot-character" class="cps-input cps-slot-textarea" rows="2" placeholder="人物外貌、发型、瞳色、气质，或输入 @角色名 自动联想" ${s.characterLocked ? 'readonly' : ''}>${htmlValue(displayChar)}</textarea>
                     ${connCharHtml}
+                    <div class="cps-slot-resize-handle" data-slot-resize="character" role="separator" aria-orientation="horizontal" aria-label="拖动调整角色槽高度" title="拖动调整高度（双击恢复默认）"><span class="cps-resize-grip" aria-hidden="true"></span></div>
                 </div>
             </div>
 
@@ -840,6 +841,7 @@ export const directorMethods = {
                 <div class="cps-dir-slot-body" ${col.outfit ? 'hidden' : ''}>
                     ${connOutfitHtml}
                     <textarea id="cps-slot-outfit" class="cps-input cps-slot-textarea" rows="2" placeholder="纯服装与配饰描述，不需要写 wearing（拼接 MOSS 时会自动衔接）" ${s.outfitLocked ? 'readonly' : ''}>${htmlValue(displayOutfit)}</textarea>
+                    <div class="cps-slot-resize-handle" data-slot-resize="outfit" role="separator" aria-orientation="horizontal" aria-label="拖动调整服装槽高度" title="拖动调整高度（双击恢复默认）"><span class="cps-resize-grip" aria-hidden="true"></span></div>
                 </div>
             </div>
 
@@ -883,9 +885,99 @@ export const directorMethods = {
                     ${connSceneHtml}
                     <div class="cps-dir-tweaks-bar" ${this.directorTweaksOpen ? '' : 'hidden'}>${tweaksHtml}</div>
                     <textarea id="cps-slot-scene" class="cps-input cps-slot-textarea" rows="2" placeholder="姿势、表情、剧情动作、构图景别、光影与环境背景（支持 @快捷词）" ${s.sceneLocked ? 'readonly' : ''}>${htmlValue(s.scene)}</textarea>
+                    <div class="cps-slot-resize-handle" data-slot-resize="scene" role="separator" aria-orientation="horizontal" aria-label="拖动调整剧情槽高度" title="拖动调整高度（双击恢复默认）"><span class="cps-resize-grip" aria-hidden="true"></span></div>
                 </div>
             </div>`;
         this.renderScratchZone?.();
+        this.applySlotHeights?.();
+        this.bindSlotResizeHandles?.();
+    },
+
+    /* ---- Slot/textarea resizable heights (pointer drag + dblclick reset, persisted in ui.slotHeights) ---- */
+    slotHeights() {
+        const raw = this.uiState?.()?.slotHeights;
+        return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    },
+
+    slotDefaultHeight(slot) {
+        return slot === 'scene' || slot === 'text' ? 96 : 82;
+    },
+
+    saveSlotHeight(slot, height) {
+        const next = { ...this.slotHeights() };
+        const h = Number(height);
+        if (!Number.isFinite(h) || h <= 0) delete next[slot];
+        else next[slot] = Math.max(60, Math.min(360, Math.round(h)));
+        this.saveUi?.({ slotHeights: next });
+    },
+
+    applySlotHeights() {
+        if (!this.root) return;
+        const heights = this.slotHeights();
+        for (const slot of ['character', 'outfit', 'scene', 'text']) {
+            const ta = slot === 'text'
+                ? this.root.querySelector('#cps-editor-text')
+                : this.root.querySelector(`#cps-slot-${slot}`);
+            if (!ta) continue;
+            const saved = Number(heights[slot]);
+            if (Number.isFinite(saved) && saved >= 60) {
+                ta.style.height = `${Math.max(60, Math.min(360, Math.round(saved)))}px`;
+            } else {
+                ta.style.removeProperty('height');
+            }
+        }
+    },
+
+    bindSlotResizeHandles(scope = this.root) {
+        if (!scope || typeof scope.querySelectorAll !== 'function') return;
+        scope.querySelectorAll('.cps-slot-resize-handle:not([data-resize-bound])').forEach((handle) => {
+            const slot = String(handle.dataset.slotResize || '');
+            const textarea = slot === 'text'
+                ? scope.querySelector('#cps-editor-text')
+                : scope.querySelector(`#cps-slot-${slot}`);
+            if (!slot || !textarea) return;
+            handle.dataset.resizeBound = '1';
+            const getHeight = () => {
+                const rectH = textarea.getBoundingClientRect().height;
+                if (rectH > 0) return rectH;
+                const inline = parseFloat(textarea.style.height);
+                return Number.isFinite(inline) && inline > 0 ? inline : this.slotDefaultHeight(slot);
+            };
+            const applyHeight = (h, persist = false) => {
+                const clamped = Math.max(60, Math.min(360, Math.round(h)));
+                textarea.style.height = `${clamped}px`;
+                if (persist) this.saveSlotHeight(slot, clamped);
+                return clamped;
+            };
+            let drag = null;
+            handle.addEventListener('pointerdown', (event) => {
+                if (event.pointerType === 'mouse' && typeof event.button === 'number' && event.button !== 0) return;
+                event.preventDefault();
+                drag = { pointerId: event.pointerId, startY: event.clientY, startH: getHeight() };
+                try { handle.setPointerCapture?.(event.pointerId); } catch { /* ignore */ }
+                handle.classList.add('is-dragging');
+            });
+            handle.addEventListener('pointermove', (event) => {
+                if (!drag || event.pointerId !== drag.pointerId) return;
+                event.preventDefault();
+                applyHeight(drag.startH + (event.clientY - drag.startY));
+            });
+            const finish = (event) => {
+                if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+                const pointerId = drag.pointerId;
+                drag = null;
+                try { handle.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
+                handle.classList.remove('is-dragging');
+                applyHeight(getHeight(), true);
+            };
+            handle.addEventListener('pointerup', finish);
+            handle.addEventListener('pointercancel', finish);
+            handle.addEventListener('dblclick', (event) => {
+                event.preventDefault();
+                const def = this.slotDefaultHeight(slot);
+                applyHeight(def, true);
+            });
+        });
     },
 
     onDirectorSlotInput(slot, value) {

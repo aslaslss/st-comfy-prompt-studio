@@ -515,6 +515,38 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         return Array.from(grouped.values());
     }
 
+    async function collectCharacterGalleryRecords(name, { limit = 16 } = {}) {
+        const app = await readyApp();
+        const cardKey = app.currentStCardKey?.() || '';
+        const charRec = findCharacterRecord(app.characters || [], name, cardKey, { cardOnly: false });
+        const maxItems = Math.max(1, Math.min(64, Number(limit) || 16));
+        if (!charRec) return [];
+        const allHistory = await getHistory().catch(() => []);
+        const matched = (allHistory || [])
+            .filter((rec) => Array.isArray(rec?.characterIds) && rec.characterIds.map(String).includes(String(charRec.id)))
+            .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+            .slice(0, maxItems);
+        const items = [];
+        for (const rec of matched) {
+            const firstImg = rec.images?.[0] || null;
+            const thumbBlob = firstImg?.thumbBlob || firstImg?.blob || null;
+            const thumbDataUrl = thumbBlob ? await blobToDataUrl(thumbBlob).catch(() => '') : '';
+            items.push({
+                historyId: String(rec.id || ''),
+                createdAt: Number(rec.createdAt || 0),
+                seed: Number(rec.seed ?? -1),
+                width: Number(rec.gen?.width || 0),
+                height: Number(rec.gen?.height || 0),
+                positive: String(rec.positive || ''),
+                negative: String(rec.negative || ''),
+                source: String(rec.source || ''),
+                taskType: String(rec.taskType || ''),
+                thumbDataUrl,
+            });
+        }
+        return items;
+    }
+
     return {
         apiVersion: BRIDGE_API_VERSION,
 
@@ -1694,35 +1726,53 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         },
 
         async getCharacterGallery(name, { limit = 16 } = {}) {
+            return collectCharacterGalleryRecords(name, { limit });
+        },
+
+        /**
+         * Lightweight compatibility alias for companion pickers
+         * (e.g. 小手机 image selector): `getGallery({ characterName, limit = 30 })`.
+         * Delegates to getCharacterGallery(name, { limit }) with safe defaults.
+         */
+        async getGallery({ characterName = '', name = '', limit = 30, characterId = '' } = {}) {
             const app = await readyApp();
-            const cardKey = app.currentStCardKey?.() || '';
-            const charRec = findCharacterRecord(app.characters || [], name, cardKey, { cardOnly: false });
-            const maxItems = Math.max(1, Math.min(64, Number(limit) || 16));
-            if (!charRec) return [];
-            const allHistory = await getHistory().catch(() => []);
-            const matched = (allHistory || [])
-                .filter((rec) => Array.isArray(rec?.characterIds) && rec.characterIds.map(String).includes(String(charRec.id)))
-                .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
-                .slice(0, maxItems);
-            const items = [];
-            for (const rec of matched) {
-                const firstImg = rec.images?.[0] || null;
-                const thumbBlob = firstImg?.thumbBlob || firstImg?.blob || null;
-                const thumbDataUrl = thumbBlob ? await blobToDataUrl(thumbBlob).catch(() => '') : '';
-                items.push({
-                    historyId: String(rec.id || ''),
-                    createdAt: Number(rec.createdAt || 0),
-                    seed: Number(rec.seed ?? -1),
-                    width: Number(rec.gen?.width || 0),
-                    height: Number(rec.gen?.height || 0),
-                    positive: String(rec.positive || ''),
-                    negative: String(rec.negative || ''),
-                    source: String(rec.source || ''),
-                    taskType: String(rec.taskType || ''),
-                    thumbDataUrl,
-                });
+            const wanted = String(characterName || name || '').trim();
+            const maxItems = Math.max(1, Math.min(64, Number(limit) || 30));
+            if (!wanted && !characterId) {
+                // No filter: return the most recent gallery records (limit-capped).
+                const allHistory = await getHistory().catch(() => []);
+                const recs = [...(allHistory || [])]
+                    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+                    .slice(0, maxItems);
+                const list = [];
+                for (const rec of recs) {
+                    const firstImg = rec.images?.[0] || null;
+                    const blob = firstImg?.thumbBlob || firstImg?.blob || null;
+                    const thumbDataUrl = blob ? await blobToDataUrl(blob).catch(() => '') : '';
+                    list.push({
+                        historyId: String(rec.id || ''),
+                        createdAt: Number(rec.createdAt || 0),
+                        seed: Number(rec.seed ?? -1),
+                        width: Number(rec.gen?.width || 0),
+                        height: Number(rec.gen?.height || 0),
+                        positive: String(rec.positive || ''),
+                        negative: String(rec.negative || ''),
+                        source: String(rec.source || ''),
+                        taskType: String(rec.taskType || ''),
+                        thumbDataUrl,
+                    });
+                }
+                return list;
             }
-            return items;
+            let targetName = wanted;
+            if (!targetName && characterId) {
+                const match = (app.characters || []).find((c) => String(c?.id || '') === String(characterId));
+                targetName = String(match?.name || '').trim();
+            }
+            if (!targetName) return [];
+            const found = findCharacterRecord(app.characters || [], targetName, app.currentStCardKey?.() || '', { cardOnly: false });
+            const canonicalName = String(found?.name || targetName);
+            return collectCharacterGalleryRecords(canonicalName, { limit: maxItems });
         },
 
         getStyleRules(style = '') {

@@ -154,6 +154,7 @@ export function buildShellTemplate() {
                             <div class="cps-director-blocks" id="cps-director-blocks" aria-label="导演积木三槽编辑区"></div>
                             <div class="cps-capsules" id="cps-editor-capsules" aria-label="标签胶囊" hidden></div>
                             <textarea class="cps-editor-text" id="cps-editor-text" spellcheck="false" placeholder="输入英文提示词或 @角色名（MOSS 自然语言或 Danbooru 标签）。也可以切到积木或胶囊视图。" hidden></textarea>
+                            <div class="cps-slot-resize-handle cps-text-resize-handle" id="cps-editor-text-resize" data-slot-resize="text" role="separator" aria-orientation="horizontal" aria-label="拖动调整文本编辑区高度" title="拖动调整高度（双击恢复默认）"><span class="cps-resize-grip" aria-hidden="true"></span></div>
                         </div>
                         <div class="cps-at-hit-bar" id="cps-at-hit-bar" aria-label="命中的 @关键词" hidden></div>
                         <div class="cps-scratch-zone" id="cps-scratch-zone" aria-label="暂存 Tag 池与积木联动" hidden></div>

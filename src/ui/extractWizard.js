@@ -50,6 +50,9 @@ import {
 import {
     OUTFIT_PARTS,
     OUTFIT_PART_IDS,
+    OUTFIT_COMBO_CATEGORIES,
+    normalizeOutfitComboCategory,
+    inferOutfitComboCategory,
     CHARACTER_GENDERS,
     CHARACTER_RACE_CATEGORIES,
     CHARACTER_NONHUMAN_RACE_IDS,
@@ -1876,7 +1879,7 @@ export const extractWizardMethods = {
                         <label class="cps-check"><input type="checkbox" data-xcheck="oc" data-index="${i}" ${combo.checked === false ? '' : 'checked'}><span>入库</span></label>
                         <input class="cps-input cps-input-sm" data-xfield="oc:${i}:name" value="${htmlValue(combo.name)}" aria-label="服装搭配名">
                         <select class="cps-input cps-select cps-select-sm" data-xfield="oc:${i}:style" aria-label="风格">${EXTRACT_STYLES.map((style) => `<option value="${style.id}" ${selectedValue(combo.style, style.id)}>${htmlValue(style.short)}</option>`).join('')}</select>
-                        <select class="cps-input cps-select cps-select-sm" data-xfield="oc:${i}:category" aria-label="服装搭配分类"><option value="regular" ${selectedValue(combo.category === 'nsfw' ? 'nsfw' : 'regular', 'regular')}>常规搭配</option><option value="nsfw" ${selectedValue(combo.category === 'nsfw' ? 'nsfw' : 'regular', 'nsfw')}>NSFW·情趣</option></select>
+                        <select class="cps-input cps-select cps-select-sm" data-xfield="oc:${i}:category" aria-label="服装搭配分类">${OUTFIT_COMBO_CATEGORIES.map((c) => `<option value="${c.id}" ${selectedValue(normalizeOutfitComboCategory(combo.category, '') || inferOutfitComboCategory(combo), c.id)}>${htmlValue(c.label)}</option>`).join('')}</select>
                         ${combo.sourceCharacterName ? `<span class="cps-outfit-source">来源：${htmlValue(combo.sourceCharacterName)}</span>` : ''}
                         ${renderDupTag(combo)}
                     </div>
@@ -4486,7 +4489,7 @@ export const extractWizardMethods = {
                 const sig = normalizeDedupSig('outfitCombo', combo.dedupSig) || extractHeuristicDedupSig('outfitCombo', combo);
                 await saveOutfitCombo({
                     name: String(combo.name || '').trim() || promptText.slice(0, 24) || '未命名服装搭配',
-                    ...(combo.category ? { category: combo.category === 'nsfw' ? 'nsfw' : 'regular' } : {}),
+                    ...(combo.category ? { category: normalizeOutfitComboCategory(combo.category, '') || inferOutfitComboCategory({ ...combo, category: '' }) } : {}),
                     style: combo.style || state.style,
                     prompt: promptText,
                     items: promptText ? [{ kind: 'text', text: promptText }] : [],

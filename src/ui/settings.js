@@ -790,9 +790,9 @@ export const settingsMethods = {
                 <div class="cps-api-profile-sub">
                     <span class="cps-api-profile-note">切换配置会立即生效；导出的 JSON 含明文 API Key，请妥善保管。</span>
                     <div class="cps-btn-row cps-api-profile-io-actions">
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-export" title="导出当前 API 配置文件 (.json)"><i class="fa-solid fa-file-export"></i>导出配置文件 (.json)</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-export-all" title="导出全部 API 配置文件 (.json)"><i class="fa-solid fa-file-zipper"></i>导出全部配置 (.json)</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-import" title="导入 API 配置文件 (.json)"><i class="fa-solid fa-file-import"></i>导入配置文件 (.json)</button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-export" title="导出当前 API 配置文件 (.json)"><i class="fa-solid fa-file-export"></i><span class="cps-btn-full">导出配置文件 (.json)</span><span class="cps-btn-short">导出当前</span></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-export-all" title="导出全部 API 配置文件 (.json)"><i class="fa-solid fa-file-zipper"></i><span class="cps-btn-full">导出全部配置 (.json)</span><span class="cps-btn-short">导出全部</span></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="api-profile-import" title="导入 API 配置文件 (.json)"><i class="fa-solid fa-file-import"></i><span class="cps-btn-full">导入配置文件 (.json)</span><span class="cps-btn-short">导入配置</span></button>
                     </div>
                 </div>
             </div>`;

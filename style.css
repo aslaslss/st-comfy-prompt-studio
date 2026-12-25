@@ -21582,8 +21582,10 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         border-radius: var(--cps-m-radius);
     }
 
-    #cps-root .cps-input,
-    #cps-root .cps-select,
+    /* Single-line controls ONLY — never match textarea (all 43 .cps-input textareas must stay multi-line) */
+    #cps-root input.cps-input,
+    #cps-root select.cps-input,
+    #cps-root select.cps-select,
     #cps-root input[type="text"],
     #cps-root input[type="search"],
     #cps-root input[type="number"],
@@ -21593,6 +21595,13 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         min-height: var(--cps-m-ctl-h) !important;
         padding-top: 2px !important;
         padding-bottom: 2px !important;
+    }
+
+    #cps-root textarea,
+    #cps-root textarea.cps-input {
+        height: auto;
+        min-height: 64px;
+        box-sizing: border-box;
     }
 
     #cps-root .cps-btn {
@@ -21663,12 +21672,18 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
 
     /* Single vertical scroll axis per pane */
     .cps-workbench-scroll,
-    .cps-wardrobe-scroll,
     .cps-settings-scroll {
         overflow-y: auto !important;
         overflow-x: hidden !important;
         -webkit-overflow-scrolling: touch;
         padding: 6px 8px !important;
+        gap: 6px !important;
+    }
+    #cps-wardrobe-root.cps-wardrobe-scroll {
+        overflow-y: auto !important;
+        overflow-x: hidden !important;
+        -webkit-overflow-scrolling: touch;
+        padding: 6px 8px 14px !important;
         gap: 6px !important;
     }
 
@@ -21896,13 +21911,19 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         gap: 6px !important;
     }
 
-    .cps-outfit-cover-btn,
-    .cps-outfit-select {
-        width: 22px !important;
-        height: 22px !important;
-        min-width: 22px !important;
-        min-height: 22px !important;
+    .cps-outfit-cover-btn {
+        width: 26px !important;
+        height: 26px !important;
+        min-width: 26px !important;
+        min-height: 26px !important;
         font-size: 10.5px !important;
+    }
+    .cps-outfit-select {
+        width: 28px !important;
+        height: 28px !important;
+        min-width: 28px !important;
+        min-height: 28px !important;
+        font-size: 11px !important;
     }
 
     .cps-outfit-card-actions {
@@ -21915,10 +21936,10 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     .cps-outfit-card-actions .cps-btn {
         flex: 1 1 0 !important;
         min-width: 0 !important;
-        height: 22px !important;
-        min-height: 22px !important;
-        padding: 0 2px !important;
-        font-size: 10px !important;
+        height: 32px !important;
+        min-height: 32px !important;
+        padding: 0 3px !important;
+        font-size: 11px !important;
         gap: 2px !important;
         white-space: nowrap !important;
         overflow: hidden !important;
@@ -22089,35 +22110,88 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     }
 
     .cps-character-toolbar {
-        gap: 6px !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 5px !important;
         margin-bottom: 6px !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        overflow: visible !important;
+    }
+
+    .cps-character-toolbar .cps-wardrobe-filters {
+        display: flex !important;
+        flex-direction: column !important;
+        flex-wrap: nowrap !important;
+        align-items: stretch !important;
+        gap: 5px !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        flex: 0 0 auto !important;
+        overflow: visible !important;
+        padding: 0 !important;
+    }
+
+    .cps-character-toolbar .cps-char-scope-wrap,
+    .cps-character-toolbar .cps-card-scope-seg.cps-char-view-seg,
+    .cps-character-toolbar .cps-char-mobile-selects {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        box-sizing: border-box !important;
     }
 
     .cps-character-toolbar .cps-wardrobe-toolbar-right {
         display: flex !important;
-        flex-direction: row !important;
+        flex-direction: column !important;
         flex-wrap: nowrap !important;
-        align-items: center !important;
+        align-items: stretch !important;
         gap: 4px !important;
         width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        flex: 0 0 auto !important;
     }
 
     .cps-character-toolbar .cps-searchbox {
-        flex: 1 1 auto !important;
+        flex: 0 0 auto !important;
+        width: 100% !important;
         min-width: 0 !important;
+        max-width: none !important;
+    }
+
+    .cps-character-toolbar .cps-searchbox .cps-input {
+        width: 100% !important;
+        height: 30px !important;
+        min-height: 30px !important;
+        padding-left: 30px !important;
+        font-size: 12px !important;
     }
 
     .cps-character-toolbar .cps-char-tool-actions {
-        display: flex !important;
-        flex-wrap: nowrap !important;
+        display: grid !important;
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
         gap: 4px !important;
+        width: 100% !important;
         flex: 0 0 auto !important;
     }
 
     .cps-character-toolbar .cps-char-tool-actions .cps-btn {
-        height: 26px !important;
-        padding: 0 6px !important;
-        font-size: 11px !important;
+        height: 28px !important;
+        min-height: 28px !important;
+        padding: 0 4px !important;
+        font-size: 12px !important;
+        justify-content: center !important;
+        white-space: nowrap !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+    }
+
+    .cps-character-toolbar .cps-char-tool-actions .cps-btn i {
+        margin-right: 2px;
     }
 
     /* Bottom 4 Preset Tabs: horizontal scroll, zero clipping */
@@ -22188,18 +22262,6 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         display: none !important;
     }
 
-    .cps-director-toolbar {
-        gap: 4px !important;
-        padding: 4px 0 !important;
-    }
-
-    .cps-director-toolbar .cps-tool {
-        height: 26px !important;
-        min-height: 26px !important;
-        font-size: 11px !important;
-        padding: 0 7px !important;
-    }
-
     .cps-director-cmdbar {
         gap: 4px !important;
         margin: 4px 0 6px !important;
@@ -22233,11 +22295,36 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         display: none !important;
     }
 
-    /* Workbench Bottom Bar <= 76px total */
-    .cps-actionbar {
-        padding: 5px 8px !important;
-        gap: 4px !important;
+    /* Workbench flex chain + Bottom Bar: params row + generate row ALWAYS visible */
+    .cps-pane-workbench {
+        flex: 1 1 auto !important;
+        display: flex !important;
+        flex-direction: column !important;
         min-height: 0 !important;
+        overflow: hidden !important;
+    }
+
+    .cps-workbench-scroll {
+        flex: 1 1 auto !important;
+        min-height: 0 !important;
+        overflow-y: auto !important;
+        overflow-x: hidden !important;
+    }
+
+    .cps-actionbar {
+        flex: 0 0 auto !important;
+        position: relative !important;
+        bottom: auto !important;
+        height: auto !important;
+        max-height: none !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: stretch !important;
+        z-index: 6;
+        padding: 5px 8px calc(6px + env(safe-area-inset-bottom, 0px)) !important;
+        gap: 4px !important;
     }
 
     .cps-actionbar-mid {
@@ -22245,42 +22332,78 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     }
 
     .cps-actionbar-right {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        align-items: center !important;
         width: 100% !important;
+        min-width: 0 !important;
         gap: 4px !important;
     }
 
     .cps-quick-params-bar {
-        min-height: 24px !important;
+        order: 1;
+        flex: 1 1 100% !important;
+        display: grid !important;
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        width: 100% !important;
+        max-width: none !important;
+        overflow: hidden !important;
+        min-height: 26px !important;
         gap: 4px !important;
         font-size: 11px !important;
     }
 
-    .cps-quick-params-bar select,
-    .cps-quick-params-bar button {
-        height: 24px !important;
-        min-height: 24px !important;
+    #cps-root .cps-quick-params-bar select,
+    #cps-root .cps-quick-params-bar button,
+    #cps-root .cps-quick-params-bar .cps-qp-select,
+    #cps-root .cps-quick-params-bar .cps-qp-seed-btn {
+        height: 30px !important;
+        min-height: 30px !important;
         font-size: 11px !important;
         padding: 0 6px !important;
+        width: 100% !important;
+        max-width: none !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
     }
 
-    .cps-generate-btn {
-        height: 34px !important;
-        min-height: 34px !important;
+    .cps-actionbar .cps-generate-btn {
+        order: 3;
+        flex: 1 1 0 !important;
+        height: 40px !important;
+        min-height: 40px !important;
         font-size: 13px !important;
         padding: 0 12px !important;
+        justify-content: center !important;
     }
 
-    .cps-abort-btn {
+    .cps-actionbar .cps-abort-btn {
+        order: 2;
+        flex: 0 0 auto !important;
         height: 34px !important;
         min-height: 34px !important;
         font-size: 12px !important;
         padding: 0 10px !important;
     }
 
-    /* Settings Page Sticky 4 Tabs: zero clipping at 360px / 390px */
+    /* Settings Page Sticky 4 Tabs: opaque, in-flow, zero clipping at 360px / 390px */
     .cps-settings-tabs-sticky {
-        padding: 6px 8px !important;
-        margin: 0 -8px 8px !important;
+        position: sticky !important;
+        top: 0 !important;
+        z-index: 15 !important;
+        margin: 0 0 8px !important;
+        padding: 6px 0 !important;
+        background: #121724 !important;
+        background-color: #121724 !important;
+        border-bottom: 1px solid var(--cps-line-soft, rgba(148, 163, 184, 0.16));
+    }
+    #cps-root.cps-theme-light .cps-settings-tabs-sticky,
+    .cps-overlay.cps-theme-light .cps-settings-tabs-sticky,
+    html body.cps-light-theme .cps-settings-tabs-sticky {
+        background: #eef2f8 !important;
+        background-color: #eef2f8 !important;
     }
 
     .cps-settings-tabs {
@@ -22294,9 +22417,11 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
 
     .cps-settings-tab {
         font-size: 11px !important;
-        padding: 5px 3px !important;
+        padding: 6px 3px !important;
         gap: 3px !important;
         min-width: 0 !important;
+        min-height: 30px !important;
+        box-sizing: border-box !important;
         justify-content: center !important;
         white-space: nowrap !important;
         overflow: hidden !important;
@@ -22329,8 +22454,9 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         font-size: 10.5px !important;
     }
 
-    .cps-pane-settings .cps-input,
-    .cps-pane-settings .cps-select {
+    .cps-pane-settings input.cps-input,
+    .cps-pane-settings select.cps-input,
+    .cps-pane-settings select.cps-select {
         height: 30px !important;
         min-height: 30px !important;
         font-size: 12px !important;
@@ -22342,7 +22468,7 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     .cps-outfit-card,
     .cps-preset-visual-card,
     .cps-history-card,
-    .cps-tag-item {
+    .cps-tag-card {
         content-visibility: auto;
         contain-intrinsic-size: auto 150px;
         contain: layout style paint;
@@ -22350,12 +22476,10 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     }
 }
 
-/* Narrow phones (<= 360px): switch 3-col gallery to 2-col for readability */
+/* Narrow phones: 2-col gallery applies to all phone widths via mobile layout below */
 @media (max-width: 360px) {
-    #cps-outfit-closet-list.cps-gallery-grid,
-    #cps-character-list.cps-gallery-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        gap: 6px !important;
+    #cps-root .cps-workbench-scroll {
+        padding: 3px !important;
     }
 }
 
@@ -22371,7 +22495,7 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
 }
 
 /* V. Mobile & Coarse-Pointer GPU Kill-Switch for backdrop-filter */
-@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+@media (max-width: 768px), (hover: none) and (pointer: coarse) and (max-width: 1024px) {
     #cps-root,
     #cps-root *,
     .cps-scrim,
@@ -22393,8 +22517,16 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     }
 
     .cps-settings-tabs-sticky {
-        background: var(--cps-panel, rgba(20, 24, 34, 0.96)) !important;
+        background: #121724 !important;
+        background-color: #121724 !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
         border-bottom: 1px solid var(--cps-line-soft, rgba(255, 255, 255, 0.1));
+    }
+    #cps-root.cps-theme-light .cps-settings-tabs-sticky,
+    .cps-overlay.cps-theme-light .cps-settings-tabs-sticky {
+        background: #eef2f8 !important;
+        background-color: #eef2f8 !important;
     }
 
     .cps-rp-float-ball {
@@ -22414,4 +22546,873 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     .cps-rp-float.is-light .cps-rp-float-card {
         background: #fcfaf5 !important;
     }
+}
+
+/* ==========================================================================
+   v2.5.1 Mobile Layout Repair — flat full-width workbench blocks, textarea
+   protection, drag-resize handles, wardrobe two-row toolbar, settings compact
+   (<= 768px; desktop untouched except base handle/short-label rules below)
+   ========================================================================== */
+
+/* Desktop slot textarea baseline (never below 60px; mobile overrides to 82/96px) */
+#cps-root textarea.cps-slot-textarea {
+    min-height: 64px;
+    resize: vertical;
+}
+
+/* Base short-label toggle for API profile JSON import/export buttons */
+.cps-api-profile-io-actions .cps-btn-short { display: none; }
+.cps-api-profile-io-actions .cps-btn-full { display: inline; }
+
+/* Resizable textarea handles (mouse + touch; desktop keeps native resize too) */
+.cps-slot-resize-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 10px;
+    margin-top: 2px;
+    cursor: ns-resize;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    color: var(--cps-muted);
+}
+.cps-slot-resize-handle .cps-resize-grip {
+    display: block;
+    width: 34px;
+    height: 3px;
+    border-radius: 999px;
+    background: currentColor;
+    opacity: 0.36;
+    transition: opacity 140ms ease, width 140ms ease;
+}
+.cps-slot-resize-handle:hover .cps-resize-grip,
+.cps-slot-resize-handle.is-dragging .cps-resize-grip {
+    opacity: 0.85;
+    width: 44px;
+}
+.cps-slot-resize-handle[hidden] { display: none !important; }
+#cps-root #cps-editor-text[hidden],
+#cps-root textarea[hidden] { display: none !important; }
+
+@media (max-width: 768px) {
+    /* ---- 1. Global textarea protection (all .cps-input textareas stay multi-line) ---- */
+    #cps-root textarea {
+        height: auto;
+        min-height: 60px !important;
+        box-sizing: border-box;
+    }
+    #cps-root textarea.cps-input:not(.cps-slot-textarea):not(.cps-editor-text) {
+        width: 100%;
+        min-height: 60px !important;
+        padding: 7px 8px !important;
+        font-size: 12.5px !important;
+        line-height: 1.5 !important;
+    }
+
+    /* ---- 2. Workbench: flat, full-bleed blocks ---- */
+    #cps-root .cps-workbench-scroll {
+        padding: 4px !important;
+    }
+    #cps-pane-workbench .cps-editor-card {
+        padding: 4px !important;
+        border-radius: 8px !important;
+        margin-bottom: 6px !important;
+    }
+    #cps-pane-workbench .cps-editor-surface {
+        padding: 4px 0 0 !important;
+        min-height: 0 !important;
+        background: transparent !important;
+    }
+    #cps-pane-workbench .cps-director-blocks {
+        padding: 0 !important;
+        gap: 6px !important;
+    }
+    #cps-pane-workbench .cps-dir-slot {
+        width: 100% !important;
+        box-sizing: border-box !important;
+        border-radius: 8px !important;
+    }
+    #cps-pane-workbench .cps-dir-slot-body {
+        padding: 4px 6px 2px !important;
+    }
+    #cps-pane-workbench .cps-editor-card .cps-card-head {
+        padding: 5px 5px 3px !important;
+        gap: 4px !important;
+    }
+    #cps-pane-workbench .cps-director-heading {
+        gap: 4px !important;
+    }
+    #cps-pane-workbench .cps-director-heading > b {
+        font-size: 13px !important;
+    }
+    #cps-pane-workbench .cps-director-meta {
+        display: none !important;
+    }
+    #cps-pane-workbench .cps-dir-style-pill,
+    #cps-pane-workbench .cps-director-head .cps-segmented button {
+        height: 24px !important;
+        min-height: 24px !important;
+        padding: 0 7px !important;
+        font-size: 11px !important;
+    }
+    #cps-pane-workbench .cps-director-head .cps-segmented {
+        padding: 1px !important;
+    }
+
+    #cps-pane-workbench .cps-tool-divider {
+        display: none !important;
+    }
+    #cps-pane-workbench .cps-director-cmdbar {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        gap: 4px !important;
+        margin: 2px 0 3px !important;
+        padding: 4px 5px !important;
+        min-height: 0 !important;
+        border-bottom: 0 !important;
+    }
+    #cps-pane-workbench .cps-dir-cmd-toggle {
+        display: none !important;
+    }
+    #cps-pane-workbench .cps-director-cmdbar #cps-quick-zh {
+        flex: 1 1 auto !important;
+        width: auto !important;
+        min-width: 0 !important;
+        height: 32px !important;
+        min-height: 32px !important;
+        font-size: 15px !important;
+    }
+    #cps-pane-workbench .cps-director-cmdbar .cps-btn {
+        flex: 0 0 auto !important;
+        height: 32px !important;
+        min-height: 32px !important;
+        padding: 0 9px !important;
+        font-size: 11.5px !important;
+    }
+
+    /* Blocks top row (AI split merged into compact right-aligned status row) */
+    .cps-dir-blocks-top {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: flex-end !important;
+        min-height: 22px !important;
+        padding: 0 0 2px !important;
+        margin: 0 !important;
+    }
+    .cps-dir-blocks-top > .cps-meta {
+        display: none !important;
+    }
+    .cps-dir-blocks-top > .cps-btn {
+        height: 22px !important;
+        min-height: 22px !important;
+        padding: 0 6px !important;
+        font-size: 10.5px !important;
+    }
+
+    /* Slot header: single 32px line */
+    .cps-dir-slot-head {
+        height: 32px !important;
+        min-height: 32px !important;
+        padding: 2px 6px !important;
+        gap: 4px !important;
+    }
+    .cps-dir-slot-title {
+        gap: 4px !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+    }
+    .cps-dir-slot-title b {
+        font-size: 12px !important;
+    }
+    .cps-dir-slot-title .cps-slot-hint {
+        display: none !important;
+    }
+    .cps-dir-slot-mobile-actions {
+        display: flex !important;
+        align-items: center !important;
+        flex: 0 0 auto !important;
+        gap: 3px !important;
+    }
+    .cps-dir-slot-mobile-actions .cps-slot-btn {
+        height: 26px !important;
+        min-height: 26px !important;
+        padding: 0 6px !important;
+        font-size: 11px !important;
+        border-radius: 6px !important;
+    }
+    .cps-dir-slot-mobile-actions .cps-slot-icon-btn {
+        width: 26px !important;
+        min-width: 26px !important;
+        padding: 0 !important;
+        justify-content: center !important;
+    }
+
+    /* Inline slot connectors: ultra-thin embedded strip right above the textarea */
+    .cps-slot-connector-inline {
+        display: flex !important;
+        align-items: center !important;
+        flex-wrap: nowrap !important;
+        height: 22px !important;
+        min-height: 22px !important;
+        margin: 0 0 3px !important;
+        padding: 0 4px !important;
+        gap: 4px !important;
+        border: 0 !important;
+        border-radius: 5px !important;
+        background: rgba(148, 163, 184, 0.07) !important;
+        font-size: 10.5px !important;
+        overflow: hidden !important;
+    }
+    .cps-slot-connector-inline .cps-conn-prefix {
+        font-size: 10.5px !important;
+        white-space: nowrap !important;
+    }
+    .cps-slot-connector-inline .cps-connector-pill {
+        height: 20px !important;
+        min-height: 20px !important;
+        padding: 0 5px !important;
+        font-size: 10.5px !important;
+        line-height: 18px !important;
+    }
+    .cps-slot-connector-inline .cps-conn-hint {
+        display: none !important;
+    }
+
+    /* Slot & text-view textareas: default 82/96px, resizable 60–360px */
+    #cps-root textarea.cps-slot-textarea {
+        display: block !important;
+        width: 100% !important;
+        height: 82px;
+        min-height: 60px !important;
+        max-height: 360px;
+        padding: 7px 8px !important;
+        font-size: 13px !important;
+        line-height: 1.5 !important;
+        border-radius: 7px !important;
+        box-sizing: border-box !important;
+        resize: none !important;
+    }
+    #cps-root .cps-dir-slot[data-slot="scene"] textarea.cps-slot-textarea {
+        height: 96px;
+    }
+    #cps-root textarea.cps-editor-text:not([hidden]) {
+        display: block !important;
+        width: 100% !important;
+        height: 96px;
+        min-height: 60px !important;
+        max-height: 360px;
+        padding: 8px !important;
+        font-size: 13px !important;
+        line-height: 1.5 !important;
+        border-radius: 7px !important;
+        box-sizing: border-box !important;
+        resize: none !important;
+    }
+    .cps-slot-resize-handle {
+        height: 16px !important;
+        margin-top: 0 !important;
+    }
+    .cps-slot-resize-handle .cps-resize-grip {
+        width: 38px !important;
+        height: 4px !important;
+    }
+
+    /* ---- 3. Wardrobe fixes ---- */
+    .cps-wardrobe-panel-head {
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 4px !important;
+    }
+    .cps-wardrobe-panel-title {
+        flex: 1 1 auto !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+    }
+    .cps-wardrobe-panel-title b {
+        display: block !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+    }
+    .cps-wardrobe-panel-head-ops {
+        width: auto !important;
+        max-width: none !important;
+        flex: 0 0 auto !important;
+        flex-wrap: nowrap !important;
+        gap: 3px !important;
+        overflow: visible !important;
+    }
+    .cps-wardrobe-panel-head-ops .cps-btn {
+        height: 28px !important;
+        min-height: 28px !important;
+        padding: 0 5px !important;
+        font-size: 10.5px !important;
+        white-space: nowrap !important;
+    }
+
+    /* Character & outfit galleries: clean 2 columns on phones */
+    #cps-root #cps-character-list.cps-gallery-grid,
+    #cps-root #cps-outfit-closet-list.cps-gallery-grid,
+    #cps-root .cps-outfit-list.cps-gallery-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 6px !important;
+    }
+
+    /* Story sync bar: keep single compact 30px row */
+    .cps-story-sync-bar {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        height: auto !important;
+        min-height: 30px !important;
+        max-height: none !important;
+        overflow: hidden !important;
+    }
+    .cps-story-sync-main {
+        flex: 1 1 auto !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+    }
+    .cps-story-sync-copy {
+        flex-wrap: nowrap !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+    }
+    .cps-story-sync-copy .cps-story-sync-title-short {
+        white-space: nowrap !important;
+    }
+    .cps-story-sync-actions {
+        flex: 0 0 auto !important;
+        white-space: nowrap !important;
+    }
+
+    /* ---- 4. Settings fixes ---- */
+    .cps-api-profile-main {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 6px !important;
+    }
+    .cps-api-profile-main .cps-field,
+    #cps-root .cps-api-profile-main .cps-field {
+        flex: 0 0 auto !important;
+        flex-basis: auto !important;
+        width: 100% !important;
+        height: auto !important;
+    }
+    .cps-api-profile-main .cps-field select {
+        width: 100% !important;
+    }
+    .cps-api-profile-primary-actions {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        width: 100% !important;
+        gap: 4px !important;
+    }
+    .cps-api-profile-primary-actions .cps-btn {
+        padding: 0 4px !important;
+        justify-content: center !important;
+        font-size: 11px !important;
+        white-space: nowrap !important;
+        min-width: 0 !important;
+    }
+    .cps-api-profile-io-actions {
+        display: grid !important;
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        width: 100% !important;
+        gap: 4px !important;
+    }
+    .cps-api-profile-io-actions .cps-btn {
+        height: 26px !important;
+        min-height: 26px !important;
+        padding: 0 4px !important;
+        font-size: 11px !important;
+        justify-content: center !important;
+        white-space: nowrap !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+    }
+    .cps-api-profile-io-actions .cps-btn i {
+        margin-right: 2px;
+    }
+    .cps-api-profile-io-actions .cps-btn-full {
+        display: none !important;
+    }
+    .cps-api-profile-io-actions .cps-btn-short {
+        display: inline !important;
+    }
+    #cps-root .cps-ai-routing-panel .cps-settings-grid-2 {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+    #cps-root .cps-ai-routing-panel select,
+    #cps-root .cps-ai-routing-panel .cps-input {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+    }
+    .cps-ai-routing-row {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+    .cps-ai-routing-row select {
+        grid-column: 1 / -1 !important;
+    }
+    .cps-ai-routing-panel .cps-ai-routing-list-head {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+    }
+}
+
+@media (max-width: 768px) {
+    /* Break pixel flex-basis values that turn into 200-360px vertical holes once
+       their parent switches to flex-direction: column on phones. */
+    #cps-root .cps-field-grow,
+    #cps-root .cps-wardrobe-toolbar-right,
+    #cps-root .cps-wardrobe-toolbar-right .cps-searchbox,
+    #cps-root .cps-wardrobe-search-row .cps-searchbox,
+    #cps-root .cps-extract-row .cps-searchbox,
+    #cps-root .cps-searchbox-row > .cps-searchbox,
+    #cps-root .cps-library-searchbar > .cps-searchbox,
+    #cps-root .cps-viz-warning,
+    #cps-root .cps-v25-ws-info,
+    #cps-root .cps-extract-mode-hint,
+    #cps-root .cps-batch-partial-text,
+    #cps-root .cps-quick-translate,
+    #cps-root .cps-ai-url-row .cps-field-grow,
+    #cps-root .cps-api-profile-main .cps-field {
+        flex-basis: auto !important;
+    }
+    #cps-root .cps-field-grow {
+        flex: 0 0 auto !important;
+    }
+}
+
+/* Quick workbench mobile head buttons (generate + toggle): keep 30px touch targets */
+@media (max-width: 768px) {
+    #cps-root .cps-quick-workbench.is-mobile .cps-quick-head-actions .cps-btn {
+        height: 30px !important;
+        min-height: 30px !important;
+        padding: 0 9px !important;
+        font-size: 11.5px !important;
+    }
+}
+
+/* Mobile quick workbench tool/run buttons: symmetric 30px touch row (beats global 24px) */
+@media (max-width: 768px) {
+    #cps-root .cps-quick-workbench.is-mobile .cps-quick-tool-left .cps-btn,
+    #cps-root .cps-quick-workbench.is-mobile .cps-quick-run-actions .cps-btn,
+    #cps-root .cps-quick-workbench.is-mobile .cps-quick-run-actions .cps-qp-seed-btn {
+        height: 30px !important;
+        min-height: 30px !important;
+    }
+    #cps-root .cps-quick-workbench.is-mobile #cps-quick-params {
+        height: 28px !important;
+        min-height: 28px !important;
+    }
+}
+
+/* Mobile quick workbench textarea: 13.5px readable font (beats global 12.5px #cps-root rule) */
+@media (max-width: 768px) {
+    #cps-root #cps-quick-editor-text {
+        font-size: 13.5px !important;
+    }
+}
+
+/* Extra narrow phones (<= 400px): keep header tabs & actions untruncated */
+@media (max-width: 400px) {
+    #cps-root .cps-header {
+        padding: 0 5px !important;
+        gap: 3px !important;
+    }
+    #cps-root .cps-header .cps-brand {
+        gap: 0 !important;
+    }
+    #cps-root .cps-header .cps-tabs {
+        gap: 2px !important;
+        padding: 2px !important;
+    }
+    #cps-root .cps-header .cps-tab {
+        padding: 0 5px !important;
+        font-size: 10.5px !important;
+    }
+    #cps-root .cps-header .cps-header-actions {
+        gap: 2px !important;
+    }
+    #cps-root .cps-header .cps-header-btn,
+    #cps-root .cps-header .cps-icon-btn {
+        width: 24px !important;
+        min-width: 24px !important;
+        height: 26px !important;
+        min-height: 26px !important;
+        padding: 0 !important;
+    }
+    #cps-root .cps-header .cps-brand-mark {
+        width: 24px !important;
+        height: 24px !important;
+        flex: 0 0 24px !important;
+    }
+}
+
+@media (max-width: 768px) {
+    /* Outfit toolbar: 4 equal action buttons on ONE row (beat legacy 3-col grid) */
+    #cps-root .cps-outfit-toolbar .cps-outfit-closet-actions,
+    #cps-root .cps-outfit-toolbar .cps-wardrobe-tool-actions.cps-outfit-closet-actions {
+        display: grid !important;
+        grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+        gap: 4px !important;
+        width: 100% !important;
+    }
+    #cps-root .cps-outfit-toolbar .cps-outfit-closet-actions .cps-btn {
+        height: 28px !important;
+        min-height: 28px !important;
+        padding: 0 3px !important;
+        font-size: 11px !important;
+        gap: 2px !important;
+        flex: none !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        white-space: nowrap !important;
+        justify-content: center !important;
+    }
+    #cps-root .cps-outfit-toolbar .cps-outfit-closet-actions .cps-btn i {
+        display: none !important;
+    }
+
+    /* Story sync bar: title stays visible; compact buttons never take full width */
+    #cps-root .cps-story-sync-bar .cps-story-sync-actions {
+        width: auto !important;
+        flex: 0 0 auto !important;
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        gap: 4px !important;
+    }
+    #cps-root .cps-story-sync-bar .cps-story-sync-actions .cps-btn {
+        flex: 0 0 auto !important;
+        width: auto !important;
+        justify-content: center !important;
+        white-space: nowrap !important;
+    }
+    #cps-root .cps-story-sync-bar .cps-story-sync-main {
+        flex: 1 1 auto !important;
+        width: auto !important;
+        overflow: hidden !important;
+    }
+    #cps-root .cps-story-sync-bar .cps-story-sync-copy {
+        flex-direction: row !important;
+        align-items: center !important;
+        overflow: hidden !important;
+    }
+    #cps-root .cps-story-sync-bar .cps-story-sync-title-short {
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+    }
+    #cps-root .cps-settings-scroll {
+        scroll-behavior: auto !important;
+    }
+}
+
+@media (max-width: 768px) {
+    /* Sticky settings tabs sit flush with the scroller top (no 6px peek strip) */
+    #cps-root .cps-settings-scroll,
+    .cps-pane-settings .cps-settings-scroll {
+        padding-top: 0 !important;
+    }
+}
+
+/* ==========================================================================
+   v2.5.1 360° Audit Fixes — restore CSS for markup classes that lost styling
+   (lightbox bar/info/actions/prompt, quick edit drawer, chat illustrations,
+    field-wide grid span, wrapped button rows, small icon buttons)
+   ========================================================================== */
+
+/* Forms / shared helpers that referenced classes without CSS */
+.cps-field-wide { grid-column: 1 / -1; min-width: 0; }
+.cps-btn-row-wrap { flex-wrap: wrap; }
+.cps-icon-btn-xs {
+    width: 24px; height: 24px; min-width: 24px; min-height: 24px;
+    padding: 0; font-size: 11px; border-radius: 6px;
+    display: inline-flex; align-items: center; justify-content: center;
+}
+.cps-inline-empty-sm { padding: 12px 10px; font-size: 11.5px; }
+
+/* Lightbox (imageActions.js markup: .cps-lightbox-bar / -info / -actions / -prompt) */
+.cps-lightbox-bar {
+    width: 100%;
+    max-width: 1100px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 10px;
+    flex-wrap: wrap;
+    padding: 2px 0 4px;
+    flex: 0 0 auto;
+}
+.cps-lightbox-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 180px;
+    color: #f4f6fb;
+}
+.cps-lightbox-info b {
+    font-size: 13px;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.cps-lightbox-info .cps-meta {
+    font-size: 11px;
+    color: rgba(244, 246, 251, 0.72);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.cps-lightbox-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.cps-lightbox-actions .cps-btn,
+.cps-lightbox-prompt .cps-btn {
+    color: #f4f6fb;
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.22);
+    white-space: nowrap;
+}
+.cps-lightbox-actions .cps-btn:hover,
+.cps-lightbox-prompt .cps-btn:hover {
+    background: rgba(255, 255, 255, 0.2);
+    border-color: rgba(255, 255, 255, 0.38);
+}
+.cps-lightbox-actions .cps-icon-btn {
+    color: #f4f6fb;
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.22);
+}
+.cps-lightbox-prompt {
+    width: 100%;
+    max-width: 1100px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    flex: 0 0 auto;
+    margin-top: 6px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.07);
+    color: #f4f6fb;
+    font-size: 11.5px;
+    line-height: 1.5;
+    box-sizing: border-box;
+}
+.cps-lightbox-prompt-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-height: 88px;
+    overflow: auto;
+    word-break: break-word;
+}
+.cps-lightbox-overlay > .cps-lightbox-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* Quick image edit drawer (imageActions.openQuickImageEditDrawer) */
+.cps-quick-edit-drawer {
+    display: grid;
+    grid-template-columns: minmax(140px, 190px) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+}
+.cps-quick-edit-thumb {
+    min-width: 0;
+}
+.cps-quick-edit-thumb img {
+    display: block;
+    width: 100%;
+    max-height: 230px;
+    object-fit: contain;
+    border-radius: 10px;
+    border: 1px solid var(--cps-line, rgba(148, 163, 184, 0.22));
+    background: var(--cps-panel-2, rgba(148, 163, 184, 0.08));
+    box-sizing: border-box;
+}
+.cps-quick-edit-form {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* Chat natural illustrations markup (.cps-chat-illust-*) matching legacy .cps-ci-* styles */
+.cps-chat-illust-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    opacity: 0.78;
+    transition: opacity 140ms ease, color 140ms ease;
+}
+.cps-chat-illust-trigger:hover { opacity: 1; color: var(--cps-accent, #c77d4b); }
+.cps-chat-illust-wrap {
+    margin: 10px 0 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(199, 125, 75, 0.28);
+    background: rgba(20, 22, 28, 0.62);
+    color: #eef2f9;
+    overflow: hidden;
+    font-size: 12.5px;
+}
+html body.cps-light-theme .cps-chat-illust-wrap {
+    background: rgba(255, 255, 255, 0.9);
+    color: #283040;
+    border-color: rgba(199, 125, 75, 0.34);
+}
+.cps-chat-illust-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 11px;
+    background: rgba(255, 255, 255, 0.04);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+html body.cps-light-theme .cps-chat-illust-head {
+    background: rgba(15, 23, 42, 0.04);
+    border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+.cps-chat-illust-collapse {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    justify-content: flex-start;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    min-height: 24px;
+    padding: 0;
+}
+.cps-chat-illust-add {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.36);
+    background: rgba(255, 255, 255, 0.06);
+    color: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.cps-chat-illust-grid {
+    padding: 10px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 10px;
+}
+.cps-chat-illust-wrap.is-collapsed .cps-chat-illust-grid { display: none; }
+.cps-chat-illust-card {
+    position: relative;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(12, 14, 20, 0.72);
+    display: flex;
+    flex-direction: column;
+}
+html body.cps-light-theme .cps-chat-illust-card {
+    border-color: rgba(15, 23, 42, 0.12);
+    background: rgba(241, 245, 250, 0.9);
+}
+.cps-chat-illust-card img {
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    object-fit: cover;
+    display: block;
+    cursor: zoom-in;
+}
+.cps-chat-illust-cap {
+    display: block;
+    padding: 6px 8px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: rgba(240, 243, 249, 0.86);
+}
+html body.cps-light-theme .cps-chat-illust-cap { color: rgba(40, 48, 64, 0.86); }
+.cps-chat-illust-skeleton {
+    aspect-ratio: 3 / 4;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 12px;
+    text-align: center;
+    color: rgba(240, 243, 249, 0.75);
+    background: linear-gradient(110deg, rgba(255, 255, 255, 0.04) 25%, rgba(255, 255, 255, 0.11) 50%, rgba(255, 255, 255, 0.04) 75%);
+    background-size: 200% 100%;
+    animation: cps-ci-shimmer 1.6s infinite linear;
+}
+.cps-chat-illust-del {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 2;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(10, 12, 18, 0.7);
+    color: #fff;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+@media (max-width: 768px) {
+    .cps-lightbox-bar { gap: 4px 6px; padding: 0 0 2px; }
+    .cps-lightbox-info b { font-size: 12px; }
+    .cps-lightbox-actions { gap: 4px; justify-content: flex-start; }
+    .cps-lightbox-actions .cps-btn { height: 28px; padding: 0 7px; font-size: 11px; }
+    .cps-lightbox-actions .cps-icon-btn { width: 28px; min-width: 28px; height: 28px; }
+    .cps-lightbox-prompt { padding: 6px 8px; font-size: 11px; margin-top: 4px; }
+    .cps-lightbox-prompt-text { max-height: 56px; }
+    .cps-lightbox-overlay { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
+    .cps-quick-edit-drawer { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .cps-quick-edit-thumb img { max-height: 148px; margin: 0 auto; }
+    .cps-chat-illust-wrap { margin: 8px 0 10px; border-radius: 10px; }
+    .cps-chat-illust-head { padding: 6px 8px; gap: 6px; }
+    .cps-chat-illust-grid { padding: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .cps-chat-illust-cap { padding: 5px 6px; font-size: 11px; }
 }

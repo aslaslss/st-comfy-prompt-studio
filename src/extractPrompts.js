@@ -8,6 +8,9 @@
 import {
     OUTFIT_PARTS,
     OUTFIT_PART_IDS,
+    OUTFIT_COMBO_CATEGORIES,
+    normalizeOutfitComboCategory,
+    inferOutfitComboCategory,
     CHARACTER_RACE_CATEGORIES,
     CHARACTER_NONHUMAN_RACE_IDS,
     classifyOutfitPart,
@@ -31,6 +34,8 @@ import {
     sampleTagsSoftWeighted,
     buildPairAvoidanceHints,
 } from './dedupEngine.js';
+
+const OUTFIT_COMBO_CAT_IDS = OUTFIT_COMBO_CATEGORIES.map((c) => c.id);
 
 export const TAG_SYNTHESIS_MARKER = '[CPS_TAG_SYNTHESIS]';
 
@@ -428,7 +433,7 @@ export function buildCategoryPlanPromptLines(categoryPlan, { types = [], countTa
         const hasOutfit = typeSet.has('outfit');
         const hasCombo = typeSet.has('outfitCombo');
         const comboAllowsNsfw = plan.outfitCatMode === 'custom' ? plan.outfitCustomCats.includes('nsfw') : plan.outfitCatIncludeNsfw;
-        const comboHint = hasCombo ? (comboAllowsNsfw ? '；outfitCombos 的 category 按内容填对应风格分类或 nsfw_* 情趣分类' : '；outfitCombos 的 category 仅使用常规风格分类（未允许 NSFW·情趣）') : '';
+        const comboHint = hasCombo ? (comboAllowsNsfw ? '；outfitCombos 的 category 按内容填对应风格分类或 lingerie / bondage / damaged 情趣分类' : '；outfitCombos 的 category 仅使用常规风格分类（未允许 NSFW·情趣）') : '';
         if (!hasOutfit && hasCombo) {
             out.push(`- 【服装搭配分类】outfitCombos 的 category 按风格与尺度填写${comboAllowsNsfw ? '（已允许输出 NSFW·情趣搭配）' : '（未允许 NSFW·情趣时避免输出情趣分类）'}。`);
         } else if (plan.outfitCatMode === 'custom') {
@@ -557,7 +562,7 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
                 '- 只输出本次勾选类型对应的字段；未勾选的字段必须为空数组 []。',
                 '- characters：角色外貌与资料（人衣分离），自带服装放 outfits。',
                 '- outfits：独立服装单品（纯服装描述，无人称代词 / wearing / 身体词）。',
-                '- outfitCombos：服装搭配预设，把同一套穿搭组合成一条完整纯服装提示词（style 为 moss/tag/anima/nai 之一，category 按内容填 "regular" 或 "nsfw"，prompt 为纯服装描述，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」，禁止填 2 个中文别名）。',
+                '- outfitCombos：服装搭配预设，把同一套穿搭组合成一条完整纯服装提示词（style 为 moss/tag/anima/nai 之一，category 按内容填 ' + OUTFIT_COMBO_CAT_IDS.map((id) => '"' + id + '"').join(' / ') + ' 之一，prompt 为纯服装描述，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」，禁止填 2 个中文别名）。',
                 '- actions：表情动作（姿势、表情、眼神、互动，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」；必须填写 actorScope：所有动作（含 NSFW）统一按实际参与人数区分——1 人独自完成标 "solo"，任何涉及 2 人及以上互动/侍奉/性交互标 "multi"）。',
                 '- scenes：完整场景（背景、环境、氛围、光影、镜头构图，严禁含人物外貌与服装，aliases 严格遵守「最多 1 个中文 + 0~1 个英文」）。',
                 '- fullCombos：通用完整搭配（严禁包含任何人物外貌、发色、瞳色、体型或角色名！仅输出 outfit 纯服装 + pose 表情动作 + scene 场景氛围 + connectorOutfit + connectorScene，便于任意角色一键套用）。',
@@ -569,9 +574,9 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
             ? `{${[
                 wantChar ? '"characters":[{"name":"角色名","gender":"female","raceCategory":"east_asian|western|mixed_exotic|kemonomimi|monster_nonhuman|fantasy_elf|cyber_mecha|other","summary":"一句话介绍","appearance":"仅外貌与身材（45~75 英文词，含五官骨相 5 维）","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}]' : '"characters":[]',
                 wantOutfit ? '"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfits":[]',
-                wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","category":"regular","aliases":["简短别名"],"prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
-                wantScene ? '"scenes":[{"name":"场景名","category":"indoor|outdoor|lighting|camera|fantasy|other","aliases":["简短别名"],"prompt":"完整场景英文提示词"}]' : '"scenes":[]',
-                wantAction ? '"actions":[{"name":"动作名","category":"expression|daily|intimate|nsfw|duo|other","actorScope":"solo|multi","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
+                wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","category":"' + OUTFIT_COMBO_CAT_IDS[0] + '","aliases":["简短别名"],"prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
+                wantScene ? '"scenes":[{"name":"场景名","category":"' + SCENE_CAT_IDS.join('|') + '","aliases":["简短别名"],"prompt":"完整场景英文提示词"}]' : '"scenes":[]',
+                wantAction ? '"actions":[{"name":"动作名","category":"' + POSE_CAT_IDS.join('|') + '","actorScope":"solo|multi","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
                 wantFullCombo ? '"fullCombos":[{"name":"完整搭配名","style":"moss","aliases":["简短别名"],"outfit":"纯服装英文","pose":"表情动作英文","scene":"场景环境光影英文","connectorOutfit":", wearing ","connectorScene":", "}]' : '"fullCombos":[]',
             ].join(',')}}`
             : '{"characters":[{"name":"角色名","gender":"female","raceCategory":"east_asian|western|mixed_exotic|kemonomimi|monster_nonhuman|fantasy_elf|cyber_mecha|other","summary":"一句话介绍","appearance":"仅外貌与身材（45~75 英文词，含五官骨相 5 维）","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
@@ -862,11 +867,13 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
                 const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
                 const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
                 const rawComboCategory = cleanText(raw.category || raw.comboCategory || raw.combo_category || '').toLowerCase();
-                const comboCategory = rawComboCategory === 'nsfw'
-                    ? 'nsfw'
-                    : rawComboCategory === 'regular'
-                        ? 'regular'
-                        : (classifyOutfitPart(`${finalName} ${prompt || finalName}`) === 'nsfw' ? 'nsfw' : 'regular');
+                const comboCategory = normalizeOutfitComboCategory(rawComboCategory, '')
+                    || inferOutfitComboCategory({
+                        name: finalName,
+                        prompt: prompt || finalName,
+                        aliases: raw.aliases,
+                        items: raw.items,
+                    });
                 return {
                     name: finalName,
                     category: comboCategory,

@@ -1369,6 +1369,10 @@ export class PromptStudioApp {
         const deleteLabel = this.root.querySelector('#cps-cap-delete-label');
         if (deleteLabel) deleteLabel.textContent = this.uiState().showTagDelete ? '隐藏删除' : '显示删除';
         if (capsules) capsules.classList.toggle('hide-delete', !this.uiState().showTagDelete);
+        const textHandle = this.root.querySelector('#cps-editor-text-resize');
+        if (textHandle) textHandle.hidden = mode !== 'text';
+        this.applySlotHeights?.();
+        this.bindSlotResizeHandles?.();
     }
 
     updateEditorMeta({ glossary = true } = {}) {
