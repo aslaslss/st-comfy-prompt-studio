@@ -464,19 +464,22 @@ export const autoStorySyncMethods = {
     autoStorySyncWardrobeBarHtml() {
         const cfg = getAutoStorySyncSettings();
         const busy = Boolean(this.autoStorySyncBusy);
+        const detailHint = cfg.enabled
+            ? `已开启 · 每 ${cfg.everyNMessages} 条 AI 回复扫描最近 ${cfg.recentCount} 条剧情，自动把全新角色 / 服装写入角色与衣柜（已有条目绝不覆盖）`
+            : '已关闭 · 开启后会在新剧情里自动识别全新角色与服装并入库';
         return `<div class="cps-story-sync-bar ${cfg.enabled ? 'is-on' : ''}" data-story-sync-bar>
             <div class="cps-story-sync-main">
                 <span class="cps-story-sync-dot" aria-hidden="true"></span>
                 <div class="cps-story-sync-copy">
-                    <b>自动读取剧情同步</b>
-                    <span class="cps-meta">${cfg.enabled
-        ? `已开启 · 每 ${cfg.everyNMessages} 条 AI 回复扫描最近 ${cfg.recentCount} 条剧情，自动把全新角色 / 服装写入角色与衣柜（已有条目绝不覆盖）`
-        : '已关闭 · 开启后会在新剧情里自动识别全新角色与服装并入库'}</span>
+                    <b class="cps-story-sync-title-full">自动读取剧情同步</b>
+                    <b class="cps-story-sync-title-short">剧情同步: ${cfg.enabled ? '开' : '关'}</b>
+                    <span class="cps-story-sync-help" title="${htmlValue(detailHint)}" aria-label="${htmlValue(detailHint)}">?</span>
+                    <span class="cps-meta cps-story-sync-desc">${detailHint}</span>
                 </div>
             </div>
             <div class="cps-story-sync-actions">
-                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="auto-story-sync-toggle"><i class="fa-solid fa-${cfg.enabled ? 'toggle-on' : 'toggle-off'}" aria-hidden="true"></i>${cfg.enabled ? '关闭同步' : '开启同步'}</button>
-                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="auto-story-sync-scan" ${busy ? 'disabled' : ''}><i class="fa-solid fa-rotate" aria-hidden="true"></i>${busy ? '扫描中…' : '立即扫描最近剧情'}</button>
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="auto-story-sync-toggle"><i class="fa-solid fa-${cfg.enabled ? 'toggle-on' : 'toggle-off'}" aria-hidden="true"></i><span class="cps-btn-full">${cfg.enabled ? '关闭同步' : '开启同步'}</span><span class="cps-btn-short">${cfg.enabled ? '关闭' : '开启'}</span></button>
+                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="auto-story-sync-scan" ${busy ? 'disabled' : ''}><i class="fa-solid fa-rotate" aria-hidden="true"></i><span class="cps-btn-full">${busy ? '扫描中…' : '立即扫描最近剧情'}</span><span class="cps-btn-short">${busy ? '扫描中' : '扫描'}</span></button>
             </div>
         </div>`;
     },

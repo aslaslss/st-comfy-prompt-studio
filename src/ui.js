@@ -514,7 +514,17 @@ export class PromptStudioApp {
         this.librarySearchDebounced = debounce(() => {
             this.gridRenderLimit = GRID_PAGE_SIZE;
             this.renderLibrary();
-        }, 120);
+        }, 160);
+        this.characterSearchDebounced = debounce(() => this.renderCharacterList(), 160);
+        this.outfitSearchDebounced = debounce(() => {
+            this.outfitClosetLimit = 36;
+            this.renderOutfitClosetList();
+        }, 160);
+        this.libraryOutfitSearchDebounced = debounce(() => {
+            this.libraryOutfitLimit = 120;
+            this.renderLibraryOutfitList();
+        }, 160);
+        this.presetSearchDebounced = debounce(() => this.renderSidebar(), 160);
         this.validateWorkflowDebounced = debounce(() => this.updateWorkflowValidationUI(), 300);
     }
 
@@ -721,6 +731,10 @@ export class PromptStudioApp {
         this.saveDraftDebounced.cancel();
         this.refreshCapsulesDebounced.cancel();
         this.librarySearchDebounced.cancel();
+        this.characterSearchDebounced?.cancel();
+        this.outfitSearchDebounced?.cancel();
+        this.libraryOutfitSearchDebounced?.cancel();
+        this.presetSearchDebounced?.cancel();
         this.validateWorkflowDebounced.cancel();
         this.closeAutocomplete();
         this.closeDirectorPopover?.();
@@ -2397,7 +2411,7 @@ export class PromptStudioApp {
         }
         if (target.id === 'cps-preset-search') {
             this.presetSearch = target.value;
-            this.renderSidebar();
+            this.presetSearchDebounced();
             return;
         }
         if (target.id === 'cps-library-search') {
@@ -2407,19 +2421,17 @@ export class PromptStudioApp {
         }
         if (target.id === 'cps-character-search') {
             this.characterQuery = target.value;
-            this.renderCharacterList();
+            this.characterSearchDebounced();
             return;
         }
         if (target.id === 'cps-outfit-search') {
             this.outfitQuery = target.value;
-            this.outfitClosetLimit = 36;
-            this.renderOutfitClosetList();
+            this.outfitSearchDebounced();
             return;
         }
         if (target.id === 'cps-library-outfit-search') {
             this.libraryOutfitQuery = target.value;
-            this.libraryOutfitLimit = 120;
-            this.renderLibraryOutfitList();
+            this.libraryOutfitSearchDebounced();
             return;
         }
         if (target.id === 'cps-workflow-json') {
@@ -2801,6 +2813,27 @@ export class PromptStudioApp {
             }
             case 'library-mobile-menu': {
                 this.openLibraryMobileMenu(el);
+                return;
+            }
+            case 'wardrobe-chars-more': {
+                const html = `
+                    <div class="cps-lib-manage-sheet">
+                        <div class="cps-lib-manage-grid">
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="dbsync-run-now"><i class="fa-solid fa-database" aria-hidden="true"></i>同步数据库</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="wardrobe-all-export"><i class="fa-solid fa-file-export" aria-hidden="true"></i>导出全部预设</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="wardrobe-all-import"><i class="fa-solid fa-file-import" aria-hidden="true"></i>导入全部预设</button>
+                        </div>
+                    </div>`;
+                const pop = this.openDirectorPopover?.('wardrobe-chars-more', el, html);
+                if (pop) {
+                    pop.addEventListener('click', (ev) => {
+                        const btn = ev.target.closest?.('[data-action]');
+                        if (!btn) return;
+                        ev.preventDefault();
+                        this.closeDirectorPopover?.();
+                        this.executeAction(btn.dataset.action, btn, ev);
+                    });
+                }
                 return;
             }
             case 'toggle-sidebar': {

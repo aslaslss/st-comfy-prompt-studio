@@ -677,7 +677,7 @@ export const wardrobeMethods = {
         });
         const scope = character ? 'final' : 'pure';
         const styleTag = moss ? 'MOSS 自然语言拼接' : 'Tag 逗号拼接';
-        return `<div class="cps-prompt-preview ${open ? 'is-open' : 'is-collapsed'}" id="cps-mix-preview">
+        return `<div class="cps-prompt-preview ${open ? 'is-open' : 'is-collapsed'} ${hasSelection ? '' : 'is-empty-selection'}" id="cps-mix-preview">
             <div class="cps-prompt-preview-head">
                 <button type="button" class="cps-prompt-preview-toggle" data-action="wardrobe-preview-toggle" aria-expanded="${open ? 'true' : 'false'}">
                     <i class="fa-solid fa-chevron-${open ? 'down' : 'right'}"></i><b>提示词预览</b>
@@ -1345,11 +1345,12 @@ export const wardrobeMethods = {
                     <div class="cps-wardrobe-panel-head-ops">
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm cps-wardrobe-extract-btn" data-action="extract-open" title="从世界书 / 数据库 / Tag 提取预设"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span class="cps-extract-btn-text">提取</span><span class="cps-extract-btn-short">提取</span>${this.extractButtonBadgeHtml ? this.extractButtonBadgeHtml() : ''}</button>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="vlm-image-builder" title="上传参考图，用多模态视觉模型反推外貌/服装/姿势/场景并一键建档"><i class="fa-solid fa-eye" aria-hidden="true"></i><span class="cps-btn-full">以图反推</span><span class="cps-btn-short">反推</span></button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="dbsync-run-now" title="立即从当前聊天数据库同步角色（0 AI，支持任意角色表模板）"><i class="fa-solid fa-database" aria-hidden="true"></i><span class="cps-btn-full">同步库</span><span class="cps-btn-short">同步</span></button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="wardrobe-all-export" title="一键导出全部 6 类预设（角色 / 服装 / 搭配 / 动作 / 场景 / 完整搭配）"><i class="fa-solid fa-file-export" aria-hidden="true"></i><span class="cps-btn-full">导出全部</span><span class="cps-btn-short">导出</span></button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="wardrobe-all-import" title="一键导入全部预设包（同时兼容旧版单模块 JSON）"><i class="fa-solid fa-file-import" aria-hidden="true"></i><span class="cps-btn-full">导入全部</span><span class="cps-btn-short">导入</span></button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="wardrobe-toggle-chars" aria-expanded="${charsCollapsed ? 'false' : 'true'}">
-                            <i class="fa-solid fa-chevron-${charsCollapsed ? 'down' : 'up'}" aria-hidden="true"></i>${charsCollapsed ? '展开' : '收起'}
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-char-op-desktop-only" data-action="dbsync-run-now" title="立即从当前聊天数据库同步角色（0 AI，支持任意角色表模板）"><i class="fa-solid fa-database" aria-hidden="true"></i><span class="cps-btn-full">同步库</span><span class="cps-btn-short">同步</span></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-char-op-desktop-only" data-action="wardrobe-all-export" title="一键导出全部 6 类预设（角色 / 服装 / 搭配 / 动作 / 场景 / 完整搭配）"><i class="fa-solid fa-file-export" aria-hidden="true"></i><span class="cps-btn-full">导出全部</span><span class="cps-btn-short">导出</span></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-char-op-desktop-only" data-action="wardrobe-all-import" title="一键导入全部预设包（同时兼容旧版单模块 JSON）"><i class="fa-solid fa-file-import" aria-hidden="true"></i><span class="cps-btn-full">导入全部</span><span class="cps-btn-short">导入</span></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs cps-char-op-mobile-only" data-action="wardrobe-chars-more" title="更多操作：同步库 / 导出 / 导入" aria-label="更多操作"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs cps-collapse-toggle-btn" data-action="wardrobe-toggle-chars" aria-expanded="${charsCollapsed ? 'false' : 'true'}" aria-label="${charsCollapsed ? '展开角色预设' : '收起角色预设'}">
+                            <i class="fa-solid fa-chevron-${charsCollapsed ? 'down' : 'up'}" aria-hidden="true"></i><span class="cps-btn-full">${charsCollapsed ? '展开' : '收起'}</span>
                         </button>
                     </div>
                 </div>
@@ -1361,11 +1362,11 @@ export const wardrobeMethods = {
                         <button type="button" class="cps-wardrobe-tab ${assetTab === 'outfits' ? 'is-active' : ''}" role="tab" aria-selected="${assetTab === 'outfits'}" data-action="wardrobe-tab" data-tab="outfits"><i class="fa-solid fa-shirt" aria-hidden="true"></i><span class="cps-wt-full">服装预设</span><span class="cps-wt-short">服装</span><span class="cps-seg-count">(${this.outfits.length})</span></button>
                         <button type="button" class="cps-wardrobe-tab ${assetTab === 'poses' ? 'is-active' : ''}" role="tab" aria-selected="${assetTab === 'poses'}" data-action="wardrobe-tab" data-tab="poses"><i class="fa-solid fa-person-running" aria-hidden="true"></i><span class="cps-wt-full">表情动作</span><span class="cps-wt-short">动作</span><span class="cps-seg-count">(${poseCount})</span></button>
                         <button type="button" class="cps-wardrobe-tab ${assetTab === 'scenes' ? 'is-active' : ''}" role="tab" aria-selected="${assetTab === 'scenes'}" data-action="wardrobe-tab" data-tab="scenes"><i class="fa-solid fa-clapperboard" aria-hidden="true"></i><span class="cps-wt-full">场景预设</span><span class="cps-wt-short">场景</span><span class="cps-seg-count">(${sceneCount})</span></button>
-                        <button type="button" class="cps-wardrobe-tab ${assetTab === 'fullCombos' ? 'is-active' : ''}" role="tab" aria-selected="${assetTab === 'fullCombos'}" data-action="wardrobe-tab" data-tab="fullCombos"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span class="cps-wt-full">完整搭配</span><span class="cps-wt-short">搭配</span><span class="cps-seg-count">(${fullCount})</span></button>
+                        <button type="button" class="cps-wardrobe-tab ${assetTab === 'fullCombos' ? 'is-active' : ''}" role="tab" aria-selected="${assetTab === 'fullCombos'}" data-action="wardrobe-tab" data-tab="fullCombos"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span class="cps-wt-full">完整搭配</span><span class="cps-wt-short">完整搭配</span><span class="cps-seg-count">(${fullCount})</span></button>
                     </div>
                     <div class="cps-wardrobe-assets-head-ops">
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-action="wardrobe-toggle-assets" aria-expanded="${assetsCollapsed ? 'false' : 'true'}">
-                            <i class="fa-solid fa-chevron-${assetsCollapsed ? 'down' : 'up'}" aria-hidden="true"></i>${assetsCollapsed ? '展开' : '收起'}
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs cps-collapse-toggle-btn" data-action="wardrobe-toggle-assets" aria-expanded="${assetsCollapsed ? 'false' : 'true'}" aria-label="${assetsCollapsed ? '展开素材预设' : '收起素材预设'}">
+                            <i class="fa-solid fa-chevron-${assetsCollapsed ? 'down' : 'up'}" aria-hidden="true"></i><span class="cps-btn-full">${assetsCollapsed ? '展开' : '收起'}</span>
                         </button>
                     </div>
                 </div>
@@ -1496,11 +1497,14 @@ export const wardrobeMethods = {
                 : (scope.scope === 'current' || sourceFilter === 'current') ? 'current' : 'all';
         const cardLabel = scope.currentKey ? scope.info.cardName : '未打开角色卡';
         const tagCount = (this.characters || []).filter((c) => c.sourceType === 'tag').length;
-        return `<div class="cps-card-scope-seg cps-char-view-seg" id="cps-character-card-scope" role="group" aria-label="角色库视图筛选">
-            <button type="button" class="cps-scope-btn ${activeView === 'current' ? 'is-active' : ''}" data-action="character-view-filter" data-view="current" aria-pressed="${activeView === 'current' ? 'true' : 'false'}" title="只显示绑定当前酒馆角色卡（${htmlValue(cardLabel)}）的角色"><i class="fa-solid fa-id-card" aria-hidden="true"></i><span class="cps-scope-card-name">当前卡${scope.currentKey ? `：${htmlValue(cardLabel)}` : ''}</span><span class="cps-scope-count">(${scope.currentCount})</span></button>
-            <button type="button" class="cps-scope-btn ${activeView === 'all' ? 'is-active' : ''}" data-action="character-view-filter" data-view="all" aria-pressed="${activeView === 'all' ? 'true' : 'false'}" title="查看全部角色卡角色与未绑定角色"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>全部 (${scope.allCount})</span></button>
-            <button type="button" class="cps-scope-btn ${activeView === 'tag' ? 'is-active' : ''}" data-action="character-view-filter" data-view="tag" aria-pressed="${activeView === 'tag' ? 'true' : 'false'}" title="仅显示从 Tag 提取生成的角色"><span>🏷️ Tag (${tagCount})</span></button>
-            <button type="button" class="cps-scope-btn ${activeView === 'story_wb' ? 'is-active' : ''}" data-action="character-view-filter" data-view="story_wb" aria-pressed="${activeView === 'story_wb' ? 'true' : 'false'}" title="仅显示从剧情或世界书提取的角色"><span>📖 剧情·世界书</span></button>
+        return `<div class="cps-char-scope-wrap">
+            <div class="cps-card-scope-seg cps-char-view-seg" id="cps-character-card-scope" role="group" aria-label="角色库视图筛选">
+                <button type="button" class="cps-scope-btn ${activeView === 'current' ? 'is-active' : ''}" data-action="character-view-filter" data-view="current" aria-pressed="${activeView === 'current' ? 'true' : 'false'}" title="只显示绑定当前酒馆角色卡（${htmlValue(cardLabel)}）的角色"><i class="fa-solid fa-id-card" aria-hidden="true"></i><span class="cps-scope-card-name">当前卡${scope.currentKey ? `：${htmlValue(cardLabel)}` : ''}</span><span class="cps-scope-short">当前卡</span><span class="cps-scope-count">(${scope.currentCount})</span></button>
+                <button type="button" class="cps-scope-btn ${activeView === 'all' ? 'is-active' : ''}" data-action="character-view-filter" data-view="all" aria-pressed="${activeView === 'all' ? 'true' : 'false'}" title="查看全部角色卡角色与未绑定角色"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span class="cps-scope-full">全部 (${scope.allCount})</span><span class="cps-scope-short">全部(${scope.allCount})</span></button>
+                <button type="button" class="cps-scope-btn ${activeView === 'tag' ? 'is-active' : ''}" data-action="character-view-filter" data-view="tag" aria-pressed="${activeView === 'tag' ? 'true' : 'false'}" title="仅显示从 Tag 提取生成的角色"><span class="cps-scope-full">🏷️ Tag (${tagCount})</span><span class="cps-scope-short">Tag(${tagCount})</span></button>
+                <button type="button" class="cps-scope-btn ${activeView === 'story_wb' ? 'is-active' : ''}" data-action="character-view-filter" data-view="story_wb" aria-pressed="${activeView === 'story_wb' ? 'true' : 'false'}" title="仅显示从剧情或世界书提取的角色"><span class="cps-scope-full">📖 剧情·世界书</span><span class="cps-scope-short">剧情</span></button>
+            </div>
+            ${scope.currentKey ? `<div class="cps-scope-card-sub" title="当前角色卡：${htmlValue(cardLabel)}">当前卡：${htmlValue(cardLabel)}</div>` : ''}
         </div>`;
     },
 
@@ -1560,7 +1564,7 @@ export const wardrobeMethods = {
                                 <select class="cps-input cps-select cps-char-mobile-select" data-select-action="character-style-select" aria-label="按风格筛选">${styleOptions}</select>
                                 <select class="cps-input cps-select cps-char-mobile-select" data-select-action="character-world-select" aria-label="按题材筛选">${worldOptions}</select>
                                 <select class="cps-input cps-select cps-char-mobile-select" data-select-action="character-race-select" aria-label="按族裔筛选">${raceOptions}</select>
-                                <label class="cps-check cps-check-compact cps-char-hide-nonhuman"><input type="checkbox" data-char-action="hide-nonhuman" ${hideNonhuman ? 'checked' : ''}><span>隐藏异种</span></label>
+                                <label class="cps-check cps-check-compact cps-char-hide-nonhuman"><input type="checkbox" data-char-action="hide-nonhuman" ${hideNonhuman ? 'checked' : ''}><span class="cps-nh-full">隐藏异种</span><span class="cps-nh-short">去异种</span></label>
                             </div>
                         </div>
                         <div class="cps-wardrobe-toolbar-right">
@@ -2066,12 +2070,12 @@ export const wardrobeMethods = {
                         <button type="button" class="cps-source-tab ${sourceTab === 'combos' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'combos'}" data-action="outfit-source-tab" data-tab="combos"><i class="fa-solid fa-suitcase-rolling" aria-hidden="true"></i><span class="cps-wardrobe-src-full">服装搭配 (${(this.outfitCombos || []).length})</span><span class="cps-wardrobe-src-short">服装搭配</span></button>
                         <button type="button" class="cps-source-tab ${sourceTab === 'library' ? 'is-active' : ''}" role="tab" aria-selected="${sourceTab === 'library'}" data-action="outfit-source-tab" data-tab="library"><i class="fa-solid fa-book" aria-hidden="true"></i><span class="cps-wardrobe-src-full">标签库服饰（只读）</span><span class="cps-wardrobe-src-short">标签库</span></button>
                     </div>
-                    <div class="cps-wardrobe-tool-actions">
-                        ${sourceTab === 'closet' ? `<button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建服装</button>` : ''}
+                    <div class="cps-wardrobe-tool-actions ${sourceTab === 'closet' ? 'cps-outfit-closet-actions' : ''}">
+                        ${sourceTab === 'closet' ? `<button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-new"><i class="fa-solid fa-plus" aria-hidden="true"></i><span class="cps-wardrobe-btn-full">新建服装</span><span class="cps-wardrobe-btn-short">新建</span></button>` : ''}
                         ${sourceTab === 'combos' ? `<button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="outfit-combo-new"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建服装搭配</button>` : ''}
-                        ${sourceTab === 'closet' ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-smart-classify" title="根据服装名称与提示词一键本地智能归类（含 NSFW / 情趣 识别）"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>一键智能归类</button>
-                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-outfit-delete-selected" data-action="outfit-delete-selected" ${selectedCount ? '' : 'disabled'} title="删除服装卡片左上角已勾选的服装"><i class="fa-solid fa-square-check" aria-hidden="true"></i>删除选中 (${selectedCount})</button>
-                        <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-clear-all" ${this.outfits.length ? '' : 'disabled'} title="清空衣柜：不会影响只读的标签库服饰"><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span class="cps-wardrobe-btn-full">一键清空衣柜</span><span class="cps-wardrobe-btn-short">清空衣柜</span></button>` : ''}
+                        ${sourceTab === 'closet' ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="outfit-smart-classify" title="根据服装名称与提示词一键本地智能归类（含 NSFW / 情趣 识别）"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span class="cps-wardrobe-btn-full">一键智能归类</span><span class="cps-wardrobe-btn-short">归类</span></button>
+                        <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm cps-outfit-delete-selected" data-action="outfit-delete-selected" ${selectedCount ? '' : 'disabled'} title="删除服装卡片左上角已勾选的服装"><i class="fa-solid fa-square-check" aria-hidden="true"></i><span class="cps-wardrobe-btn-full">删除选中 (${selectedCount})</span><span class="cps-wardrobe-btn-short">删选(${selectedCount})</span></button>
+                        <button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-clear-all" ${this.outfits.length ? '' : 'disabled'} title="清空衣柜：不会影响只读的标签库服饰"><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span class="cps-wardrobe-btn-full">一键清空衣柜</span><span class="cps-wardrobe-btn-short">清空</span></button>` : ''}
                         ${sourceTab === 'combos' ? `<button type="button" class="cps-btn cps-btn-danger-soft cps-btn-sm" data-action="outfit-combo-clear-all" ${(this.outfitCombos || []).length ? '' : 'disabled'} title="一键清空全部服装搭配预设"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>清空全部搭配</button>` : ''}
                     </div>
                 </div>
@@ -2443,14 +2447,19 @@ export const wardrobeMethods = {
         const bind = (selector, prop, pageBucket, wrapSelector, gridMethod) => {
             const el = rootEl.querySelector(selector);
             if (!el) return;
+            let timer = null;
             el.addEventListener('input', () => {
                 this[prop] = el.value || '';
                 if (this.presetPages) this.presetPages[pageBucket] = 1;
-                const gridWrap = rootEl.querySelector(wrapSelector) || this.root?.querySelector(wrapSelector);
-                if (gridWrap && typeof this[gridMethod] === 'function') {
-                    gridWrap.innerHTML = this[gridMethod]();
-                    this.bindPresetVisualCardGestures(gridWrap);
-                }
+                if (timer) clearTimeout(timer);
+                timer = setTimeout(() => {
+                    timer = null;
+                    const gridWrap = rootEl.querySelector(wrapSelector) || this.root?.querySelector(wrapSelector);
+                    if (gridWrap && typeof this[gridMethod] === 'function') {
+                        gridWrap.innerHTML = this[gridMethod]();
+                        this.bindPresetVisualCardGestures(gridWrap);
+                    }
+                }, 160);
             });
         };
         bind('#cps-pose-search', 'poseQuery', 'poses', '#cps-pose-grid-wrap', 'posePresetsGridHtml');
@@ -3362,11 +3371,17 @@ export const wardrobeMethods = {
             const t = inferOutfitStyleTheme(item);
             themeCounts.set(t, (themeCounts.get(t) || 0) + 1);
         }
+        const sortedThemes = [...OUTFIT_STYLE_THEMES].sort((a, b) => {
+            const ca = (themeCounts.get(a.id) || 0) > 0 || styleThemeFilter === a.id ? 0 : 1;
+            const cb = (themeCounts.get(b.id) || 0) > 0 || styleThemeFilter === b.id ? 0 : 1;
+            return ca - cb;
+        });
         const themeChips = [
             `<button type="button" class="cps-filter-chip ${styleThemeFilter === 'all' ? 'is-active' : ''}" data-action="outfit-style-theme-filter" data-style-theme="all">全部 <span>${partScoped.length}</span></button>`,
-            ...OUTFIT_STYLE_THEMES.map((theme) => {
+            ...sortedThemes.map((theme) => {
                 const count = themeCounts.get(theme.id) || 0;
-                return `<button type="button" class="cps-filter-chip ${styleThemeFilter === theme.id ? 'is-active' : ''}" data-action="outfit-style-theme-filter" data-style-theme="${htmlValue(theme.id)}">${htmlValue(theme.label)} <span>${count}</span></button>`;
+                const isEmpty = count === 0 && styleThemeFilter !== theme.id;
+                return `<button type="button" class="cps-filter-chip ${styleThemeFilter === theme.id ? 'is-active' : ''} ${isEmpty ? 'is-empty' : ''}" data-action="outfit-style-theme-filter" data-style-theme="${htmlValue(theme.id)}">${htmlValue(theme.label)} <span>${count}</span></button>`;
             }),
         ].join('');
         return `
