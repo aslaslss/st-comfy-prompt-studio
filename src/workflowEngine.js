@@ -7,6 +7,7 @@
  *  - deep-replaces %placeholders% while preserving numbers vs strings
  */
 import { cleanTagText, normalizeTagKey, serializeTagsForPrompt } from './promptParser.js';
+import { BUILTIN_WORKFLOW_TEMPLATES } from './defaultData.js';
 
 export const PLACEHOLDERS = Object.freeze([
     { token: '%prompt%', label: '完整正面提示词', group: 'prompt', type: 'string', description: '前置固定词 + 触发词 + 动态标签 + LoRA 触发词 + 后置固定词' },
@@ -22,11 +23,90 @@ export const PLACEHOLDERS = Object.freeze([
     { token: '%cfg%', label: 'CFG', group: 'sampler', type: 'number' },
     { token: '%seed%', label: '种子', group: 'sampler', type: 'number' },
     { token: '%loras%', label: 'LoRA 标签串', group: 'lora', type: 'string', description: '没有可用 LoRA 节点时，把已选 LoRA 拼成 <lora:name:strength>' },
+    { token: '%ref_image%', label: '参考图（已上传文件名）', group: 'image', type: 'string', description: '人物一致性 / IP-Adapter / FaceID 参考图' },
+    { token: '%init_image%', label: '底图（图生图 / 重绘输入）', group: 'image', type: 'string' },
+    { token: '%mask_image%', label: '蒙版图（局部重绘）', group: 'image', type: 'string' },
+    { token: '%ipa_preset%', label: 'IP-Adapter 预设', group: 'ipa', type: 'string', description: '如 PLUS (high strength) / PLUS FACEID' },
+    { token: '%ipa_weight%', label: 'IP-Adapter 总权重', group: 'ipa', type: 'number' },
+    { token: '%faceid_weight%', label: 'FaceID 权重', group: 'ipa', type: 'number' },
+    { token: '%ipa_detail_weight%', label: 'IP-Adapter 细节层权重', group: 'ipa', type: 'number' },
+    { token: '%ipa_style_weight%', label: 'IP-Adapter 风格层权重', group: 'ipa', type: 'number' },
+    { token: '%denoise%', label: '重绘幅度 Denoise', group: 'sampler', type: 'number', description: '图生图 / 局部重绘强度（0~1）' },
 ]);
 
 const PLACEHOLDER_TOKENS = PLACEHOLDERS.map((item) => item.token);
-const NUMERIC_PLACEHOLDERS = new Set(['%width%', '%height%', '%steps%', '%cfg%', '%seed%']);
-const PLACEHOLDER_RE = /%(?:prompt|negative_prompt|model|vae|clip|sampler|scheduler|width|height|steps|cfg|seed|loras)%/g;
+const NUMERIC_PLACEHOLDERS = new Set(['%width%', '%height%', '%steps%', '%cfg%', '%seed%', '%ipa_weight%', '%faceid_weight%', '%ipa_detail_weight%', '%ipa_style_weight%', '%denoise%']);
+const PLACEHOLDER_RE = new RegExp(`%(?:${PLACEHOLDER_TOKENS.map((token) => token.slice(1, -1)).join('|')})%`, 'g');
+
+/**
+ * st-chatu8 / legacy workflow placeholder aliases → canonical tokens.
+ * Keys are lowercase; matching is case-insensitive.
+ */
+export const PLACEHOLDER_ALIASES = Object.freeze({
+    '%model_name%': '%model%',
+    '%cfg_scale%': '%cfg%',
+    '%sampler_name%': '%sampler%',
+    '%comfyuicankaotupian%': '%ref_image%',
+    '%ipa%': '%ipa_preset%',
+    '%c_quanzhong%': '%ipa_weight%',
+    '%c_idquanzhong%': '%faceid_weight%',
+    '%c_xijie%': '%ipa_detail_weight%',
+    '%c_fenwei%': '%ipa_style_weight%',
+});
+
+function escapeRegExp(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Replaces legacy/st-chatu8 placeholder aliases with canonical tokens (string-safe). */
+export function normalizePlaceholderAliases(input) {
+    if (typeof input === 'string') {
+        let out = input;
+        for (const [alias, token] of Object.entries(PLACEHOLDER_ALIASES)) {
+            if (out.toLowerCase().includes(alias)) {
+                out = out.replace(new RegExp(escapeRegExp(alias), 'gi'), token);
+            }
+        }
+        return out;
+    }
+    if (Array.isArray(input)) return input.map((item) => normalizePlaceholderAliases(item));
+    if (isPlainObject(input)) {
+        const out = {};
+        for (const [key, value] of Object.entries(input)) out[key] = normalizePlaceholderAliases(value);
+        return out;
+    }
+    return input;
+}
+
+/** Removes non-standard nested quotes inside `layer_weights` (e.g. 3:"%c_xijie%" → 3:%c_xijie%). */
+function sanitizeLayerWeightsText(text) {
+    const raw = String(text ?? '');
+    if (!raw) return raw;
+    return raw
+        .replace(/(\d+\s*:\s*)"([^"\n]*)"(?=\s*(?:[,}]|$))/g, '$1$2')
+        .replace(/(\d+\s*:\s*)"([^"\n]*)"(?=\s*\d+\s*:)/g, '$1$2');
+}
+
+/** Pre-parse JSON text cleanup: handles escaped quotes inside layer_weights and BOM/trailing noise. */
+export function sanitizeRawWorkflowJson(raw) {
+    let text = String(raw ?? '').replace(/^\uFEFF/, '').trim();
+    if (!text) return text;
+    // layer_weights may embed quotes in either raw or JSON-escaped form.
+    text = text.replace(/(\d+\s*:\s*)\\"([^"\\\n]*)\\"(?=\s*(?:,|}|\d|$))/g, '$1$2');
+    text = text.replace(/(\d+\s*:\s*)"([^"\n]*)"(?=\s*(?:,|}|\d|$))/g, '$1$2');
+    return text;
+}
+
+function sanitizeWorkflowNodeStrings(value) {
+    if (typeof value === 'string') return sanitizeLayerWeightsText(normalizePlaceholderAliases(value));
+    if (Array.isArray(value)) return value.map((item) => sanitizeWorkflowNodeStrings(item));
+    if (isPlainObject(value)) {
+        const out = {};
+        for (const [key, child] of Object.entries(value)) out[key] = sanitizeWorkflowNodeStrings(child);
+        return out;
+    }
+    return value;
+}
 
 const TEXT_NODE_RE = /clip.*text.*encode|text.*encode|prompt.*node|weilin/i;
 const SAMPLER_NODE_RE = /ksampler|sampler.*custom|samplercustom|efficient.*sampler/i;
@@ -56,30 +136,91 @@ function nowIso() {
  */
 export function normalizeWorkflowInput(input) {
     let value = input;
-    if (typeof value === 'string') {
-        const trimmed = value.trim();
-        if (!trimmed) {
-            throw new Error('工作流 JSON 为空。请先粘贴 ComfyUI 导出的 API Format JSON。');
+    for (let depth = 0; depth < 5; depth += 1) {
+        if (typeof value === 'string') {
+            const trimmed = sanitizeRawWorkflowJson(value);
+            if (!trimmed) {
+                throw new Error('工作流 JSON 为空。请先粘贴 ComfyUI 导出的 API Format JSON。');
+            }
+            try {
+                value = JSON.parse(trimmed);
+                continue;
+            } catch (error) {
+                // Last-resort retry after placeholder alias / layer_weights cleanup.
+                try {
+                    value = JSON.parse(normalizePlaceholderAliases(trimmed));
+                    continue;
+                } catch {
+                    throw new Error(`工作流 JSON 解析失败：${error.message}`);
+                }
+            }
         }
-        try {
-            value = JSON.parse(trimmed);
-        } catch (error) {
-            throw new Error(`工作流 JSON 解析失败：${error.message}`);
+        if (!isPlainObject(value)) {
+            throw new Error('工作流必须是 JSON 对象。');
         }
-    }
-    if (!isPlainObject(value)) {
-        throw new Error('工作流必须是 JSON 对象。');
-    }
-    if (Array.isArray(value.nodes) || Array.isArray(value.links)) {
-        throw new Error('这看起来是 ComfyUI 的界面保存格式（包含 nodes/links），不是 API Format。请在 ComfyUI 里使用「导出 (API)」，再粘贴导出的 JSON。');
-    }
-    if (isPlainObject(value.prompt) && Object.keys(value).length <= 3) {
-        value = value.prompt;
+        if (Array.isArray(value.nodes) || Array.isArray(value.links)) {
+            throw new Error('这看起来是 ComfyUI 的界面保存格式（包含 nodes/links），不是 API Format。请在 ComfyUI 里使用「导出 (API)」，再粘贴导出的 JSON。');
+        }
+        if (isPlainObject(value.prompt) && Object.keys(value).length <= 3) {
+            value = value.prompt;
+            continue;
+        }
+        // st-chatu8 / single-key string wrapper, e.g. { "默认人物一致": "{...}" }
+        const keys = Object.keys(value);
+        if (keys.length === 1 && !('class_type' in value)) {
+            const inner = value[keys[0]];
+            if (typeof inner === 'string' && /^\s*[{[]/.test(inner)) {
+                value = inner;
+                continue;
+            }
+            if (isPlainObject(inner) && typeof inner.class_type !== 'string') {
+                const innerKeys = Object.keys(inner);
+                const looksLikePromptWrapper = isPlainObject(inner.prompt) && innerKeys.length <= 3;
+                const looksLikeWorkflow = innerKeys.length > 0 && innerKeys.every((key) => isPlainObject(inner[key]) && typeof inner[key].class_type === 'string');
+                if (looksLikePromptWrapper) {
+                    value = inner.prompt;
+                    continue;
+                }
+                if (looksLikeWorkflow) {
+                    value = inner;
+                    continue;
+                }
+            }
+        }
+        break;
     }
     if (!isPlainObject(value)) {
         throw new Error('工作流 JSON 没有节点对象。');
     }
-    return clone(value);
+    return sanitizeWorkflowNodeStrings(clone(value));
+}
+
+/** Built-in workflow templates (default identity / inpaint), deep-cloned. */
+export function getBuiltinWorkflowTemplates() {
+    return (BUILTIN_WORKFLOW_TEMPLATES || []).map((tpl) => ({
+        id: tpl.id,
+        name: tpl.name,
+        description: tpl.description || '',
+        workflow: clone(tpl.workflow),
+    }));
+}
+
+export function getBuiltinWorkflowTemplate(templateId = 'default-identity') {
+    const key = String(templateId || '').trim().toLowerCase();
+    const aliases = {
+        identity: 'default-identity',
+        'default-identity': 'default-identity',
+        ipadapter: 'default-identity',
+        'ip-adapter': 'default-identity',
+        faceid: 'default-identity',
+        inpaint: 'default-inpaint',
+        'default-inpaint': 'default-inpaint',
+        i2i: 'default-inpaint',
+        img2img: 'default-inpaint',
+    };
+    const wanted = aliases[key] || key;
+    const found = (BUILTIN_WORKFLOW_TEMPLATES || []).find((tpl) => tpl.id === wanted || String(tpl.name || '').toLowerCase() === String(templateId || '').toLowerCase());
+    return found ? { id: found.id, name: found.name, description: found.description || '', workflow: clone(found.workflow) } : null;
 }
 
 export function findWorkflowNodes(workflow) {
@@ -959,8 +1100,17 @@ export function buildPlaceholderContext({
     cfg = 6,
     seed = -1,
     lorasText = '',
-}) {
-    return {
+    refImage = '',
+    initImage = '',
+    maskImage = '',
+    ipaPreset = 'PLUS (high strength)',
+    ipaWeight = 0.8,
+    faceidWeight = 1.1,
+    ipaDetailWeight = 0.8,
+    ipaStyleWeight = 0.8,
+    denoise = 0.65,
+} = {}) {
+    const context = {
         '%prompt%': String(positive ?? ''),
         '%negative_prompt%': String(negative ?? ''),
         '%model%': normalizeModelValue(model),
@@ -974,11 +1124,27 @@ export function buildPlaceholderContext({
         '%cfg%': Number(cfg) || 0,
         '%seed%': Math.trunc(Number(seed) || 0),
         '%loras%': String(lorasText ?? ''),
+        '%ref_image%': String(refImage ?? ''),
+        '%init_image%': String(initImage ?? ''),
+        '%mask_image%': String(maskImage ?? ''),
+        '%ipa_preset%': String(ipaPreset ?? 'PLUS (high strength)'),
+        '%ipa_weight%': Number.isFinite(Number(ipaWeight)) ? Number(ipaWeight) : 0.8,
+        '%faceid_weight%': Number.isFinite(Number(faceidWeight)) ? Number(faceidWeight) : 1.1,
+        '%ipa_detail_weight%': Number.isFinite(Number(ipaDetailWeight)) ? Number(ipaDetailWeight) : 0.8,
+        '%ipa_style_weight%': Number.isFinite(Number(ipaStyleWeight)) ? Number(ipaStyleWeight) : 0.8,
+        '%denoise%': Math.max(0, Math.min(1, Number.isFinite(Number(denoise)) ? Number(denoise) : 0.65)),
     };
+    // Forgive string-typed numeric fields coming from UI inputs.
+    for (const token of NUMERIC_PLACEHOLDERS) {
+        if (typeof context[token] === 'string' && context[token].trim() !== '' && Number.isFinite(Number(context[token]))) {
+            context[token] = Number(context[token]);
+        }
+    }
+    return context;
 }
 
 function replaceString(value, context) {
-    const exact = value.match(/^%(?:prompt|negative_prompt|model|vae|clip|sampler|scheduler|width|height|steps|cfg|seed|loras)%$/);
+    const exact = value.match(/^%[a-z_]+%$/);
     if (exact && cellInContext(context, exact[0])) {
         return context[exact[0]];
     }

@@ -641,6 +641,7 @@ export const OUTFIT_PROMPT_HEADER_RE = /(穿搭绘图词|服装绘图词|服装�
 export const DRAW_ASSET_TABLE_RE = /(绘图资产表|生图资产表|draw_assets|image_assets|hui_?tu_?zi_?chan_?biao)/i;
 export const ASSET_TYPE_HEADER_RE = /(资产类型|类型|asset_type)/i;
 export const ASSET_OWNER_HEADER_RE = /(归属角色|所属角色|角色|owner_character)/i;
+export const ASSET_THEME_HEADER_RE = /(题材标签|主题标签|风格标签|题材|theme_tag|style_theme)/i;
 export const ASSET_NOTE_HEADER_RE = /(备注|说明|简介|note_text)/i;
 export const LONG_STORY_HEADER_RE = /(过往经历|最近亲密互动|恋爱日记|日记|经历|纪要|回忆|剧情|故事|背景故事|备忘录|总结|记录|事件|时间线|关系|好感|亲密度)/;
 
@@ -1106,7 +1107,7 @@ export function extractDirectDatabaseAssets(tables = []) {
     const directSceneSet = new Set();
     const directScenes = [];
 
-    const addDirectChar = ({ name, prompt, note = '', gender = '', summary = '', sourceTable = '' }) => {
+    const addDirectChar = ({ name, prompt, note = '', themeTag = '', gender = '', summary = '', sourceTable = '' }) => {
         const cleanName = String(name || '').trim();
         const cleanPrompt = String(prompt || '').trim();
         if (isInvalidPersonName(cleanName) || !cleanPrompt) return;
@@ -1116,6 +1117,7 @@ export function extractDirectDatabaseAssets(tables = []) {
         if (directCharMap.has(key)) {
             const prev = directCharMap.get(key);
             if (!prev.appearance && cleanPrompt) prev.appearance = cleanPrompt;
+            if (!prev.themeTag && themeTag) prev.themeTag = String(themeTag).trim();
             if (!prev.gender && (gender || meta?.gender)) prev.gender = gender || meta?.gender || '';
             if (!prev.summary && (summary || note || meta?.summary)) prev.summary = summary || note || meta?.summary || '';
             return;
@@ -1125,6 +1127,7 @@ export function extractDirectDatabaseAssets(tables = []) {
             gender: gender || meta?.gender || '',
             summary: summary || meta?.summary || note || '',
             appearance: cleanPrompt,
+            themeTag: String(themeTag || '').trim(),
             zhAppearance: meta?.zhAppearance || '',
             zhClothing: meta?.zhClothing || '',
             nsfwBody: nsfw?.nsfwBody || '',
@@ -1135,7 +1138,7 @@ export function extractDirectDatabaseAssets(tables = []) {
         directCharacters.push(rec);
     };
 
-    const addDirectOutfit = ({ name, prompt, characterName = '', note = '', sourceTable = '' }) => {
+    const addDirectOutfit = ({ name, prompt, characterName = '', themeTag = '', note = '', sourceTable = '' }) => {
         const cleanName = String(name || '').trim();
         const cleanPrompt = String(prompt || '').trim();
         if (isInvalidPersonName(cleanName) || !cleanPrompt) return;
@@ -1146,12 +1149,13 @@ export function extractDirectDatabaseAssets(tables = []) {
             name: cleanName,
             prompt: cleanPrompt,
             characterName: String(characterName || '').trim(),
+            themeTag: String(themeTag || '').trim(),
             note: String(note || '').trim(),
             sourceTable: String(sourceTable || '绘图资产表'),
         });
     };
 
-    const addDirectScene = ({ name, prompt, note = '', sourceTable = '' }) => {
+    const addDirectScene = ({ name, prompt, themeTag = '', note = '', sourceTable = '' }) => {
         const cleanName = String(name || '').trim();
         const cleanPrompt = String(prompt || '').trim();
         if (isInvalidPersonName(cleanName) || !cleanPrompt) return;
@@ -1161,12 +1165,13 @@ export function extractDirectDatabaseAssets(tables = []) {
         directScenes.push({
             name: cleanName,
             prompt: cleanPrompt,
+            themeTag: String(themeTag || '').trim(),
             note: String(note || '').trim(),
             sourceTable: String(sourceTable || '绘图资产表'),
         });
     };
 
-    // 3) Scan 绘图资产表 first (highest priority)
+    // 3) Scan 绘图资产表 first (highest priority; compatible with both legacy 5-col and v2.5 6-col schemas)
     for (const table of list) {
         const tName = String(table?.name || '');
         const tId = String(table?.id || '');
@@ -1177,15 +1182,21 @@ export function extractDirectDatabaseAssets(tables = []) {
             const assetType = normalizeAssetType(pickField(obj, ASSET_TYPE_HEADER_RE));
             const name = pickField(obj, NAME_HEADER_RE);
             const owner = pickField(obj, ASSET_OWNER_HEADER_RE);
-            const prompt = pickField(obj, IMAGE_PROMPT_HEADER_RE) || pickField(obj, SCENE_PROMPT_HEADER_RE) || pickField(obj, OUTFIT_PROMPT_HEADER_RE);
-            const note = pickField(obj, ASSET_NOTE_HEADER_RE);
+            let themeTag = pickField(obj, ASSET_THEME_HEADER_RE);
+            let prompt = pickField(obj, IMAGE_PROMPT_HEADER_RE) || pickField(obj, SCENE_PROMPT_HEADER_RE) || pickField(obj, OUTFIT_PROMPT_HEADER_RE);
+            let note = pickField(obj, ASSET_NOTE_HEADER_RE);
+            if ((!prompt || !hasEnglishPromptSignal(prompt)) && themeTag && hasEnglishPromptSignal(themeTag)) {
+                if (!note && prompt) note = prompt;
+                prompt = themeTag;
+                themeTag = '';
+            }
             if (!name || !prompt) continue;
             if (assetType === 'character') {
-                addDirectChar({ name, prompt, note, sourceTable: tName });
+                addDirectChar({ name, prompt, themeTag, note, sourceTable: tName });
             } else if (assetType === 'outfit') {
-                addDirectOutfit({ name, prompt, characterName: owner, note, sourceTable: tName });
+                addDirectOutfit({ name, prompt, characterName: owner, themeTag, note, sourceTable: tName });
             } else if (assetType === 'scene') {
-                addDirectScene({ name, prompt, note, sourceTable: tName });
+                addDirectScene({ name, prompt, themeTag, note, sourceTable: tName });
             }
         }
     }

@@ -27,6 +27,7 @@ import {
     normalizeOutfit,
 } from './wardrobe.js';
 import { getSTContext } from './stIntegration.js';
+import { resolveImageBlob } from './diskStorage.js';
 import { toast, openModal, copyText, formatDateTime, createImageThumbnail } from './uiKit.js';
 import { htmlValue } from './ui/helpers.js';
 
@@ -130,11 +131,13 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
 /**
  * Fullscreen HD lightbox with zoom toggle, prev/next navigation, and prompt/seed inspection.
  */
-export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer = null, onSetCover = null, onClose = null } = {}) {
+export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer = null, onSetCover = null, onInpaint = null, onUpscaleDetailer = null, onRenderXRay = null, onXRayRegenerate = null, onClose = null } = {}) {
     const list = (items || []).filter((item) => item && item.url);
     if (!list.length) return null;
     let index = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
     let zoomed = false;
+    let disabledXRay = new Set();
+    let xrayOpen = false;
 
     const overlay = document.createElement('div');
     overlay.className = 'cps-lightbox-overlay';
@@ -159,6 +162,8 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
                 <div class="cps-lightbox-actions">
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="zoom"><i class="fa-solid fa-magnifying-glass-${zoomed ? 'minus' : 'plus'}"></i>${zoomed ? '适应屏幕' : '放大'}</button>
                     ${onOpenDrawer ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="edit"><i class="fa-solid fa-sliders"></i>快捷修改</button>` : ''}
+                    ${onInpaint ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="inpaint"><i class="fa-solid fa-paintbrush"></i>局部重绘</button>` : ''}
+                    ${onUpscaleDetailer ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="upscale"><i class="fa-solid fa-wand-magic-sparkles"></i>修脸/高清</button>` : ''}
                     ${onSetCover ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="cover-char"><i class="fa-solid fa-user"></i>设为人物封面</button>` : ''}
                     ${onSetCover ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="cover-outfit"><i class="fa-solid fa-shirt"></i>设为服装封面</button>` : ''}
                     <button type="button" class="cps-icon-btn" data-lb="close" title="关闭 (Esc)" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
@@ -173,7 +178,12 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
                 <div class="cps-lightbox-prompt">
                     <span class="cps-lightbox-prompt-text">${htmlValue(cur.positive)}</span>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="copy"><i class="fa-regular fa-copy"></i>复制</button>
-                </div>` : ''}`;
+                </div>` : ''}
+            ${(Array.isArray(cur.promptSegments) && cur.promptSegments.length && typeof onRenderXRay === 'function') ? `
+                <details class="cps-xray-details cps-lightbox-xray" ${xrayOpen ? 'open' : ''}>
+                    <summary>🔬 提示词来源透视（X 光高亮）</summary>
+                    ${onRenderXRay(cur.promptSegments, disabledXRay)}
+                </details>` : ''}`;
     };
 
     let closed = false;
@@ -192,10 +202,12 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
         } else if (event.key === 'ArrowLeft' && list.length > 1) {
             index = (index - 1 + list.length) % list.length;
             zoomed = false;
+            disabledXRay = new Set();
             render();
         } else if (event.key === 'ArrowRight' && list.length > 1) {
             index = (index + 1) % list.length;
             zoomed = false;
+            disabledXRay = new Set();
             render();
         }
     };
@@ -205,10 +217,35 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
             close();
             return;
         }
+        const cur = list[index];
+        const xrayChip = event.target.closest('[data-xray-toggle]');
+        if (xrayChip) {
+            const idx = Number(xrayChip.dataset.xrayToggle);
+            if (Number.isInteger(idx)) {
+                if (disabledXRay.has(idx)) disabledXRay.delete(idx);
+                else disabledXRay.add(idx);
+                xrayOpen = true;
+                render();
+            }
+            return;
+        }
+        const xrayRegenBtn = event.target.closest('[data-xray-regen]');
+        if (xrayRegenBtn && typeof onXRayRegenerate === 'function') {
+            const activeText = (cur.promptSegments || [])
+                .filter((s, i) => s && String(s.text || '').trim() && !disabledXRay.has(i))
+                .map((s) => String(s.text || '').trim())
+                .join(', ');
+            if (!activeText) {
+                toast('请至少保留 1 个提示词片段后再重绘。', 'warning');
+                return;
+            }
+            close();
+            onXRayRegenerate(cur, activeText);
+            return;
+        }
         const btn = event.target.closest('[data-lb]');
         if (!btn) return;
         const action = btn.dataset.lb;
-        const cur = list[index];
         if (action === 'close') close();
         else if (action === 'zoom') {
             zoomed = !zoomed;
@@ -216,16 +253,24 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
         } else if (action === 'prev' && list.length > 1) {
             index = (index - 1 + list.length) % list.length;
             zoomed = false;
+            disabledXRay = new Set();
             render();
         } else if (action === 'next' && list.length > 1) {
             index = (index + 1) % list.length;
             zoomed = false;
+            disabledXRay = new Set();
             render();
         } else if (action === 'copy') {
             copyText(cur.positive || '').then(() => toast('已复制提示词。', 'success')).catch(() => {});
         } else if (action === 'edit') {
             close();
             onOpenDrawer?.(cur);
+        } else if (action === 'inpaint') {
+            close();
+            onInpaint?.(cur);
+        } else if (action === 'upscale') {
+            close();
+            onUpscaleDetailer?.(cur);
         } else if (action === 'cover-char') {
             onSetCover?.(cur, 'character');
         } else if (action === 'cover-outfit') {
@@ -256,7 +301,8 @@ export const imageActionMethods = {
         const normalized = rawItems.map((raw) => {
             if (!raw) return null;
             const rec = raw.record || null;
-            const blob = raw.blob || raw.thumbBlob || rec?.images?.[0]?.blob || rec?.thumbBlob || null;
+            const blob = raw.blob || raw.thumbBlob || rec?.images?.[0]?.blob || rec?.images?.[0]?.thumbBlob || rec?.thumbBlob || null;
+            const diskPath = String(raw.diskPath || rec?.images?.[0]?.diskPath || '').trim();
             let url = raw.url || '';
             if (!url && blob) {
                 try {
@@ -266,11 +312,15 @@ export const imageActionMethods = {
                     url = '';
                 }
             }
+            if (!url && diskPath) {
+                url = diskPath;
+            }
             if (!url) return null;
             return {
                 ...raw,
                 url,
                 blob,
+                diskPath,
                 record: rec,
                 historyId: raw.historyId || rec?.id || '',
                 title: raw.title || raw.caption || rec?.title || '图片预览',
@@ -278,6 +328,7 @@ export const imageActionMethods = {
                 width: raw.width || rec?.gen?.width || 0,
                 height: raw.height || rec?.gen?.height || 0,
                 positive: raw.positive || rec?.positive || '',
+                promptSegments: Array.isArray(raw.promptSegments) && raw.promptSegments.length ? raw.promptSegments : (rec?.promptSegments || []),
                 profileName: raw.profileName || rec?.profileName || '',
                 createdAt: raw.createdAt || rec?.createdAt || '',
                 characterIds: raw.characterIds || rec?.characterIds || [],
@@ -292,8 +343,20 @@ export const imageActionMethods = {
             }
             createdUrls.length = 0;
         };
+        const canUpscale = typeof this.hasUpscaleDetailerConfigured === 'function' && this.hasUpscaleDetailerConfigured();
         return openUnifiedLightbox(normalized, startIndex, {
             onOpenDrawer: opts.onOpenDrawer ?? ((cur) => this.openQuickImageEditDrawer(cur, { onRegenerated: () => onChanged?.() })),
+            onInpaint: opts.onInpaint ?? ((cur) => this.openInpaintModal?.(cur)),
+            onUpscaleDetailer: opts.onUpscaleDetailer ?? (canUpscale ? ((cur) => this.runUpscaleDetailer?.(cur)) : null),
+            onRenderXRay: opts.onRenderXRay ?? ((segs, disabledSet) => this.buildPromptXRayHtml?.(segs, { interactive: true, disabledIndices: Array.from(disabledSet || []) }) || ''),
+            onXRayRegenerate: opts.onXRayRegenerate ?? ((cur, activePositive) => {
+                this.generate?.({
+                    overridePositive: activePositive,
+                    overrideSeed: Number.isInteger(Number(cur.seed)) && Number(cur.seed) >= 0 ? Number(cur.seed) : undefined,
+                    skipFixedPrompts: true,
+                    characterIds: cur.characterIds,
+                });
+            }),
             onSetCover: opts.onSetCover ?? ((cur, kind) => this.setImageAsCoverFlow(cur, kind)),
             onClose: () => {
                 revokeCreated();
@@ -380,16 +443,8 @@ export const imageActionMethods = {
     },
 
     async setImageAsCoverFlow(item, kind = 'character') {
-        const blob = item?.blob || item?.thumbBlob || null;
-        if (!blob && item?.url) {
-            try {
-                const res = await fetch(item.url);
-                if (res.ok) item.blob = await res.blob();
-            } catch {
-                // ignore
-            }
-        }
-        const finalBlob = item?.blob || blob;
+        const finalBlob = await resolveImageBlob(item);
+        if (finalBlob && item) item.blob = finalBlob;
         if (!finalBlob) {
             toast('当前图片不可用，无法设为封面。', 'warning');
             return;
@@ -491,7 +546,7 @@ export const imageActionMethods = {
                     ? '无工作台快照（角色封面）：可修改角色外貌并重绘人物封面。'
                     : '可直接编辑提示词重新生成，或一键设为角色/服装封面。';
 
-        let drawerThumbUrl = item.url || '';
+        let drawerThumbUrl = item.url || item.diskPath || record?.images?.[0]?.diskPath || '';
         let createdDrawerUrl = '';
         if (item.blob) {
             try {

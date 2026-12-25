@@ -4,8 +4,8 @@
     "js": "index.js",
     "css": "style.css",
     "author": "Comfy Prompt Studio contributors",
-    "version": "2.0.0",
-    "description": "专为 SillyTavern 打造的零构建纯前端 ComfyUI 创作与资产工作台，集四风格 AI 导演编排、6 类 3:4 视觉衣柜、0-AI 数据库自动同步、聊天自然插图与色色灵感状态栏双向联运于一体。",
+    "version": "2.5.0",
+    "description": "专为 SillyTavern 打造的零构建纯前端 ComfyUI 创作与资产工作台，集四风格 AI 导演编排、6 类 3:4 视觉衣柜、IP-Adapter/FaceID 参考图一致性、局部重绘与以图反推、0-AI 数据库自动同步、动态状态叠加、世界观套件与状态栏双向联运于一体。",
     "auto_update": false,
     "minimum_client_version": "1.18.0",
     "hooks": {

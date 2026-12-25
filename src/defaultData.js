@@ -188,3 +188,179 @@ export const DEFAULT_CHAT_ILLUSTRATION = {
 };
 
 export const DEFAULT_CUSTOM_KEYWORDS = [];
+
+/* -------------------------------------------------------------------------- */
+/* v2.5.0 additions — built-in workflows, dynamic overlay, world workspaces    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Built-in "默认人物一致" workflow (IP-Adapter + FaceID v2).
+ * Uses only standard checkpoint/text-encode nodes so the native LoRA injection
+ * (`injectLoraNodes`) works without third-party WeiLin nodes. Never overwrites
+ * the user's existing workflow automatically — load it explicitly when needed.
+ */
+export const DEFAULT_IDENTITY_WORKFLOW = {
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: '%model%' } },
+    2: { class_type: 'CLIPTextEncode', inputs: { text: '%prompt%', clip: ['1', 1] } },
+    3: { class_type: 'CLIPTextEncode', inputs: { text: '%negative_prompt%', clip: ['1', 1] } },
+    4: { class_type: 'LoadImage', inputs: { image: '%ref_image%' } },
+    5: { class_type: 'IPAdapterUnifiedLoader', inputs: { model: ['1', 0], preset: '%ipa_preset%' } },
+    6: {
+        class_type: 'IPAdapterMS',
+        inputs: {
+            model: ['5', 0],
+            ipadapter: ['5', 1],
+            image: ['4', 0],
+            weight: '%ipa_weight%',
+            weight_faceidv2: '%faceid_weight%',
+            weight_type: 'style and composition',
+            combine_embeds: 'concat',
+            embeds_scaling: 'K+mean(V) w/ C penalty',
+            layer_weights: '0:0, 1:0, 2:0, 3:%ipa_detail_weight%, 4:0, 5:0, 6:%ipa_style_weight%, 7:0, 8:0, 9:0, 10:0',
+            start_at: 0,
+            end_at: 1,
+        },
+    },
+    7: { class_type: 'EmptyLatentImage', inputs: { width: '%width%', height: '%height%', batch_size: 1 } },
+    8: {
+        class_type: 'KSampler',
+        inputs: {
+            seed: '%seed%',
+            steps: '%steps%',
+            cfg: '%cfg%',
+            sampler_name: '%sampler%',
+            scheduler: '%scheduler%',
+            denoise: 1,
+            model: ['6', 0],
+            positive: ['2', 0],
+            negative: ['3', 0],
+            latent_image: ['7', 0],
+        },
+    },
+    9: { class_type: 'VAEDecode', inputs: { samples: ['8', 0], vae: ['1', 2] } },
+    10: { class_type: 'SaveImage', inputs: { filename_prefix: 'CPS_IDENTITY', images: ['9', 0] } },
+};
+
+/**
+ * Built-in inpaint / i2i workflow (LoadImage + SetLatentNoiseMask + VAEEncode + KSampler).
+ * Automatically reuses the active profile's model / sampler / steps / cfg / seed.
+ */
+export const DEFAULT_INPAINT_WORKFLOW = {
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: '%model%' } },
+    2: { class_type: 'CLIPTextEncode', inputs: { text: '%prompt%', clip: ['1', 1] } },
+    3: { class_type: 'CLIPTextEncode', inputs: { text: '%negative_prompt%', clip: ['1', 1] } },
+    4: { class_type: 'LoadImage', inputs: { image: '%init_image%' } },
+    5: { class_type: 'LoadImage', inputs: { image: '%mask_image%' } },
+    6: { class_type: 'VAEEncode', inputs: { pixels: ['4', 0], vae: ['1', 2] } },
+    7: { class_type: 'SetLatentNoiseMask', inputs: { samples: ['6', 0], mask: ['5', 0] } },
+    8: {
+        class_type: 'KSampler',
+        inputs: {
+            seed: '%seed%',
+            steps: '%steps%',
+            cfg: '%cfg%',
+            sampler_name: '%sampler%',
+            scheduler: '%scheduler%',
+            denoise: '%denoise%',
+            model: ['1', 0],
+            positive: ['2', 0],
+            negative: ['3', 0],
+            latent_image: ['7', 0],
+        },
+    },
+    9: { class_type: 'VAEDecode', inputs: { samples: ['8', 0], vae: ['1', 2] } },
+    10: { class_type: 'SaveImage', inputs: { filename_prefix: 'CPS_INPAINT', images: ['9', 0] } },
+};
+
+export const BUILTIN_WORKFLOW_TEMPLATES = Object.freeze([
+    {
+        id: 'default-identity',
+        name: '默认人物一致（IP-Adapter + FaceID）',
+        description: '标准 Checkpoint + LoadImage + IPAdapterUnifiedLoader + IPAdapterMS，人物外貌/服装一致；不含第三方节点，兼容原生 LoRA 注入。',
+        workflow: DEFAULT_IDENTITY_WORKFLOW,
+    },
+    {
+        id: 'default-inpaint',
+        name: '默认局部重绘 / 图生图（Inpaint）',
+        description: 'LoadImage + LoadImage(蒙版) + VAEEncode + SetLatentNoiseMask + KSampler；自动套用当前档案模型与采样参数。',
+        workflow: DEFAULT_INPAINT_WORKFLOW,
+    },
+]);
+
+/** Character reference-image / IP-Adapter default parameters. */
+export const DEFAULT_CHARACTER_REF_PARAMS = Object.freeze({
+    ipaPreset: 'PLUS (high strength)',
+    ipaWeight: 0.8,
+    faceidWeight: 1.1,
+    ipaDetailWeight: 0.8,
+    ipaStyleWeight: 0.8,
+});
+
+/** Dynamic State Overlay (pure switch-based, no hard scene exemptions). Default OFF. */
+export const DEFAULT_DYNAMIC_STATE = {
+    enabled: false,
+    emotion: true, // 情绪 / 好感眼神
+    environment: true, // 环境物理状态 / 湿身
+    damage: true, // 战损 / 衣衫凌乱
+    physiology: true, // 生理 / 瑟瑟反应
+    pregnancy: true, // 孕育动态体型
+    chatFallback: true, // 无状态栏时从近期聊天/数据库轻量提取
+};
+
+/** RP floating light window (default OFF, independent switch). */
+export const DEFAULT_RP_FLOAT_WINDOW = {
+    enabled: false,
+    collapsed: false,
+    position: 'right',
+};
+
+/** Built-in world / style workspaces. */
+export const DEFAULT_WORLD_WORKSPACES = [
+    {
+        id: 'world_modern',
+        name: '现代都市',
+        builtin: true,
+        worldTheme: 'modern',
+        dailyProfileId: '',
+        nsfwProfileId: '',
+        promptStyle: 'moss',
+        boundCards: [],
+    },
+    {
+        id: 'world_ancient',
+        name: '古风仙侠',
+        builtin: true,
+        worldTheme: 'ancient',
+        dailyProfileId: '',
+        nsfwProfileId: '',
+        promptStyle: 'moss',
+        boundCards: [],
+    },
+    {
+        id: 'world_fantasy',
+        name: '西幻奇幻',
+        builtin: true,
+        worldTheme: 'fantasy',
+        dailyProfileId: '',
+        nsfwProfileId: '',
+        promptStyle: 'moss',
+        boundCards: [],
+    },
+    {
+        id: 'world_scifi',
+        name: '科幻赛博',
+        builtin: true,
+        worldTheme: 'scifi',
+        dailyProfileId: '',
+        nsfwProfileId: '',
+        promptStyle: 'moss',
+        boundCards: [],
+    },
+];
+
+/** Optional disk-persistence policy (SillyTavern /api/images/upload, default OFF). */
+export const DEFAULT_STORAGE_POLICY = {
+    persistImagesToDisk: false,
+    autoFreeMemoryIdleMinutes: 0,
+    candidateCount: 1,
+};

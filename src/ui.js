@@ -73,6 +73,8 @@ import {
     normalizeFixedSeed,
     getAutoCoverConfig,
     getEngineRules,
+    getDynamicStateSettings,
+    getStoragePolicy,
     makeId,
     deepClone,
 } from './profileManager.js';
@@ -136,13 +138,30 @@ import {
 import {
     ComfyClient,
     TaskQueue,
+    TASK_PRIORITY,
     ComfyUiError,
     CancelledError,
     formatComfyError,
     createComfyStatusText,
     extractOutputImages,
     normalizeApiUrl,
+    uploadImageToComfy,
 } from './comfyApi.js';
+import { DEFAULT_CHARACTER_REF_PARAMS } from './defaultData.js';
+import { buildDynamicStateOverlay } from './dynamicStateEngine.js';
+import { uploadImageToSillyTavernDisk, resolveImageBlob } from './diskStorage.js';
+import {
+    handleManualFreeVram,
+    scheduleIdleVramFree,
+    applyWorldWorkspace,
+    applyWorldWorkspaceForCard,
+    openInpaintModal,
+    hasUpscaleDetailerConfigured,
+    runUpscaleDetailer,
+    openVlmImageBuilderModal,
+    renderRpFloatWindow,
+    buildPromptXRayHtml,
+} from './v25Features.js';
 import {
     parsePrompt,
     serializeTags,
@@ -236,6 +255,7 @@ import { buildTagLookup, buildGlossaryItems, summarizeGlossary } from './editorG
 import {
     OUTFIT_PARTS,
     OUTFIT_PART_IDS,
+    OUTFIT_STYLE_THEME_IDS,
     CHARACTER_GENDERS,
     CHARACTER_STYLES,
     CHARACTER_SOURCE_TYPES,
@@ -561,6 +581,7 @@ export class PromptStudioApp {
             this.updateHostIndicators();
             this.initChatIllustrationHost?.();
             this.initDbAssetSync?.();
+            this.renderRpFloatWindow?.();
             return this;
         })().catch((error) => {
             this.bootPromise = null;
@@ -1908,10 +1929,12 @@ export class PromptStudioApp {
 
     revokePreviewUrls() {
         for (const url of this.previewUrls) {
-            try {
-                URL.revokeObjectURL(url);
-            } catch {
-                // ignore
+            if (typeof url === 'string' && url.startsWith('blob:')) {
+                try {
+                    URL.revokeObjectURL(url);
+                } catch {
+                    // ignore
+                }
             }
         }
         this.previewUrls = [];
@@ -1920,13 +1943,16 @@ export class PromptStudioApp {
     setPreviewResult(result) {
         this.revokePreviewUrls();
         this.previewResult = result;
+        this._previewXRayDisabled = new Set();
         for (const image of result?.images || []) {
             if (image.blob) {
                 try {
                     this.previewUrls.push(URL.createObjectURL(image.blob));
                 } catch {
-                    // ignore
+                    this.previewUrls.push(image.diskPath || '');
                 }
+            } else if (image.diskPath) {
+                this.previewUrls.push(image.diskPath);
             } else {
                 this.previewUrls.push('');
             }
@@ -1988,6 +2014,11 @@ export class PromptStudioApp {
                         <b>负面提示词</b>
                         <p>${htmlValue(record.negative || '（空）')}</p>
                     </div>
+                    ${((Array.isArray(record.promptSegments) && record.promptSegments.length) || (Array.isArray(this.lastPromptSegments) && this.lastPromptSegments.length)) ? `
+                    <details class="cps-xray-details" ${this._previewXRayOpen ? 'open' : ''}>
+                        <summary>🔬 提示词来源透视（X 光高亮）</summary>
+                        ${this.buildPromptXRayHtml(record.promptSegments?.length ? record.promptSegments : this.lastPromptSegments, { interactive: true, disabledIndices: Array.from(this._previewXRayDisabled || []) })}
+                    </details>` : ''}
                     ${record.triggerHits?.length ? `<div class="cps-result-trigger"><b>触发器命中</b><span>${record.triggerHits.map((name) => `<span class="cps-pill">${htmlValue(name)}</span>`).join(' ')}</span></div>` : ''}
                     <div class="cps-result-actions">
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="result-send-chat"><i class="fa-solid fa-comment"></i>发送到当前聊天</button>
@@ -2000,6 +2031,43 @@ export class PromptStudioApp {
                     ${record.warnings?.length ? `<div class="cps-inline-warning">${record.warnings.map((warning) => `<span>${htmlValue(warning)}</span>`).join('')}</div>` : ''}
                 </div>
             </div>`;
+        const xrayDetails = body.querySelector('.cps-xray-details');
+        if (xrayDetails) {
+            xrayDetails.addEventListener('toggle', () => {
+                this._previewXRayOpen = xrayDetails.open;
+            });
+            xrayDetails.addEventListener('click', (ev) => {
+                const chip = ev.target.closest('[data-xray-toggle]');
+                if (chip) {
+                    const idx = Number(chip.dataset.xrayToggle);
+                    if (!this._previewXRayDisabled) this._previewXRayDisabled = new Set();
+                    if (this._previewXRayDisabled.has(idx)) this._previewXRayDisabled.delete(idx);
+                    else this._previewXRayDisabled.add(idx);
+                    this._previewXRayOpen = true;
+                    this.renderPreview();
+                    return;
+                }
+                const regenBtn = ev.target.closest('[data-xray-regen]');
+                if (regenBtn) {
+                    const segs = record.promptSegments?.length ? record.promptSegments : (this.lastPromptSegments || []);
+                    const disabled = this._previewXRayDisabled || new Set();
+                    const activeText = segs
+                        .filter((s, i) => s && String(s.text || '').trim() && !disabled.has(i))
+                        .map((s) => String(s.text || '').trim())
+                        .join(', ');
+                    if (!activeText) {
+                        toast('请至少保留 1 个提示词片段后再重绘。', 'warning');
+                        return;
+                    }
+                    this.generate({
+                        overridePositive: activeText,
+                        overrideSeed: Number.isInteger(Number(record.seed)) && Number(record.seed) >= 0 ? Number(record.seed) : undefined,
+                        skipFixedPrompts: true,
+                        characterIds: record.characterIds,
+                    });
+                }
+            });
+        }
         const fallbackRes = this.previewResult;
         bindUnifiedImageGestures(body, {
             selector: '.cps-result-image',
@@ -2013,6 +2081,8 @@ export class PromptStudioApp {
                         historyId: liveRec.id,
                         record: liveRec,
                         blob: img?.blob || img?.thumbBlob,
+                        diskPath: img?.diskPath || '',
+                        promptSegments: liveRec.promptSegments || this.lastPromptSegments || [],
                         caption: `${liveRec.workflowName || '出图'} · seed ${liveRec.seed} (${i + 1}/${liveImages.length})`,
                     })),
                     index: idx,
@@ -2374,6 +2444,11 @@ export class PromptStudioApp {
         }
         if (target.matches?.('[data-select-action="character-race-select"]')) {
             setUiState({ characterRaceFilter: target.value || 'all' });
+            this.renderWardrobe();
+            return;
+        }
+        if (target.matches?.('[data-select-action="character-world-select"]')) {
+            setUiState({ characterWorldFilter: target.value || 'all' });
             this.renderWardrobe();
             return;
         }
@@ -3048,7 +3123,7 @@ export class PromptStudioApp {
             case 'outfit-combo-clear-all':
                 return this.clearPresetBucketFlow('outfitCombo');
             case 'outfit-combo-cat-filter':
-                this.outfitComboCatFilter = ['all', 'regular', 'nsfw'].includes(el.dataset.value) ? el.dataset.value : 'all';
+                this.outfitComboCatFilter = el.dataset.value || 'all';
                 this.presetPages.outfitCombos = 1;
                 this.renderWardrobe();
                 return;
@@ -3074,10 +3149,24 @@ export class PromptStudioApp {
                 this.renderWardrobe();
                 return;
             case 'pose-actor-scope-filter':
-                this.poseActorScopeFilter = ['all', 'solo', 'multi'].includes(el.dataset.value) ? el.dataset.value : 'all';
+                this.poseActorScopeFilter = ['all', 'solo', 'duo', 'multi'].includes(el.dataset.value) ? el.dataset.value : 'all';
                 this.presetPages.poses = 1;
                 this.renderWardrobe();
                 return;
+            case 'full-combo-cat-filter':
+                this.fullComboCatFilter = el.dataset.value || 'all';
+                this.presetPages.fullCombos = 1;
+                this.renderWardrobe();
+                return;
+            case 'full-combo-scope-filter':
+                this.fullComboScopeFilter = ['all', 'solo', 'duo', 'multi'].includes(el.dataset.value) ? el.dataset.value : 'all';
+                this.presetPages.fullCombos = 1;
+                this.renderWardrobe();
+                return;
+            case 'vlm-image-builder':
+                return this.openVlmImageBuilderModal?.();
+            case 'free-comfy-vram':
+                return this.handleManualFreeVram?.();
             case 'scene-preset-new':
                 this.openScenePresetDialog('');
                 return;
@@ -3134,6 +3223,11 @@ export class PromptStudioApp {
             }
             case 'character-race-filter': {
                 setUiState({ characterRaceFilter: el.dataset.value || 'all' });
+                this.renderWardrobe();
+                return;
+            }
+            case 'character-world-filter': {
+                setUiState({ characterWorldFilter: el.dataset.value || 'all' });
                 this.renderWardrobe();
                 return;
             }
@@ -3202,6 +3296,13 @@ export class PromptStudioApp {
             case 'outfit-part-filter': {
                 const raw = String(el.dataset.part || 'all');
                 setUiState({ activeOutfitPart: raw === 'all' || OUTFIT_PART_IDS.includes(raw) ? raw : 'all' });
+                this.outfitClosetLimit = 36;
+                this.renderWardrobe();
+                return;
+            }
+            case 'outfit-style-theme-filter': {
+                const raw = String(el.dataset.styleTheme || 'all');
+                setUiState({ activeOutfitStyleTheme: raw === 'all' || OUTFIT_STYLE_THEME_IDS.includes(raw) ? raw : 'all' });
                 this.outfitClosetLimit = 36;
                 this.renderWardrobe();
                 return;
@@ -3356,6 +3457,10 @@ export class PromptStudioApp {
                 return this.characterCoverLatestFlow(el.dataset.id || '');
             case 'character-cover-zoom':
                 return this.characterCoverZoom(el.dataset.id || '');
+            case 'character-ref-upload':
+                return this.characterRefUploadFlow?.(el.dataset.id || '');
+            case 'character-ref-clear':
+                return this.characterRefClearFlow?.(el.dataset.id || '');
             case 'character-profile-save':
                 return this.characterProfileSaveFlow(el.dataset.id || '');
             case 'character-detail-fill-zh':
@@ -5972,16 +6077,144 @@ export class PromptStudioApp {
         });
     }
 
+    async generateMultiCandidateFlow(candidateCount, options = {}) {
+        const count = Math.max(2, Math.min(6, Number(candidateCount) || 2));
+        toast(`已开启多图候选抽卡（${count} 张），正在依次生成候选图…`, 'info');
+        const candidates = [];
+        const usedSeeds = new Set();
+        for (let i = 0; i < count; i += 1) {
+            let seed = Math.floor(Math.random() * 2147483647);
+            while (usedSeeds.has(seed)) seed = (seed + 1) % 2147483647;
+            usedSeeds.add(seed);
+            this.setLiveProgress?.(`候选图 ${i + 1}/${count} 生成中`, Math.round((i / count) * 100));
+            try {
+                const res = await this.generate({
+                    ...options,
+                    _singleCandidate: true,
+                    _skipHistorySave: true,
+                    silentPreview: true,
+                    returnResult: true,
+                    skipConfirm: true,
+                    overrideSeed: seed,
+                });
+                if (res?.images?.length) candidates.push(res);
+            } catch (err) {
+                if (err instanceof CancelledError) break;
+                console.warn('[CPS] candidate generation failed:', err);
+            }
+        }
+        this.liveProgress = { stage: '候选图已就绪，请选择最佳结果', percent: 100, active: false, error: false, aborted: false };
+        this.updateProgressUI?.();
+        if (!candidates.length) {
+            toast('多图候选抽卡未生成任何有效图片。', 'warning');
+            return null;
+        }
+        if (candidates.length === 1) {
+            return this.commitChosenCandidate(candidates[0], options);
+        }
+        return this.openCandidatePickerModal(candidates, options);
+    }
+
+    async commitChosenCandidate(chosen, options = {}) {
+        if (!chosen?.record) return null;
+        const record = chosen.record;
+        const storagePolicy = getStoragePolicy();
+        if (storagePolicy?.persistImagesToDisk && Array.isArray(record.images)) {
+            record.images = await Promise.all(record.images.map(async (image) => {
+                let diskPath = image.diskPath || '';
+                if (!diskPath && image.blob instanceof Blob) {
+                    const up = await uploadImageToSillyTavernDisk(image.blob, { filename: image.filename });
+                    if (up.ok && up.path) diskPath = up.path;
+                }
+                return { ...image, diskPath, blob: diskPath ? null : image.blob };
+            }));
+        }
+        let savedRecord = record;
+        try {
+            const saved = await addHistory(record);
+            scheduleIdleVramFree(this);
+            savedRecord = saved.record;
+        } catch (err) {
+            console.error('[CPS] candidate history save failed', err);
+        }
+        const finalResult = { ...chosen, record: savedRecord, historyId: savedRecord?.id || '' };
+        await this.onGenerationSuccess(finalResult, { ...options, silentPreview: false, silentExternal: false });
+        return finalResult;
+    }
+
+    openCandidatePickerModal(candidates = [], options = {}) {
+        const urls = [];
+        const cardsHtml = candidates.map((cand, idx) => {
+            const img = cand.images?.[0];
+            let url = '';
+            if (img?.blob instanceof Blob) {
+                try {
+                    url = URL.createObjectURL(img.blob);
+                    urls.push(url);
+                } catch { url = ''; }
+            } else if (img?.diskPath) {
+                url = img.diskPath;
+            }
+            return `
+                <button type="button" class="cps-candidate-card" data-candidate-idx="${idx}">
+                    <div class="cps-candidate-thumb">${url ? `<img src="${htmlValue(url)}" alt="候选图 ${idx + 1}">` : '<span>无预览</span>'}</div>
+                    <div class="cps-candidate-meta"><b>候选 #${idx + 1}</b><span>seed ${htmlValue(cand.seed)}</span></div>
+                </button>`;
+        }).join('');
+        return new Promise((resolve) => {
+            let resolved = false;
+            const cleanup = () => {
+                for (const u of urls) {
+                    try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+                }
+            };
+            const modal = this.openAppDialog({
+                title: `选择最佳候选图（共 ${candidates.length} 张）`,
+                subtitle: '点击你满意的一张入库并设为当前预览，其余候选图不会写入历史库。',
+                wide: true,
+                body: `<div class="cps-candidate-grid">${cardsHtml}</div>`,
+                onClose: () => {
+                    cleanup();
+                    if (!resolved) { resolved = true; resolve(null); }
+                },
+            });
+            modal.body.addEventListener('click', async (ev) => {
+                const btn = ev.target.closest('[data-candidate-idx]');
+                if (!btn || resolved) return;
+                const idx = Number(btn.dataset.candidateIdx);
+                const chosen = candidates[idx];
+                if (!chosen) return;
+                resolved = true;
+                modal.close();
+                const committed = await this.commitChosenCandidate(chosen, options);
+                toast(`已选用候选 #${idx + 1}（seed ${chosen.seed}）并写入历史。`, 'success');
+                resolve(committed);
+            });
+        });
+    }
+
     async generate(options = {}) {
         await this.boot();
         const silentExternal = Boolean(options.silentExternal);
         const skipConfirm = Boolean(options.skipConfirm || silentExternal);
+        const mode = options.mode || 'standard';
+        const isOutfitOnly = mode === 'outfit-only';
+        const isManualMultiCandidate = !silentExternal
+            && !isOutfitOnly
+            && options._singleCandidate !== true
+            && !options.returnResult
+            && options.overrideSeed === undefined;
+        if (isManualMultiCandidate) {
+            const storagePolicy = getStoragePolicy();
+            const candidateCount = Math.max(1, Number(storagePolicy?.candidateCount) || 1);
+            if (candidateCount > 1) {
+                return this.generateMultiCandidateFlow(candidateCount, options);
+            }
+        }
         if (!silentExternal) {
             this.lastError = '';
             this.liveProgress.error = false;
         }
-        const mode = options.mode || 'standard';
-        const isOutfitOnly = mode === 'outfit-only';
         const settings = getSettings();
         let profileSnapshot = null;
         let fixedSnapshot = null;
@@ -6165,8 +6398,75 @@ export class PromptStudioApp {
                 });
             }
         }
+        // v2.5 Dynamic State Overlay (pure switch-based, never mutates permanent records)
+        const dynSettings = getDynamicStateSettings();
+        const primaryChar = classifyCharacterIds.length ? this.activeCharacter?.(classifyCharacterIds[0]) : null;
+        const dynOverlay = (!isOutfitOnly && options.disableDynamicState !== true && dynSettings.enabled)
+            ? buildDynamicStateOverlay({
+                settings: dynSettings,
+                style: this.directorStyle(),
+                characterName: primaryChar?.name || '',
+            })
+            : { enabled: false, active: false, modifiersText: '', segments: [] };
+        if (dynOverlay.active && dynOverlay.modifiersText) {
+            assembled.positive = [assembled.positive, dynOverlay.modifiersText].filter(Boolean).join(', ');
+        }
+        // v2.5 Prompt X-Ray source segments
+        const promptSegments = [];
+        if (!options.skipFixedPrompts && fixedSnapshot?.pre) {
+            promptSegments.push({ kind: 'fixed', label: '固定起手', text: String(fixedSnapshot.pre).trim() });
+        }
+        const slots = this.directorSlots || {};
+        if (!isOutfitOnly && !silentExternal && typeof options.overridePositive !== 'string') {
+            if (String(slots.character || '').trim()) {
+                promptSegments.push({ kind: 'char', label: '角色外貌', text: String(slots.character).trim() });
+            }
+            if (String(slots.outfit || '').trim()) {
+                promptSegments.push({ kind: 'outfit', label: '当前衣服', text: String(slots.outfit).trim() });
+            }
+            if (String(slots.scene || '').trim()) {
+                promptSegments.push({ kind: 'scene', label: '表情动作/场景', text: String(slots.scene).trim() });
+            }
+        }
+        if (!promptSegments.some((s) => s.kind === 'char' || s.kind === 'outfit' || s.kind === 'scene') && String(effectiveEditorText || '').trim()) {
+            promptSegments.push({ kind: 'base', label: '主提示词', text: String(effectiveEditorText).trim() });
+        }
+        if (triggerResult.matches?.length) {
+            const trigText = triggerResult.matches.map((m) => String(m.rule?.addPositive || m.rule?.name || '').trim()).filter(Boolean).join(', ');
+            if (trigText) promptSegments.push({ kind: 'trigger', label: '触发器', text: trigText });
+        }
+        if (dynOverlay.active && dynOverlay.modifiersText) {
+            promptSegments.push({ kind: 'dynamic', label: '动态状态', text: dynOverlay.modifiersText });
+        }
+        if (!options.skipFixedPrompts && fixedSnapshot?.post) {
+            promptSegments.push({ kind: 'fixed', label: '固定收尾', text: String(fixedSnapshot.post).trim() });
+        }
+        if (!silentExternal) {
+            this.lastPromptSegments = promptSegments;
+        }
         if (!silentExternal && !assembled.positive && usage.has('%prompt%')) {
             toast('最终正面提示词是空的，ComfyUI 可能只按负面词生成。', 'warning');
+        }
+        const client = this.ensureClient();
+        if (!client) throw new Error('ComfyUI API 地址无效，无法提交生成。');
+        if (options.signal?.aborted) {
+            throw new CancelledError('生成任务已取消。');
+        }
+        // v2.5 FaceID / Ref Image auto-upload & IPA parameter injection when workflow contains %ref_image%
+        let refImageName = '';
+        const refParams = { ...DEFAULT_CHARACTER_REF_PARAMS, ...(primaryChar?.refParams || {}) };
+        const needsRefImage = usage.has('%ref_image%') || usage.has('%reference_image%') || usage.has('%ipa_image%') || usage.has('%face_image%');
+        if (needsRefImage) {
+            const refBlob = options.refImageBlob || primaryChar?.refImageBlob || primaryChar?.coverBlob || null;
+            if (refBlob instanceof Blob) {
+                try {
+                    const uploaded = await uploadImageToComfy(client.apiUrl, refBlob, `cps_ref_${primaryChar?.id || 'char'}.png`, { signal: options.signal });
+                    refImageName = uploaded?.name || '';
+                } catch (upErr) {
+                    if (upErr instanceof CancelledError) throw upErr;
+                    console.warn('[CPS] refImage upload failed:', upErr);
+                }
+            }
         }
         const placeholderContext = buildPlaceholderContext({
             positive: assembled.positive,
@@ -6182,6 +6482,12 @@ export class PromptStudioApp {
             cfg,
             seed: seedInfo.seed,
             lorasText,
+            refImage: refImageName,
+            ipaPreset: refParams.ipaPreset,
+            ipaWeight: refParams.ipaWeight,
+            faceidWeight: refParams.faceidWeight,
+            ipaDetailWeight: refParams.ipaDetailWeight,
+            ipaStyleWeight: refParams.ipaStyleWeight,
         });
         let resolved;
         try {
@@ -6207,11 +6513,6 @@ export class PromptStudioApp {
                 toast(error, 'warning', { title: '触发器规则有错误' });
             }
         }
-        const client = this.ensureClient();
-        if (!client) throw new Error('ComfyUI API 地址无效，无法提交生成。');
-        if (options.signal?.aborted) {
-            throw new CancelledError('生成任务已取消。');
-        }
         const mergedPresetRefs = [];
         const presetRefSeen = new Set();
         for (const ref of [...(Array.isArray(atExpanded.matchedPresetRefs) ? atExpanded.matchedPresetRefs : []), ...(Array.isArray(options.extraPresetRefs) ? options.extraPresetRefs : [])]) {
@@ -6222,7 +6523,8 @@ export class PromptStudioApp {
             mergedPresetRefs.push(ref);
         }
         const nodeMap = Object.fromEntries(Object.entries(resolved.workflow).map(([id, node]) => [id, node.class_type]));
-        const jobMeta = { stage: '排队中', promptId: '', startedAt: Date.now(), seed: seedInfo.seed, source: String(options.source || 'workbench'), taskType: String(options.taskType || '') };
+        const jobPriority = options.priority !== undefined ? options.priority : TASK_PRIORITY.P1;
+        const jobMeta = { stage: '排队中', promptId: '', startedAt: Date.now(), seed: seedInfo.seed, source: String(options.source || 'workbench'), taskType: String(options.taskType || ''), priority: jobPriority };
         if (!silentExternal) {
             this.liveProgress = { stage: '已加入队列', percent: 0, active: true, error: false, aborted: false };
             this.updateProgressUI();
@@ -6282,6 +6584,7 @@ export class PromptStudioApp {
                 fixedPresetId: profileSnapshot.fixedPresetId,
                 positive: assembled.positive,
                 negative: assembled.negative,
+                promptSegments,
                 editorText: silentExternal ? rawEditorSource : this.editorText,
                 source: String(options.source || 'workbench'),
                 taskType: String(options.taskType || ''),
@@ -6313,13 +6616,22 @@ export class PromptStudioApp {
                     characterIds: classifyCharacterIds,
                     seed: seedInfo.seed,
                 }) || null,
-                images: images.map((image) => ({
-                    filename: image.filename,
-                    subfolder: image.subfolder,
-                    type: image.type,
-                    mime: image.mime,
-                    blob: image.blob,
-                    thumbBlob: image.thumbBlob || null,
+                images: await Promise.all(images.map(async (image) => {
+                    const storagePolicy = getStoragePolicy();
+                    let diskPath = '';
+                    if (!options._skipHistorySave && storagePolicy?.persistImagesToDisk && image.blob instanceof Blob) {
+                        const up = await uploadImageToSillyTavernDisk(image.blob, { filename: image.filename });
+                        if (up.ok && up.path) diskPath = up.path;
+                    }
+                    return {
+                        filename: image.filename,
+                        subfolder: image.subfolder,
+                        type: image.type,
+                        mime: image.mime,
+                        diskPath,
+                        blob: diskPath ? null : image.blob,
+                        thumbBlob: image.thumbBlob || null,
+                    };
                 })),
                 durationMs,
                 status: 'success',
@@ -6328,23 +6640,26 @@ export class PromptStudioApp {
             let historyError = '';
             let imagesDropped = false;
             let replacedHistoryId = '';
-            try {
-                const saved = await addHistory(record);
-                savedRecord = saved.record;
-                imagesDropped = saved.imagesDropped;
-                if (imagesDropped) imageWarnings.push('浏览器配额不足，历史中的图片被省略；本次预览图仍可用。');
-                const replaceId = String(options.replaceHistoryId || '').trim();
-                if (replaceId && replaceId !== savedRecord?.id) {
-                    try {
-                        await deleteHistory(replaceId);
-                        replacedHistoryId = replaceId;
-                    } catch (replaceError) {
-                        console.warn('[CPS] replace history delete failed', replaceError);
+            if (!options._skipHistorySave) {
+                try {
+                    const saved = await addHistory(record);
+                    scheduleIdleVramFree(this);
+                    savedRecord = saved.record;
+                    imagesDropped = saved.imagesDropped;
+                    if (imagesDropped) imageWarnings.push('浏览器配额不足，历史中的图片被省略；本次预览图仍可用。');
+                    const replaceId = String(options.replaceHistoryId || '').trim();
+                    if (replaceId && replaceId !== savedRecord?.id) {
+                        try {
+                            await deleteHistory(replaceId);
+                            replacedHistoryId = replaceId;
+                        } catch (replaceError) {
+                            console.warn('[CPS] replace history delete failed', replaceError);
+                        }
                     }
+                } catch (error) {
+                    historyError = error.message;
+                    console.error('[CPS] history save failed', error);
                 }
-            } catch (error) {
-                historyError = error.message;
-                console.error('[CPS] history save failed', error);
             }
             return {
                 record: savedRecord,
@@ -6421,12 +6736,13 @@ export class PromptStudioApp {
         }
         if (!isOutfitOnly && !silentPreview && !silentExternal) {
             this.previewResult = result;
+            this._previewXRayDisabled = new Set();
             this.revokePreviewUrls();
             this.previewUrls = (result.images || []).map((image) => {
                 try {
-                    return image.blob ? URL.createObjectURL(image.blob) : '';
+                    return image.blob ? URL.createObjectURL(image.blob) : (image.diskPath || '');
                 } catch {
-                    return '';
+                    return image.diskPath || '';
                 }
             });
             this.renderPreview();
@@ -6702,13 +7018,14 @@ export class PromptStudioApp {
     async sendPreviewToChat() {
         const image = this.previewImage(0);
         const record = this.previewResult?.record;
-        if (!image?.blob) {
+        const blob = await resolveImageBlob(image);
+        if (!blob) {
             toast('预览图片缓存不可用，无法发送。可以重新生成或下载。', 'error');
             return;
         }
         await this.withBusy('发送到酒馆聊天', async () => {
             const result = await sendImageToChat({
-                blob: image.blob,
+                blob,
                 prompt: record?.positive || '',
                 negative: record?.negative || '',
                 title: record?.profileName || 'ComfyUI',
@@ -6717,14 +7034,15 @@ export class PromptStudioApp {
         });
     }
 
-    downloadPreviewImage(index = 0) {
+    async downloadPreviewImage(index = 0) {
         const image = this.previewImage(index);
-        if (!image?.blob) {
+        const blob = await resolveImageBlob(image);
+        if (!blob) {
             toast('图片缓存不可用，无法下载。请查看历史或重新生成。', 'error');
             return;
         }
         const name = renameDownload(image.filename || 'comfy-output.png', this.previewResult?.record?.positive || '');
-        downloadBlob(name, image.blob);
+        downloadBlob(name, blob);
         toast('图片下载已开始。', 'success');
     }
 
@@ -6811,6 +7129,17 @@ Object.assign(
     aiAssistantMethods,
     autoStorySyncMethods,
     dbAssetSyncMethods,
+    {
+        renderRpFloatWindow() { return renderRpFloatWindow(this); },
+        openInpaintModal(imageItem) { return openInpaintModal(this, imageItem); },
+        hasUpscaleDetailerConfigured() { return hasUpscaleDetailerConfigured(this); },
+        runUpscaleDetailer(imageItem) { return runUpscaleDetailer(this, imageItem); },
+        openVlmImageBuilderModal() { return openVlmImageBuilderModal(this); },
+        handleManualFreeVram(opts) { return handleManualFreeVram(this, opts); },
+        applyWorldWorkspace(id, opts) { return applyWorldWorkspace(this, id, opts); },
+        applyWorldWorkspaceForCard(cardKey) { return applyWorldWorkspaceForCard(this, cardKey); },
+        buildPromptXRayHtml(segments) { return buildPromptXRayHtml(segments); },
+    },
 );
 
 export function createStudio() {

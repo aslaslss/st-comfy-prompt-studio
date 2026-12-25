@@ -20,6 +20,7 @@ import {
     saveCharacter,
     saveOutfit,
 } from '../db.js';
+import { resolveImageBlob } from '../diskStorage.js';
 import { sendImageToChat, renameDownload } from '../stIntegration.js';
 import {
     genderLabel,
@@ -131,6 +132,8 @@ export const historyMethods = {
                     } catch {
                         url = '';
                     }
+                } else if (image?.diskPath) {
+                    url = image.diskPath;
                 }
                 const charNames = (record.characterIds || [])
                     .map((id) => chars.find((character) => character.id === id)?.name)
@@ -177,6 +180,8 @@ export const historyMethods = {
                                 historyId: item.id,
                                 record: item,
                                 blob: item.images?.[0]?.blob || item.images?.[0]?.thumbBlob,
+                                diskPath: item.images?.[0]?.diskPath || '',
+                                promptSegments: item.promptSegments || [],
                                 caption: `${item.workflowName || '出图'} · seed ${item.seed}`,
                             })),
                             index: idx,
@@ -241,8 +246,17 @@ export const historyMethods = {
 
     async ensureHistoryImage(record, index = 0) {
         const image = record?.images?.[index] || record?.images?.[0];
-        if (image?.blob) return image;
-        if (!image?.filename) return null;
+        if (!image) return null;
+        if (image.blob instanceof Blob) return image;
+        if (image.diskPath) {
+            const diskBlob = await resolveImageBlob(image);
+            if (diskBlob instanceof Blob) {
+                image.blob = diskBlob;
+                image.mime = diskBlob.type || image.mime || 'image/png';
+                return image;
+            }
+        }
+        if (!image.filename) return null;
         const client = this.ensureClient({ silent: true });
         if (!client) return null;
         try {
@@ -260,13 +274,17 @@ export const historyMethods = {
             await this.reloadWardrobeData().catch(() => {});
         }
         let imageUrl = '';
+        let createdObjectUrl = false;
         const first = record.images?.[0];
         if (first?.blob) {
             try {
                 imageUrl = URL.createObjectURL(first.blob);
+                createdObjectUrl = true;
             } catch {
                 imageUrl = '';
             }
+        } else if (first?.diskPath) {
+            imageUrl = first.diskPath;
         }
         const contextCharacter = options.contextCharacterId ? this.activeCharacter(options.contextCharacterId) : null;
         const classifyHtml = () => {
@@ -284,7 +302,7 @@ export const historyMethods = {
             subtitle: `${record.profileName || ''} · ${record.workflowName || ''} · ${formatDateTime(record.createdAt)}`,
             wide: true,
             onClose: () => {
-                if (imageUrl) URL.revokeObjectURL(imageUrl);
+                if (createdObjectUrl && imageUrl) URL.revokeObjectURL(imageUrl);
             },
             body: `
                 <div class="cps-history-detail">

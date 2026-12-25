@@ -20890,3 +20890,320 @@ body.cps-light-theme .cps-aa-composer .cps-aa-input {
         padding-top: max(12px, env(safe-area-inset-top));
     }
 }
+
+/* ==========================================================================
+   v2.5.0: Inpaint Modal · VLM Builder · RP Float Window · X-Ray · NSFW Chips
+   ========================================================================== */
+
+.cps-chip.is-nsfw {
+    border-color: rgba(236, 72, 153, 0.55);
+    color: #f472b6;
+}
+
+.cps-chip.is-nsfw.is-active {
+    background: linear-gradient(135deg, rgba(236, 72, 153, 0.9), rgba(219, 39, 119, 0.92));
+    border-color: #ec4899;
+    color: #fff;
+}
+
+html body .cps-overlay.cps-theme-light .cps-chip.is-nsfw,
+html body.cps-light-theme .cps-dialog-overlay .cps-chip.is-nsfw {
+    border-color: rgba(219, 39, 119, 0.5);
+    color: #be185d;
+}
+
+html body .cps-overlay.cps-theme-light .cps-chip.is-nsfw.is-active,
+html body.cps-light-theme .cps-dialog-overlay .cps-chip.is-nsfw.is-active {
+    background: #db2777;
+    border-color: #be185d;
+    color: #fff;
+}
+
+.cps-badge-current {
+    background: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(16, 185, 129, 0.48);
+    color: #34d399;
+    font-weight: 600;
+}
+
+.cps-outfit-mini.is-current-outfit {
+    border-color: rgba(16, 185, 129, 0.55);
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.22);
+}
+
+.cps-ref-preview-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.cps-ref-thumb {
+    width: 56px;
+    height: 74px;
+    object-fit: cover;
+    border-radius: 8px;
+    border: 1px solid var(--cps-line);
+    flex-shrink: 0;
+}
+
+.cps-v25-ws-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.cps-v25-ws-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--cps-line-soft);
+    border-radius: 10px;
+    background: var(--cps-bg-raised);
+}
+
+.cps-v25-ws-row.is-active {
+    border-color: var(--cps-accent);
+    background: var(--cps-accent-soft);
+}
+
+.cps-v25-ws-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+/* Inpaint modal */
+.cps-inpaint-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cps-inpaint-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.cps-inpaint-canvas-wrap {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    max-height: 56vh;
+    overflow: auto;
+    border: 1px solid var(--cps-line);
+    border-radius: 10px;
+    background: #0d1016;
+    touch-action: none;
+}
+
+.cps-inpaint-canvas-wrap canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    cursor: crosshair;
+}
+
+/* VLM builder modal */
+.cps-vlm-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cps-vlm-preview {
+    max-height: 220px;
+    width: auto;
+    max-width: 100%;
+    object-fit: contain;
+    border-radius: 10px;
+    border: 1px solid var(--cps-line);
+}
+
+/* Prompt X-Ray chips */
+.cps-xray-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 6px 8px;
+    border-radius: 9px;
+    background: var(--cps-bg-raised);
+    border: 1px solid var(--cps-line-soft);
+}
+
+.cps-xray-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.4;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-2);
+    color: var(--cps-ink);
+}
+
+/* RP Floating Light Window */
+.cps-rp-float {
+    position: fixed;
+    z-index: 9990;
+    bottom: 24px;
+    right: 18px;
+    width: 240px;
+    border-radius: 14px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel, rgba(20, 24, 34, 0.92));
+    color: var(--cps-ink, #f2f4f8);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(12px);
+    overflow: hidden;
+    user-select: none;
+}
+
+.cps-rp-float.is-left {
+    right: auto;
+    left: 18px;
+}
+
+.cps-rp-float-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 7px 10px;
+    background: rgba(255, 255, 255, 0.05);
+    border-bottom: 1px solid var(--cps-line-soft);
+    cursor: grab;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.cps-rp-float-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px 10px;
+}
+
+.cps-rp-float-img {
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    object-fit: cover;
+    border-radius: 8px;
+    border: 1px solid var(--cps-line-soft);
+}
+
+@media (max-width: 768px) {
+    .cps-rp-float {
+        width: 190px;
+        bottom: 14px;
+        right: 10px;
+    }
+    .cps-rp-float.is-left {
+        left: 10px;
+    }
+}
+
+/* Prompt X-Ray collapsible panel & interactive chips + Multi-candidate picker */
+.cps-xray-details {
+    margin: 6px 0;
+    border: 1px solid var(--cps-line-soft);
+    border-radius: 10px;
+    background: var(--cps-panel-2);
+    padding: 6px 8px;
+}
+
+.cps-xray-details > summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--cps-ink);
+    user-select: none;
+}
+
+.cps-xray-details .cps-xray-bar {
+    margin-top: 6px;
+}
+
+.cps-xray-chip[data-xray-toggle] {
+    cursor: pointer;
+    font-family: inherit;
+    transition: opacity 140ms ease, border-color 140ms ease;
+}
+
+.cps-xray-chip.is-disabled {
+    opacity: 0.42;
+    text-decoration: line-through;
+}
+
+.cps-xray-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.cps-lightbox-xray {
+    max-width: 960px;
+    width: min(94vw, 960px);
+    margin: 6px auto 0;
+}
+
+.cps-candidate-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+    padding: 4px 0;
+}
+
+.cps-candidate-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 12px;
+    border: 1px solid var(--cps-line);
+    background: var(--cps-panel-2);
+    color: var(--cps-ink);
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.cps-candidate-card:hover {
+    border-color: var(--cps-accent);
+    transform: translateY(-2px);
+}
+
+.cps-candidate-thumb {
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--cps-bg-raised);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.cps-candidate-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.cps-candidate-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+}

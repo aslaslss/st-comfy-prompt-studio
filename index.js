@@ -169,7 +169,7 @@ async function bootStatus() {
         try {
             if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
                 window.dispatchEvent(new CustomEvent('cps:bridge-ready', {
-                    detail: { apiVersion: BRIDGE_API_VERSION, version: '2.0.0' },
+                    detail: { apiVersion: BRIDGE_API_VERSION, version: '2.5.0' },
                 }));
             }
         } catch {
@@ -242,11 +242,11 @@ export function onActivate() {
     const bridge = createBridgeApi({
         getApp: () => getStudio(),
         ensureApp: () => ensureStudio(),
-        version: '2.0.0',
+        version: '2.5.0',
     });
     globalThis.ComfyPromptStudio = {
         get version() {
-            return '2.0.0';
+            return '2.5.0';
         },
         open: (tab = '') => openWorkbench(tab),
         close: () => getStudio()?.close(),

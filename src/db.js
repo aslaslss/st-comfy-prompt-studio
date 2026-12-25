@@ -14,10 +14,24 @@
  * connection cache) live in SillyTavern.extensionSettings, not here.
  */
 
-import { normalizeCharacter, normalizeOutfit, classifyOutfitPart } from './wardrobe.js';
+import {
+    normalizeCharacter,
+    normalizeOutfit,
+    classifyOutfitPart,
+    normalizeOutfitStyleTheme,
+    inferOutfitStyleTheme,
+    OUTFIT_COMBO_CATEGORIES,
+    normalizeOutfitComboCategory,
+    inferOutfitComboCategory,
+    FULL_COMBO_CATEGORY_IDS,
+    inferFullComboCategory,
+    inferFullComboParticipantScope,
+    normalizeParticipantScope,
+    PARTICIPANT_SCOPE_IDS,
+} from './wardrobe.js';
 import { normalizeTagUsageLedger } from './dedupEngine.js';
 import { enforceBilingualAliases } from './atKeywordEngine.js';
-import { inferPoseActorScope } from './extractPrompts.js';
+import { inferPoseActorScope, inferPoseCategory, inferPoseParticipantScope } from './extractPrompts.js';
 
 export const DB_NAME = 'st-comfy-prompt-studio';
 // v2: adds the `packId` index on `tags` and `categories` so wordbook packs can
@@ -553,8 +567,18 @@ export async function clearHistory() {
 
 const SCENE_PRESET_TYPES = ['scene', 'action', 'lighting', 'combo'];
 
-export const POSE_PRESET_CATEGORIES = Object.freeze(['expression', 'daily', 'intimate', 'nsfw', 'duo', 'other']);
-export const SCENE_PRESET_CATEGORIES = Object.freeze(['indoor', 'outdoor', 'lighting', 'camera', 'fantasy', 'other']);
+export const POSE_PRESET_CATEGORIES = Object.freeze(['expression', 'daily', 'ancient_action', 'intimate', 'nsfw', 'fetish', 'other']);
+export const POSE_PARTICIPANT_SCOPES = Object.freeze(['solo', 'duo', 'multi']);
+export const SCENE_PRESET_CATEGORIES = Object.freeze(['modern_indoor', 'modern_outdoor', 'ancient', 'fantasy', 'intimate', 'lighting', 'other']);
+export const LEGACY_SCENE_CATEGORY_MAP = Object.freeze({ indoor: 'modern_indoor', outdoor: 'modern_outdoor', camera: 'lighting' });
+const ALLOWED_SCENE_CATEGORY_VALUES = Object.freeze([...SCENE_PRESET_CATEGORIES, 'indoor', 'outdoor', 'camera']);
+export const OUTFIT_COMBO_CATEGORY_IDS = Object.freeze(OUTFIT_COMBO_CATEGORIES.map((item) => item.id));
+
+/** Maps legacy scene category ids to the v2.5 7-class grouping (UI filter / smart reclassify). */
+export function normalizeSceneCategoryGroup(value) {
+    const id = String(value || '').trim().toLowerCase();
+    return LEGACY_SCENE_CATEGORY_MAP[id] || (SCENE_PRESET_CATEGORIES.includes(id) ? id : 'other');
+}
 
 export function normalizePresetAliases(raw, primaryName = '') {
     return enforceBilingualAliases(raw, primaryName);
@@ -562,20 +586,48 @@ export function normalizePresetAliases(raw, primaryName = '') {
 
 export function normalizePosePreset(preset = {}) {
     const now = Date.now();
-    const category = POSE_PRESET_CATEGORIES.includes(preset?.category) ? preset.category : 'daily';
     const style = ['moss', 'tag', 'anima', 'nai'].includes(preset?.style) ? preset.style : 'moss';
     const prompt = String(preset?.prompt || preset?.scene || '').trim();
     const name = String(preset?.name || '未命名表情动作').trim() || '未命名表情动作';
+    const rawCat = String(preset?.category || '').trim().toLowerCase();
+    const isLegacyDuoCat = rawCat === 'duo' || rawCat === '双人动作' || rawCat === '双人';
+    let category;
+    if (POSE_PRESET_CATEGORIES.includes(rawCat)) {
+        category = rawCat;
+    } else if (isLegacyDuoCat) {
+        // Legacy `category: 'duo'` migration: move duo info to participantScope and
+        // re-derive the orthogonal content category from the prompt/name.
+        const inferred = inferPoseCategory({ name, prompt, aliases: preset?.aliases, category: '' });
+        category = POSE_PRESET_CATEGORIES.includes(inferred) ? inferred : 'intimate';
+    } else {
+        const numericAliases = { '表情': 'expression', '日常': 'daily', '古风': 'ancient_action', '古典': 'ancient_action', '战斗': 'ancient_action', '亲密': 'intimate', '情趣': 'fetish', 'nsfw动作': 'nsfw' };
+        const mapped = numericAliases[rawCat] || '';
+        category = POSE_PRESET_CATEGORIES.includes(mapped) ? mapped : 'daily';
+    }
+    let participantScope = '';
+    if (preset?.participantScope && PARTICIPANT_SCOPE_IDS.includes(String(preset.participantScope).toLowerCase())) {
+        participantScope = String(preset.participantScope).toLowerCase();
+    } else if (preset?.actorScope === 'duo') {
+        participantScope = 'duo';
+    } else if (isLegacyDuoCat) {
+        participantScope = 'duo';
+    } else {
+        participantScope = inferPoseParticipantScope({ name, category, prompt, aliases: preset?.aliases, actorScope: preset?.actorScope });
+    }
+    if (!PARTICIPANT_SCOPE_IDS.includes(participantScope)) participantScope = 'solo';
+    // Legacy `actorScope` field kept in sync for statusbar / external bridge compatibility.
     const actorScope = (preset?.actorScope === 'solo' || preset?.actorScope === 'multi')
         ? preset.actorScope
-        : inferPoseActorScope({ name, category, prompt, aliases: preset?.aliases });
+        : (participantScope === 'solo' ? 'solo' : 'multi');
     return {
         id: String(preset?.id || `pose_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
         name,
         category,
+        participantScope,
         actorScope,
         style,
         prompt,
+        sourceName: String(preset?.sourceName || '').trim(),
         aliases: normalizePresetAliases(preset?.aliases, name),
         dedupSig: preset?.dedupSig && typeof preset.dedupSig === 'object' ? { ...preset.dedupSig } : null,
         items: Array.isArray(preset?.items)
@@ -653,8 +705,11 @@ export async function migrateLegacyActionScenePresets() {
 export function normalizeScenePreset(preset = {}) {
     const now = Date.now();
     const type = SCENE_PRESET_TYPES.includes(preset?.type) ? preset.type : 'scene';
-    const fallbackCategory = type === 'lighting' ? 'lighting' : (type === 'combo' ? 'other' : 'indoor');
-    const category = SCENE_PRESET_CATEGORIES.includes(preset?.category) ? preset.category : fallbackCategory;
+    const fallbackCategory = type === 'lighting' ? 'lighting' : (type === 'combo' ? 'other' : 'modern_indoor');
+    const rawSceneCat = String(preset?.category || '').trim().toLowerCase();
+    // Accept legacy ids (indoor / outdoor / camera) verbatim for lossless old-data
+    // compatibility; UI filtering groups them via normalizeSceneCategoryGroup().
+    const category = ALLOWED_SCENE_CATEGORY_VALUES.includes(rawSceneCat) ? rawSceneCat : fallbackCategory;
     const style = ['moss', 'tag', 'anima', 'nai'].includes(preset?.style) ? preset.style : 'moss';
     const name = String(preset?.name || '未命名场景').trim() || '未命名场景';
     return {
@@ -663,6 +718,7 @@ export function normalizeScenePreset(preset = {}) {
         type,
         category,
         style,
+        sourceName: String(preset?.sourceName || '').trim(),
         aliases: normalizePresetAliases(preset?.aliases, name),
         dedupSig: preset?.dedupSig && typeof preset.dedupSig === 'object' ? { ...preset.dedupSig } : null,
         scene: String(preset?.scene || preset?.prompt || '').trim(),
@@ -709,11 +765,8 @@ export function normalizeOutfitCombo(combo = {}) {
     const name = String(combo?.name || '未命名服装搭配').trim() || '未命名服装搭配';
     const prompt = String(combo?.prompt || '').trim();
     const rawCategory = String(combo?.category || '').trim().toLowerCase();
-    const category = rawCategory === 'nsfw'
-        ? 'nsfw'
-        : rawCategory
-            ? 'regular'
-            : (classifyOutfitPart(`${name} ${prompt}`) === 'nsfw' ? 'nsfw' : 'regular');
+    const category = normalizeOutfitComboCategory(rawCategory, '')
+        || inferOutfitComboCategory({ name, prompt, category: '', items: combo?.items, aliases: combo?.aliases });
     return {
         id: String(combo?.id || `ocombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
         name,
@@ -727,6 +780,8 @@ export function normalizeOutfitCombo(combo = {}) {
         coverThumbBlob: combo?.coverThumbBlob || null,
         sourceCharacterId: String(combo?.sourceCharacterId || ''),
         sourceCharacterName: String(combo?.sourceCharacterName || ''),
+        sourceType: String(combo?.sourceType || '').trim(),
+        sourceName: String(combo?.sourceName || '').trim(),
         createdAt: Number(combo?.createdAt) || now,
         updatedAt: Number(combo?.updatedAt) || now,
     };
@@ -767,6 +822,14 @@ export function normalizeFullCombo(combo = {}) {
         id: String(combo?.id || `fcombo_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
         name,
         style: ['moss', 'tag', 'anima', 'nai'].includes(combo?.style) ? combo.style : 'moss',
+        category: (FULL_COMBO_CATEGORY_IDS.includes(String(combo?.category || '').trim().toLowerCase())
+            ? String(combo.category).trim().toLowerCase()
+            : inferFullComboCategory({ ...combo, category: '' })),
+        participantScope: (() => {
+            const explicit = String(combo?.participantScope || '').trim().toLowerCase();
+            if (PARTICIPANT_SCOPE_IDS.includes(explicit)) return explicit;
+            return inferFullComboParticipantScope(combo);
+        })(),
         aliases: normalizePresetAliases(combo?.aliases, name),
         dedupSig: combo?.dedupSig && typeof combo.dedupSig === 'object' ? { ...combo.dedupSig } : null,
         coverBlob: combo?.coverBlob || null,
@@ -1023,6 +1086,8 @@ export async function restoreBlobFields(record, fields) {
 export const CHARACTER_BLOB_FIELDS = [
     ['coverBlob', 'coverDataUrl'],
     ['coverThumbBlob', 'coverThumbDataUrl'],
+    ['refImageBlob', 'refImageDataUrl'],
+    ['refImageThumbBlob', 'refImageThumbDataUrl'],
 ];
 export const OUTFIT_BLOB_FIELDS = [
     ['previewBlob', 'previewDataUrl'],

@@ -124,10 +124,213 @@ function formatNodeErrors(nodeErrors) {
     return lines.length ? `节点校验失败：\n${lines.join('\n')}`.slice(0, 1200) : '';
 }
 
-export function formatComfyError(error) {
+export function formatComfyError(error, { localModels = [], localLoras = [] } = {}) {
     if (!(error instanceof Error)) return String(error);
-    const hint = error instanceof ComfyUiError ? error.hint : '';
-    return [error.message, hint].filter(Boolean).join('\n');
+    const baseMsg = String(error.message || '');
+    const baseHint = error instanceof ComfyUiError ? String(error.hint || '') : '';
+    const detailsText = error instanceof ComfyUiError && error.details
+        ? (typeof error.details === 'string' ? error.details : JSON.stringify(error.details))
+        : '';
+    const combined = `${baseMsg}\n${baseHint}\n${detailsText}`;
+    const extraHints = [];
+
+    if (/cuda\s+out\s+of\s+memory|outofmemoryerror|allocation\s+on\s+device|cudnn_status_alloc_failed|hip\s+out\s+of\s+memory/i.test(combined)) {
+        extraHints.push('显存不足（CUDA OOM）：建议降低分辨率或批量张数，然后点击「🧹 释放显存」卸载旧模型后重试。');
+    }
+    if (/missing_node_type|class_type.*not\s+found|cannot\s+execute\s+because\s+a\s+node\s+is\s+missing/i.test(combined)) {
+        const missingMatch = combined.match(/(?:IPAdapter\w*|FaceDetailer|UltralyticsDetectorProvider|InsightFace\w*|InstantID\w*)/i);
+        extraHints.push(missingMatch
+            ? `缺少自定义节点「${missingMatch[0]}」：请在 ComfyUI Manager 中安装对应节点包并重启 ComfyUI。`
+            : '工作流包含 ComfyUI 未安装的自定义节点：请通过 ComfyUI Manager 安装缺失节点，或切换为内置默认工作流。');
+    }
+    if (/ckpt_name|checkpoint.*not\s+in\s+list|unet_name.*not\s+in\s+list/i.test(combined)) {
+        const sample = Array.isArray(localModels) && localModels.length
+            ? `（当前可用示例：${localModels.slice(0, 3).join('、')}）`
+            : '';
+        extraHints.push(`主模型文件未找到：请在「出图设置」中重新拉取并选择本机已安装的模型${sample}。`);
+    }
+    if (/lora_name|lora.*not\s+in\s+list/i.test(combined)) {
+        const sample = Array.isArray(localLoras) && localLoras.length
+            ? `（本机已有 ${localLoras.length} 个 LoRA）`
+            : '';
+        extraHints.push(`LoRA 文件未找到：请检查档案或角色配置的 LoRA 名称是否存在于本机 ComfyUI/models/loras 目录${sample}。`);
+    }
+    if (/divisible\s+by\s+8|multiple\s+of\s+8|shape\s+mismatch.*latent|size\s+of\s+tensor\s+a.*must\s+match/i.test(combined)) {
+        extraHints.push('分辨率不是 8 的倍数或尺寸不匹配：请将宽高调整为 8（推荐 64）的整数倍，如 832×1216 或 1024×1024。');
+    }
+
+    return [baseMsg, baseHint, ...extraHints].filter(Boolean).join('\n');
+}
+
+/* -------------------------------------------------------------------------- */
+/* Image upload (with session hash dedup), system stats & VRAM free           */
+/* -------------------------------------------------------------------------- */
+
+const COMFY_UPLOAD_CACHE = new Map();
+
+function fastHashBytes(bytes) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < bytes.length; i += 1) {
+        const b = bytes[i];
+        h1 = Math.imul(h1 ^ b, 0x01000193);
+        h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b);
+    }
+    return `${bytes.length.toString(16)}_${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+}
+
+async function computeBlobContentHash(blob) {
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    try {
+        if (globalThis.crypto?.subtle?.digest) {
+            const digest = await globalThis.crypto.subtle.digest('SHA-256', buf);
+            return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+        }
+    } catch {
+        // Non-secure context fallback
+    }
+    return fastHashBytes(bytes);
+}
+
+async function coerceToBlob(blobOrDataUrl) {
+    if (blobOrDataUrl instanceof Blob) return blobOrDataUrl;
+    if (blobOrDataUrl instanceof Uint8Array || blobOrDataUrl instanceof ArrayBuffer) {
+        return new Blob([blobOrDataUrl], { type: 'image/png' });
+    }
+    if (typeof blobOrDataUrl === 'string' && blobOrDataUrl.startsWith('data:')) {
+        const commaIdx = blobOrDataUrl.indexOf(',');
+        if (commaIdx < 0) throw new ComfyUiError('无效的 DataURL 图片数据。', { code: 'invalid_image' });
+        const header = blobOrDataUrl.slice(5, commaIdx);
+        const mime = header.split(';')[0] || 'image/png';
+        const isBase64 = /;base64/i.test(header);
+        const raw = blobOrDataUrl.slice(commaIdx + 1);
+        if (isBase64) {
+            const binStr = typeof atob === 'function' ? atob(raw) : Buffer.from(raw, 'base64').toString('binary');
+            const bytes = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i += 1) bytes[i] = binStr.charCodeAt(i);
+            return new Blob([bytes], { type: mime });
+        }
+        return new Blob([decodeURIComponent(raw)], { type: mime });
+    }
+    throw new ComfyUiError('不支持的图片上传格式（需要 Blob 或 DataURL）。', { code: 'invalid_image' });
+}
+
+export function clearComfyUploadCache(apiUrl = '') {
+    if (!apiUrl) {
+        COMFY_UPLOAD_CACHE.clear();
+        return;
+    }
+    const prefix = `${normalizeApiUrl(apiUrl)}::`;
+    for (const key of Array.from(COMFY_UPLOAD_CACHE.keys())) {
+        if (key.startsWith(prefix)) COMFY_UPLOAD_CACHE.delete(key);
+    }
+}
+
+export async function uploadImageToComfy(apiUrl, blobOrDataUrl, filename = 'cps_ref.png', {
+    subfolder = '',
+    type = 'input',
+    overwrite = true,
+    signal = null,
+    timeoutMs = 60000,
+    skipCache = false,
+} = {}) {
+    const baseUrl = normalizeApiUrl(apiUrl);
+    const blob = await coerceToBlob(blobOrDataUrl);
+    const hash = await computeBlobContentHash(blob);
+    const safeSubfolder = String(subfolder || '').trim();
+    const safeType = String(type || 'input').trim() || 'input';
+    const cacheKey = `${baseUrl}::${safeType}::${safeSubfolder}::${hash}`;
+    if (!skipCache && COMFY_UPLOAD_CACHE.has(cacheKey)) {
+        return { ...COMFY_UPLOAD_CACHE.get(cacheKey), cached: true };
+    }
+    const ext = (blob.type && blob.type.includes('jpeg')) ? 'jpg' : (blob.type && blob.type.includes('webp') ? 'webp' : 'png');
+    const cleanName = String(filename || `cps_${hash.slice(0, 12)}.${ext}`).replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const finalName = /\.[a-z0-9]{2,5}$/i.test(cleanName) ? cleanName : `${cleanName}.${ext}`;
+    const form = new FormData();
+    form.append('image', blob, finalName);
+    form.append('type', safeType);
+    form.append('overwrite', overwrite ? 'true' : 'false');
+    if (safeSubfolder) form.append('subfolder', safeSubfolder);
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, Math.max(5000, Number(timeoutMs) || 60000));
+    const onAbort = () => controller.abort();
+    if (signal) {
+        if (signal.aborted) controller.abort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    try {
+        const response = await fetch(`${baseUrl}/upload/image`, {
+            method: 'POST',
+            body: form,
+            signal: controller.signal,
+            credentials: 'omit',
+        });
+        if (!response.ok) {
+            const text = await response.text().catch(() => '');
+            throw httpErrorFromResponse(response, text);
+        }
+        const data = await response.json().catch(() => ({}));
+        const result = {
+            name: String(data?.name || finalName),
+            subfolder: String(data?.subfolder ?? safeSubfolder),
+            type: String(data?.type || safeType),
+        };
+        COMFY_UPLOAD_CACHE.set(cacheKey, result);
+        return { ...result, cached: false };
+    } catch (error) {
+        if (timedOut) {
+            throw new ComfyUiError(`上传参考图到 ComfyUI 超时（${timeoutSecondsLabel(timeoutMs)}）。`, { code: 'timeout' });
+        }
+        if (error?.name === 'AbortError') throw new CancelledError('参考图上传已取消。');
+        if (error instanceof ComfyUiError) throw error;
+        throw new ComfyUiError(`上传图片到 ComfyUI 失败：${error?.message || error}`, { code: 'network' });
+    } finally {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+    }
+}
+
+export async function getSystemStats(apiUrl, { signal = null, timeoutMs = 15000 } = {}) {
+    const client = new ComfyClient(apiUrl);
+    const stats = await client.request('/system_stats', { method: 'GET', signal, timeoutMs });
+    const devices = Array.isArray(stats?.devices) ? stats.devices : [];
+    const primary = devices[0] || null;
+    return {
+        raw: stats,
+        system: stats?.system || null,
+        devices,
+        vramTotal: primary ? Number(primary.vram_total || 0) : 0,
+        vramFree: primary ? Number(primary.vram_free || 0) : 0,
+        torchVramTotal: primary ? Number(primary.torch_vram_total || 0) : 0,
+        torchVramFree: primary ? Number(primary.torch_vram_free || 0) : 0,
+        deviceName: primary ? String(primary.name || '') : '',
+    };
+}
+
+export async function freeComfyMemory(apiUrl, {
+    unloadModels = true,
+    freeMemory = true,
+    signal = null,
+    timeoutMs = 20000,
+} = {}) {
+    const client = new ComfyClient(apiUrl);
+    await client.request('/free', {
+        method: 'POST',
+        body: {
+            unload_models: unloadModels !== false,
+            free_memory: freeMemory !== false,
+        },
+        signal,
+        timeoutMs,
+        responseType: 'text',
+    });
+    return { ok: true, unloadModels: unloadModels !== false, freeMemory: freeMemory !== false };
 }
 
 function collectEnumValues(fieldDefinition) {
@@ -312,6 +515,18 @@ export class ComfyClient {
 
     url(path) {
         return `${this.apiUrl}${path.startsWith('/') ? path : `/${path}`}`;
+    }
+
+    async uploadImage(blobOrDataUrl, filename = 'cps_ref.png', options = {}) {
+        return uploadImageToComfy(this.apiUrl, blobOrDataUrl, filename, options);
+    }
+
+    async getSystemStats(options = {}) {
+        return getSystemStats(this.apiUrl, options);
+    }
+
+    async freeMemory(options = {}) {
+        return freeComfyMemory(this.apiUrl, options);
     }
 
     async request(path, {
@@ -743,6 +958,28 @@ export class ComfyClient {
 /* Frontend task queue                                                        */
 /* -------------------------------------------------------------------------- */
 
+export const TASK_PRIORITY = Object.freeze({
+    P0: 0,
+    P1: 1,
+    P2: 2,
+    P3: 3,
+    REFINE: 0,
+    INPAINT: 0,
+    PORTRAIT: 1,
+    PHONE: 2,
+    AUTO: 3,
+    BACKGROUND: 3,
+});
+
+function normalizeTaskPriority(value) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+        return Math.max(0, Math.min(3, Math.round(value)));
+    }
+    const key = String(value || '').trim().toUpperCase();
+    if (key in TASK_PRIORITY) return TASK_PRIORITY[key];
+    return TASK_PRIORITY.P1;
+}
+
 export class TaskQueue {
     constructor({ concurrency = 2, onChange = () => {} } = {}) {
         this.concurrency = this.normalizeConcurrency(concurrency);
@@ -777,33 +1014,53 @@ export class TaskQueue {
 
     emit() {
         try {
-            this.onChange({ ...this.stats(), activeJobs: this.getActiveMeta() });
+            this.onChange({
+                ...this.stats(),
+                activeJobs: this.getActiveMeta(),
+                pendingJobs: this.getPendingMeta(),
+            });
         } catch {
             // A queue listener must never break scheduling.
         }
     }
 
     getActiveMeta() {
-        return Array.from(this.active.values()).map((job) => ({ id: job.id, meta: job.meta, startedAt: job.startedAt }));
+        return Array.from(this.active.values()).map((job) => ({
+            id: job.id,
+            priority: job.priority,
+            meta: job.meta,
+            startedAt: job.startedAt,
+        }));
+    }
+
+    getPendingMeta() {
+        return this.pending.map((job) => ({
+            id: job.id,
+            priority: job.priority,
+            meta: job.meta,
+        }));
     }
 
     /**
      * @param {(signal: AbortSignal, meta: object) => Promise<any>} task
-     * @param {object} meta mutable metadata; the UI stores promptId on it
+     * @param {object} meta mutable metadata; supports `priority` (P0=0..P3=3)
      */
     enqueue(task, meta = {}) {
         if (this.destroyed) {
             return {
                 id: -1,
+                priority: normalizeTaskPriority(meta?.priority),
                 promise: Promise.reject(new CancelledError('队列已销毁。')),
                 meta,
                 cancel: () => {},
             };
         }
         const id = this.nextId++;
+        const priority = normalizeTaskPriority(meta?.priority);
         const controller = new AbortController();
         const job = {
             id,
+            priority,
             task,
             meta,
             controller,
@@ -817,11 +1074,20 @@ export class TaskQueue {
             job.reject = reject;
         });
         this.jobs.set(id, job);
-        this.pending.push(job);
+        // Priority insertion: lower number = higher priority (P0 > P1 > P2 > P3), FIFO within same priority.
+        let insertIdx = this.pending.length;
+        for (let i = 0; i < this.pending.length; i += 1) {
+            if (priority < this.pending[i].priority) {
+                insertIdx = i;
+                break;
+            }
+        }
+        this.pending.splice(insertIdx, 0, job);
         this.emit();
         this.pump();
         return {
             id,
+            priority,
             meta,
             promise,
             cancel: (reason) => this.cancel(id, reason),

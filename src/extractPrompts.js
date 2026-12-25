@@ -162,18 +162,20 @@ export function extractModeRule(mode) {
 export const POSE_CATEGORY_DEFS = Object.freeze([
     { id: 'expression', label: '表情神态' },
     { id: 'daily', label: '日常姿势' },
+    { id: 'ancient_action', label: '古风/战斗' },
     { id: 'intimate', label: '亲密互动' },
     { id: 'nsfw', label: 'NSFW 动作' },
-    { id: 'duo', label: '双人动作' },
+    { id: 'fetish', label: '情趣/拘束' },
     { id: 'other', label: '其他' },
 ]);
 
 export const SCENE_CATEGORY_DEFS = Object.freeze([
-    { id: 'indoor', label: '室内场景' },
-    { id: 'outdoor', label: '室外环境' },
-    { id: 'lighting', label: '光影氛围' },
-    { id: 'camera', label: '镜头构图' },
-    { id: 'fantasy', label: '奇幻魔法' },
+    { id: 'modern_indoor', label: '现代室内' },
+    { id: 'modern_outdoor', label: '现代室外' },
+    { id: 'ancient', label: '古风仙侠' },
+    { id: 'fantasy', label: '西幻奇幻' },
+    { id: 'intimate', label: '私密/NSFW' },
+    { id: 'lighting', label: '光影镜头' },
     { id: 'other', label: '其他' },
 ]);
 
@@ -182,19 +184,21 @@ const SCENE_CAT_IDS = SCENE_CATEGORY_DEFS.map((c) => c.id);
 
 const POSE_CAT_ALIAS_MAP = {
     expression: 'expression', expr: 'expression', face: 'expression', emotion: 'expression', '表情': 'expression', '表情神态': 'expression', '神态': 'expression',
-    daily: 'daily', pose: 'daily', posture: 'daily', casual: 'daily', combat: 'daily', action: 'daily', dynamic: 'daily', sport: 'daily', '日常': 'daily', '日常姿势': 'daily', '姿势': 'daily', '战斗': 'daily', '动态': 'daily',
+    daily: 'daily', pose: 'daily', posture: 'daily', casual: 'daily', sport: 'daily', '日常': 'daily', '日常姿势': 'daily', '姿势': 'daily',
+    ancient_action: 'ancient_action', ancient: 'ancient_action', wuxia: 'ancient_action', xianxia: 'ancient_action', combat: 'ancient_action', fight: 'ancient_action', battle: 'ancient_action', sword: 'ancient_action', dance: 'ancient_action', action: 'ancient_action', dynamic: 'ancient_action', '古风': 'ancient_action', '古典': 'ancient_action', '古风/战斗': 'ancient_action', '战斗': 'ancient_action', '武侠': 'ancient_action', '仙侠': 'ancient_action', '剑舞': 'ancient_action',
     intimate: 'intimate', romance: 'intimate', romantic: 'intimate', affection: 'intimate', hug: 'intimate', kiss: 'intimate', '亲密': 'intimate', '亲密互动': 'intimate', '互动': 'intimate', '恋爱': 'intimate',
     nsfw: 'nsfw', erotic: 'nsfw', adult: 'nsfw', sex: 'nsfw', r18: 'nsfw', '18+': 'nsfw', hentai: 'nsfw', lewd: 'nsfw', 'nsfw动作': 'nsfw', 'nsfw 动作': 'nsfw', '成人': 'nsfw', '色情': 'nsfw', '工口': 'nsfw',
-    duo: 'duo', pair: 'duo', couple: 'duo', multi: 'duo', group: 'duo', '双人': 'duo', '双人动作': 'duo', '多人': 'duo', '情侣': 'duo',
+    fetish: 'fetish', bondage: 'fetish', bdsm: 'fetish', restraint: 'fetish', shibari: 'fetish', tied: 'fetish', collar: 'fetish', leash: 'fetish', '情趣': 'fetish', '拘束': 'fetish', '情趣/拘束': 'fetish', '捆绑': 'fetish', '调教': 'fetish',
     other: 'other', misc: 'other', '其他': 'other',
 };
 
 const SCENE_CAT_ALIAS_MAP = {
-    indoor: 'indoor', interior: 'indoor', room: 'indoor', '室内': 'indoor', '室内场景': 'indoor',
-    outdoor: 'outdoor', exterior: 'outdoor', nature: 'outdoor', street: 'outdoor', city: 'outdoor', '室外': 'outdoor', '室外环境': 'outdoor', '户外': 'outdoor',
-    lighting: 'lighting', light: 'lighting', atmosphere: 'lighting', mood: 'lighting', weather: 'lighting', '光影': 'lighting', '光影氛围': 'lighting', '氛围': 'lighting',
-    camera: 'camera', framing: 'camera', composition: 'camera', angle: 'camera', shot: 'camera', '镜头': 'camera', '镜头构图': 'camera', '构图': 'camera',
-    fantasy: 'fantasy', magic: 'fantasy', magical: 'fantasy', scifi: 'fantasy', 'sci-fi': 'fantasy', cyberpunk: 'fantasy', surreal: 'fantasy', '奇幻': 'fantasy', '奇幻魔法': 'fantasy', '魔法': 'fantasy', '科幻': 'fantasy',
+    modern_indoor: 'modern_indoor', indoor: 'modern_indoor', interior: 'modern_indoor', room: 'modern_indoor', '现代室内': 'modern_indoor', '室内': 'modern_indoor', '室内场景': 'modern_indoor',
+    modern_outdoor: 'modern_outdoor', outdoor: 'modern_outdoor', exterior: 'modern_outdoor', nature: 'modern_outdoor', street: 'modern_outdoor', city: 'modern_outdoor', '现代室外': 'modern_outdoor', '室外': 'modern_outdoor', '室外环境': 'modern_outdoor', '户外': 'modern_outdoor',
+    ancient: 'ancient', chinese: 'ancient', hanfu: 'ancient', wuxia: 'ancient', xianxia: 'ancient', palace: 'ancient', pavilion: 'ancient', '古风': 'ancient', '古风仙侠': 'ancient', '仙侠': 'ancient', '古代': 'ancient', '宫殿': 'ancient', '庭院': 'ancient',
+    fantasy: 'fantasy', magic: 'fantasy', magical: 'fantasy', scifi: 'fantasy', 'sci-fi': 'fantasy', cyberpunk: 'fantasy', surreal: 'fantasy', '西幻': 'fantasy', '西幻奇幻': 'fantasy', '奇幻': 'fantasy', '奇幻魔法': 'fantasy', '魔法': 'fantasy', '科幻': 'fantasy',
+    intimate: 'intimate', nsfw: 'intimate', love_hotel: 'intimate', boudoir: 'intimate', erotic: 'intimate', '私密': 'intimate', '私密/nsfw': 'intimate', '私密场景': 'intimate', '情趣空间': 'intimate', 'nsfw场景': 'intimate',
+    lighting: 'lighting', light: 'lighting', atmosphere: 'lighting', mood: 'lighting', weather: 'lighting', camera: 'lighting', framing: 'lighting', composition: 'lighting', angle: 'lighting', shot: 'lighting', '光影': 'lighting', '光影氛围': 'lighting', '光影镜头': 'lighting', '氛围': 'lighting', '镜头': 'lighting', '镜头构图': 'lighting', '构图': 'lighting',
     other: 'other', misc: 'other', '其他': 'other',
 };
 
@@ -209,40 +213,47 @@ export function inferPoseCategory(item = {}) {
         ...(Array.isArray(item?.aliases) ? item.aliases : []),
     ].filter(Boolean).join(' ').toLowerCase();
     if (mapped && mapped !== 'other' && mapped !== 'daily') return mapped;
-    if (/\b(nude|naked|sex|straddling|spread legs|fellatio|blowjob|groping|bound|bondage|bdsm|orgasm|ahegao|nipple|nipples|pussy|penis|cock|cum|masturbat\w*|paizuri|cowgirl|doggystyle|missionary|erotic|hentai|uncensored|topless|bottomless|panties aside|clothes lift|handjob|footjob|titfuck|creampie|gangbang|r18)\b|裸体|全裸|色情|高潮|阿黑颜|口交|骑乘|捆绑|工口|后入|自慰|露点|揉胸|乳交|性交|做爱/.test(text)) {
+    if (/\b(bound|bondage|bdsm|shibari|rope bondage|tied up|handcuffs|blindfold|blindfolded|ball gag|gag|collar and leash|leash|chains|chained|restraint|restrained|spanking|whip|wax play|pet play|slave|submissive kneel|all fours collar|foot worship|stockings fetish)\b|捆绑|拘束|调教|绳艺|手铐|眼罩|口球|项圈|牵绳|锁链|情趣|足控|鞭打/.test(text)) {
+        return 'fetish';
+    }
+    if (/\b(nude|naked|sex|straddling|spread legs|fellatio|blowjob|groping|orgasm|ahegao|nipple|nipples|pussy|penis|cock|cum|masturbat\w*|paizuri|cowgirl|doggystyle|missionary|erotic|hentai|uncensored|topless|bottomless|panties aside|clothes lift|handjob|footjob|titfuck|creampie|gangbang|mating press|cunnilingus|r18)\b|裸体|全裸|色情|高潮|阿黑颜|口交|骑乘|工口|后入|自慰|露点|揉胸|乳交|性交|做爱|传教士|手交|足交|深喉/.test(text)) {
         return 'nsfw';
     }
-    if (/\b(hug|hugging|kiss|kissing|cuddle|cuddling|sitting on lap|on lap|embrace|embracing|caress|caressing|kabedon|princess carry|bridal carry|leaning on shoulder|forehead kiss|holding waist|neck kiss)\b|拥抱|亲吻|接吻|依偎|壁咚|公主抱|膝枕|亲密|抚摸|贴贴|搂腰/.test(text)) {
+    if (/\b(hug|hugging|kiss|kissing|cuddle|cuddling|sitting on lap|on lap|embrace|embracing|caress|caressing|kabedon|princess carry|bridal carry|leaning on shoulder|forehead kiss|holding waist|neck kiss|holding hands|lap pillow)\b|拥抱|亲吻|接吻|依偎|壁咚|公主抱|膝枕|亲密|抚摸|贴贴|搂腰|牵手/.test(text)) {
         return 'intimate';
     }
-    if (/\b(2girls|2boys|1boy\s*1girl|couple|back-to-back|back to back|holding hands|two girls|two people|together|paired|linked arms|side by side)\b|双人|情侣|牵手|背靠背|合照|合影|挽手|并肩/.test(text)) {
-        return 'duo';
+    if (/\b(sword|katana|blade|wielding|casting spell|martial arts|wuxia|xianxia|combat|fighting|battle stance|flying sword|hanfu dance|ribbon dance|folding fan|guqin|bow and arrow|archery|spear|staff|meditating|floating in air|action pose|jumping slash)\b|挥剑|持剑|剑舞|施法|御剑|战斗|武侠|仙侠|打坐|执扇|抚琴|拉弓|长枪|古风舞蹈|飞身|拔剑/.test(text)) {
+        return 'ancient_action';
     }
     if (/\b(smile|smiling|blush|blushing|crying|tears|wink|winking|pout|pouting|gaze|staring|smirk|grin|shy|embarrassed|angry|surprised|close-up face|looking at viewer|expression|seductive look|gentle smile|laughing|frown)\b|微笑|脸红|哭泣|眨眼|嘟嘴|凝视|娇羞|害羞|傲娇|表情|神态|笑靥|魅惑眼神/.test(text)) {
         return 'expression';
     }
     if (mapped) return mapped;
-    if (/\b(sit|sitting|stand|standing|walk|walking|run|running|lie|lying|lean|leaning|stretch|reading|drinking|eating|sleep|sleeping|combat|fight|fighting|sword|jump|jumping|dance|dancing|kneel|kneeling|squat|crouch|posing)\b|坐|站|走|跑|躺|靠|伸懒腰|看书|喝茶|日常|战斗|挥剑|跳舞|跪|蹲/.test(text)) {
+    if (/\b(sit|sitting|stand|standing|walk|walking|run|running|lie|lying|lean|leaning|stretch|reading|drinking|eating|sleep|sleeping|jump|jumping|dance|dancing|kneel|kneeling|squat|crouch|posing)\b|坐|站|走|跑|躺|靠|伸懒腰|看书|喝茶|日常|跳舞|跪|蹲/.test(text)) {
         return 'daily';
     }
     return rawCat === 'other' ? 'other' : 'daily';
 }
 
-const POSE_EXPLICIT_MULTI_FRAME_RE = /\b(2girls|3girls|2boys|threesome|foursome|gangbang|group sex|orgy|double penetration|mmf|ffm|yuri|two girls|multiple girls)\b|双女主|多人同框|群交|3p|轮奸|双飞/i;
-const POSE_MULTI_ACTOR_RE = /\b(2girls|2boys|1boy\s*1girl|couple|two people|two girls|hugging|hug|kiss|kissing|french kiss|embrace|embracing|cuddle|cuddling|kabedon|princess carry|bridal carry|holding hands|back-to-back|back to back|linked arms|lap pillow|sitting on lap|piggyback|straddling partner|missionary|doggystyle|cowgirl|mating press|standing sex|from behind sex|threesome|group|fellatio|blowjob|deepthroat|irrumatio|paizuri|titfuck|handjob|footjob|thighjob|breast smother|oral|licking penis|sucking|bukkake|facial|cum on face|pov crotch|cunnilingus|sex|penetration)\b|双人|情侣|拥抱|接吻|亲吻|壁咚|公主抱|牵手|膝枕|背靠背|依偎|合照|骑乘|后入|传教士|多人|侍奉|口交|深喉|乳交|手交|足交|腿交|颜射|含服|交合/i;
+const POSE_MULTI_3P_RE = /\b(3girls|4girls|5girls|3boys|multiple girls|multiple boys|threesome|foursome|gangbang|group sex|orgy|double penetration|mmf|ffm|fff|mmm|3p|4p|harem|crowd|group photo|three people|four people|several people|bukkake)\b|多人|群交|3p|4p|轮奸|多人群像|三人|四人|后宫|大合照/i;
+const POSE_DUO_RE = /\b(2girls|2boys|1boy\s*1girl|couple|pair|paired|two people|two girls|two boys|yuri|hugging|hug|kiss|kissing|french kiss|embrace|embracing|cuddle|cuddling|kabedon|princess carry|bridal carry|holding hands|back-to-back|back to back|linked arms|side by side|lap pillow|sitting on lap|piggyback|straddling partner|missionary|doggystyle|cowgirl|mating press|standing sex|from behind sex|fellatio|blowjob|deepthroat|irrumatio|paizuri|titfuck|handjob|footjob|thighjob|breast smother|oral|licking penis|sucking|facial|cum on face|pov crotch|cunnilingus|sex|penetration)\b|双人|情侣|双女主|双飞|拥抱|接吻|亲吻|壁咚|公主抱|牵手|膝枕|背靠背|依偎|合照|合影|挽手|并肩|骑乘|后入|传教士|侍奉|口交|深喉|乳交|手交|足交|腿交|颜射|含服|交合/i;
 
 /**
- * Infers whether a pose/action preset is 'solo' or 'multi'.
- * All actions (including NSFW) follow actual participant count:
- *  1. Manual override (`item.actorScopeManual === true` + explicit 'solo' | 'multi')
- *  2. Multi-actor interaction / NSFW serving or sex with another person / category === 'duo' -> 'multi'
- *  3. Explicit item.actorScope ('solo' | 'multi')
- *  4. Default -> 'solo'
+ * Infers participant count scope for a pose/action preset: 'solo' | 'duo' | 'multi'.
+ *  1. Explicit `participantScope` ('solo' | 'duo' | 'multi') when manual or set
+ *  2. Multi-person (3P+ / group) patterns -> 'multi'
+ *  3. Duo (2-person interaction / legacy category 'duo') patterns -> 'duo'
+ *  4. Legacy `actorScope === 'multi'` -> 'duo'
+ *  5. Default -> 'solo'
  */
-export function inferPoseActorScope(item = {}) {
-    const explicit = String(item?.actorScope || item?.actor_scope || '').trim().toLowerCase();
-    if (item?.actorScopeManual === true && (explicit === 'solo' || explicit === 'multi')) {
-        return explicit;
+export function inferPoseParticipantScope(item = {}) {
+    const explicitScope = String(item?.participantScope || item?.participant_scope || '').trim().toLowerCase();
+    if (item?.participantScopeManual === true && ['solo', 'duo', 'multi'].includes(explicitScope)) {
+        return explicitScope;
+    }
+    const explicitActor = String(item?.actorScope || item?.actor_scope || '').trim().toLowerCase();
+    if (item?.actorScopeManual === true && explicitActor === 'solo') {
+        return 'solo';
     }
     const text = [
         item?.name,
@@ -251,12 +262,29 @@ export function inferPoseActorScope(item = {}) {
         item?.scene,
         ...(Array.isArray(item?.aliases) ? item.aliases : []),
     ].filter(Boolean).join(' ').toLowerCase();
-    const rawCat = String(item?.category || '').trim().toLowerCase();
-    if (rawCat === 'duo' || POSE_EXPLICIT_MULTI_FRAME_RE.test(text) || POSE_MULTI_ACTOR_RE.test(text)) {
+    if (POSE_MULTI_3P_RE.test(text)) {
         return 'multi';
     }
-    if (explicit === 'solo' || explicit === 'multi') return explicit;
+    const rawCat = String(item?.category || '').trim().toLowerCase();
+    if (rawCat === 'duo' || rawCat === '双人' || rawCat === '双人动作' || POSE_DUO_RE.test(text)) {
+        return 'duo';
+    }
+    if (['solo', 'duo', 'multi'].includes(explicitScope)) return explicitScope;
+    if (explicitActor === 'duo') return 'duo';
+    if (explicitActor === 'multi') return 'duo';
     return 'solo';
+}
+
+/**
+ * Legacy helper kept for backward compatibility: returns 'solo' or 'multi' (duo+multi).
+ */
+export function inferPoseActorScope(item = {}) {
+    const explicit = String(item?.actorScope || item?.actor_scope || '').trim().toLowerCase();
+    if (item?.actorScopeManual === true && (explicit === 'solo' || explicit === 'multi')) {
+        return explicit;
+    }
+    const scope = inferPoseParticipantScope(item);
+    return scope === 'solo' ? 'solo' : 'multi';
 }
 
 export function inferSceneCategory(item = {}) {
@@ -268,24 +296,27 @@ export function inferSceneCategory(item = {}) {
         item?.scene,
         ...(Array.isArray(item?.aliases) ? item.aliases : []),
     ].filter(Boolean).join(' ').toLowerCase();
-    if (mapped && mapped !== 'other' && mapped !== 'indoor') return mapped;
-    if (/\b(magic|magical|fantasy|castle|dragon|floating island|crystal|ruins|enchanted|nebula|cosmos|cyberpunk|sci-fi|scifi|futuristic|spaceship|ethereal|spell|portal|dungeon|temple|shrine|alchemy|wizard|fairy|elf|mystical)\b|奇幻|魔法|城堡|遗迹|浮空|赛博|科幻|神殿|异世界|秘境|星空宫殿|结界/.test(text)) {
+    if (mapped && mapped !== 'other' && mapped !== 'modern_indoor') return mapped;
+    if (/\b(love hotel|pink neon bedroom|bdsm room|dungeon playroom|mirror ceiling|heart-shaped bed|erotic boudoir|red velvet room|steamy bathhouse|private bath|hot spring night intimate|fetish room|nsfw)\b|情趣酒店|情趣房|私密卧室|红纱帐|调教室|情趣空间|春宫|私密浴室|暧昧卧室/.test(text)) {
+        return 'intimate';
+    }
+    if (/\b(chinese palace|imperial palace|pavilion|pagoda|courtyard|bamboo forest|lotus pond|ancient street|teahouse|xianxia|wuxia|immortal mountain|cloud sea|ancient temple|ink wash|paper lantern|wooden screen|scrolls|incense burner|red pillar|tiled roof|ancient bridge|dynasty)\b|古风|仙侠|宫殿|亭台|楼阁|竹林|荷塘|茶楼|客栈|宗门|仙山|云海|古街|古寺|屏风|红柱|雕花窗|灯笼|书院|闺房|御花园/.test(text)) {
+        return 'ancient';
+    }
+    if (/\b(magic|magical|fantasy|castle|dragon|floating island|crystal|ruins|enchanted|nebula|cosmos|cyberpunk|sci-fi|scifi|futuristic|spaceship|ethereal|spell|portal|dungeon|cathedral|alchemy|wizard|fairy|elf|mystical|throne room|starlight)\b|奇幻|西幻|魔法|城堡|遗迹|浮空|赛博|科幻|神殿|异世界|秘境|星空宫殿|结界|教堂|精灵森林/.test(text)) {
         return 'fantasy';
     }
-    if (/\b(close-up|closeup|dutch angle|from above|from below|bird'?s-eye|worm'?s-eye|fisheye|wide shot|cowboy shot|portrait shot|depth of field|bokeh|cinematic framing|over the shoulder|pov|first-person|low angle|high angle|telephoto|panoramic|symmetry composition)\b|镜头|构图|俯拍|仰拍|特写|景别|虚化|第一人称|鱼眼|广角|对称构图/.test(text)) {
-        return 'camera';
-    }
-    if (/\b(sunset|sunrise|golden hour|moonlight|sunlight|volumetric|god rays|backlighting|backlit|rim light|neon light|candlelight|lantern|chiaroscuro|lens flare|dramatic lighting|warm glow|twilight|dusk|dawn|tyndall|ray tracing|glowing)\b|光影|逆光|夕阳|黄昏|月光|霓虹|烛光|氛围|丁达尔|晨光|暮色|柔光/.test(text)) {
+    if (/\b(close-up|closeup|dutch angle|from above|from below|bird'?s-eye|worm'?s-eye|fisheye|wide shot|cowboy shot|portrait shot|depth of field|bokeh|cinematic framing|over the shoulder|pov|first-person|low angle|high angle|telephoto|panoramic|symmetry composition|sunset|sunrise|golden hour|moonlight|sunlight|volumetric|god rays|backlighting|backlit|rim light|neon light|candlelight|chiaroscuro|lens flare|dramatic lighting|warm glow|twilight|dusk|dawn|tyndall|ray tracing)\b|镜头|构图|俯拍|仰拍|特写|景别|虚化|第一人称|鱼眼|广角|对称构图|光影|逆光|夕阳|黄昏|月光|霓虹|烛光|氛围|丁达尔|晨光|暮色|柔光/.test(text)) {
         return 'lighting';
     }
-    if (/\b(outdoor|outdoors|street|city|park|forest|woods|beach|ocean|sea|mountain|garden|sky|clouds|rain|snow|meadow|field|lake|river|bridge|rooftop|alley|balcony|courtyard|cliff|waterfall|desert|village|town|campus|sakura)\b|室外|户外|街道|森林|海滩|海边|花园|高山|天台|雨夜|雪景|草原|公园|庭院|阳台|湖畔|樱花/.test(text)) {
-        return 'outdoor';
+    if (/\b(outdoor|outdoors|street|city|park|forest|woods|beach|ocean|sea|mountain|garden|sky|clouds|rain|snow|meadow|field|lake|river|bridge|rooftop|alley|balcony|cliff|waterfall|desert|village|town|campus|sakura|crosswalk|subway station|convenience store exterior|night market)\b|室外|户外|街道|城市|森林|海滩|海边|花园|高山|天台|雨夜|雪景|草原|公园|阳台|湖畔|樱花|校园操场|夜市|商业街/.test(text)) {
+        return 'modern_outdoor';
     }
     if (mapped) return mapped;
-    if (/\b(indoor|indoors|room|bedroom|living room|kitchen|bathroom|classroom|library|cafe|coffee shop|bar|office|hallway|hotel|bed|sofa|desk|window|curtain|wooden floor|study room|dorm|salon|boudoir)\b|室内|房间|卧室|客厅|教室|图书馆|咖啡厅|办公室|浴室|走廊|书房|酒吧|酒店/.test(text)) {
-        return 'indoor';
+    if (/\b(indoor|indoors|room|bedroom|living room|kitchen|bathroom|classroom|library|cafe|coffee shop|bar|office|hallway|hotel|bed|sofa|desk|window|curtain|wooden floor|study room|dorm|salon|apartment|studio)\b|室内|房间|卧室|客厅|教室|图书馆|咖啡厅|办公室|浴室|走廊|书房|酒吧|酒店|公寓|宿舍/.test(text)) {
+        return 'modern_indoor';
     }
-    return rawCat === 'other' ? 'other' : 'indoor';
+    return rawCat === 'other' ? 'other' : 'modern_indoor';
 }
 
 export function normalizeCategoryPlan(plan = null) {
@@ -301,13 +332,17 @@ export function normalizeCategoryPlan(plan = null) {
     const charCustomRaces = charCustomRaw.length ? Array.from(new Set(charCustomRaw)) : ['east_asian', 'western', 'mixed_exotic'];
     const poseIncludeNsfw = src.poseCatIncludeNsfw === true;
     const outfitIncludeNsfw = src.outfitCatIncludeNsfw === true;
-    const poseCustomRaw = Array.isArray(src.poseCustomCats) ? src.poseCustomCats.filter((c) => POSE_CAT_IDS.includes(c)) : [];
+    const poseCustomRaw = Array.isArray(src.poseCustomCats)
+        ? src.poseCustomCats.map((c) => POSE_CAT_ALIAS_MAP[String(c || '').toLowerCase()] || c).filter((c) => POSE_CAT_IDS.includes(c))
+        : [];
     const poseCustom = poseCustomRaw.length ? Array.from(new Set(poseCustomRaw)) : ['expression', 'daily', 'intimate'];
     const outfitCustomRaw = Array.isArray(src.outfitCustomCats) ? src.outfitCustomCats.filter((c) => OUTFIT_PART_IDS.includes(c)) : [];
     const outfitCustom = outfitCustomRaw.length ? Array.from(new Set(outfitCustomRaw)) : ['set', 'dress', 'top', 'bottom'];
-    const sceneCustomRaw = Array.isArray(src.sceneCustomCats) ? src.sceneCustomCats.filter((c) => SCENE_CAT_IDS.includes(c)) : [];
-    const sceneCustom = sceneCustomRaw.length ? Array.from(new Set(sceneCustomRaw)) : ['indoor', 'outdoor', 'lighting', 'fantasy'];
-    const allowedScopes = ['all', 'solo', 'multi'];
+    const sceneCustomRaw = Array.isArray(src.sceneCustomCats)
+        ? src.sceneCustomCats.map((c) => SCENE_CAT_ALIAS_MAP[String(c || '').toLowerCase()] || c).filter((c) => SCENE_CAT_IDS.includes(c))
+        : [];
+    const sceneCustom = sceneCustomRaw.length ? Array.from(new Set(sceneCustomRaw)) : ['modern_indoor', 'modern_outdoor', 'ancient', 'fantasy'];
+    const allowedScopes = ['all', 'solo', 'duo', 'multi'];
     const poseActorScopeFilter = allowedScopes.includes(src.poseActorScopeFilter) ? src.poseActorScopeFilter : 'all';
     return {
         poseCatMode: poseMode,
@@ -364,41 +399,45 @@ export function buildCategoryPlanPromptLines(categoryPlan, { types = [], countTa
             const desc = cats.map((id) => `${id}（${poseLabel(id)}）`).join('、');
             const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}×${q.count}`).join('，') : '';
             out.push(`- 【动作子分类·自选限定】actions 只能输出以下勾选子分类：${desc}，并尽量在这些分类间平均分配${quota ? `（建议配额：${quota}）` : ''}；严禁输出未勾选的分类。`);
-            if (cats.includes('nsfw')) {
-                out.push('- 【NSFW 动作允许】用户已明确勾选 nsfw（NSFW 动作），请按需生成高质量成人向/亲密体位与互动动作描述，并准确标注 "category":"nsfw"。');
+            if (cats.includes('nsfw') || cats.includes('fetish')) {
+                out.push('- 【NSFW/情趣动作允许】用户已明确勾选成人/情趣动作子分类，请按需生成高质量成人向体位、亲密互动或情趣拘束动作，并准确标注对应的 category（nsfw 或 fetish）。');
             }
         } else if (plan.poseCatMode === 'even') {
-            const cats = plan.poseCatIncludeNsfw ? POSE_CAT_IDS.filter((id) => id !== 'other') : POSE_CAT_IDS.filter((id) => id !== 'nsfw' && id !== 'other');
+            const cats = plan.poseCatIncludeNsfw
+                ? POSE_CAT_IDS.filter((id) => id !== 'other')
+                : POSE_CAT_IDS.filter((id) => id !== 'nsfw' && id !== 'fetish' && id !== 'other');
             const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}(${poseLabel(q.id)})×${q.count}`).join('，') : cats.map((id) => `${id}(${poseLabel(id)})`).join('、');
             out.push(`- 【动作子分类·各类平均】actions 必须在 ${cats.join(' / ')} 之间均匀分配产出${countTarget > 0 ? `（本批建议配额：${quota}）` : ''}，严禁全部挤在 daily。`);
             if (plan.poseCatIncludeNsfw) {
-                out.push('- 【含 NSFW 动作】已启用 NSFW 动作配额，属于成人向/亲密体位的动作请准确标注 "category":"nsfw"。');
+                out.push('- 【含 NSFW 动作】已启用 NSFW/情趣动作配额，属于成人向体位或拘束情趣的动作请准确标注 "category":"nsfw" 或 "fetish"。');
             } else {
-                out.push('- 未启用 NSFW 动作时，请避免生成露骨成人动作或强行归入 "category":"nsfw"。');
+                out.push('- 未启用 NSFW 动作时，请避免生成露骨成人动作或强行归入 "category":"nsfw" / "fetish"。');
             }
         } else {
-            out.push(`- 【动作子分类·智能归类】每条 actions 必须按实际内容如实填写 category（expression|daily|intimate|nsfw|duo|other），禁止全部默认填 daily。${plan.poseCatIncludeNsfw ? '已允许按内容如实输出 nsfw 动作并标为 "nsfw"。' : '未勾选「含 NSFW 动作」时请避免强行归入 "nsfw"。'}`);
+            out.push(`- 【动作子分类·智能归类】每条 actions 必须按实际内容如实填写 category（${POSE_CAT_IDS.join('|')}）以及人数维度 participantScope（solo|duo|multi），禁止全部默认填 daily。${plan.poseCatIncludeNsfw ? '已允许按内容如实输出 nsfw/fetish 动作。' : '未勾选「含 NSFW 动作」时请避免强行归入 "nsfw" 或 "fetish"。'}`);
         }
         if (plan.poseActorScopeFilter === 'solo') {
-            out.push('- 【动作人数限定·仅单人】所有 actions 必须为单人独立完成的动作（"actorScope":"solo"），严禁输出任何涉及 2 人及以上互动、侍奉或性交互的动作（如拥抱、接吻、牵手、双人合影、口交/乳交/手交/足交等）；所有动作（含 NSFW）统一按实际参与人数区分：1 人独自完成标 "solo"，任何涉及 2 人及以上互动/侍奉/性交互标 "multi"。');
+            out.push('- 【动作人数限定·仅单人】所有 actions 必须为单人独立完成的动作（"participantScope":"solo", "actorScope":"solo"），严禁输出涉及 2 人及以上互动/侍奉/性交互的动作。');
+        } else if (plan.poseActorScopeFilter === 'duo') {
+            out.push('- 【动作人数限定·仅双人】所有 actions 必须为 2 人互动动作（"participantScope":"duo", "actorScope":"multi"），严禁输出纯单人或 3 人以上群像动作。');
         } else if (plan.poseActorScopeFilter === 'multi') {
-            out.push('- 【动作人数限定·仅多人】所有 actions 必须为涉及 2 人及以上互动/侍奉/性交互的动作（"actorScope":"multi"，如拥抱、接吻、壁咚、公主抱、牵手、双人互动、多人同框体位或 NSFW 侍奉/性交互），严禁输出纯单人独角戏动作；所有动作（含 NSFW）统一按实际参与人数区分：1 人独自完成标 "solo"，任何涉及 2 人及以上互动/侍奉/性交互标 "multi"。');
+            out.push('- 【动作人数限定·多人/3P+】所有 actions 必须为涉及多人互动的动作（"participantScope":"multi", "actorScope":"multi"），严禁输出纯单人独角戏动作。');
         }
     }
     if (typeSet.has('outfit') || typeSet.has('outfitCombo')) {
         const hasOutfit = typeSet.has('outfit');
         const hasCombo = typeSet.has('outfitCombo');
         const comboAllowsNsfw = plan.outfitCatMode === 'custom' ? plan.outfitCustomCats.includes('nsfw') : plan.outfitCatIncludeNsfw;
-        const comboHint = hasCombo ? (comboAllowsNsfw ? '；outfitCombos 的 category 按内容填 "regular" 或 "nsfw"' : '；outfitCombos 的 category 填 "regular"（未允许 NSFW·情趣）') : '';
+        const comboHint = hasCombo ? (comboAllowsNsfw ? '；outfitCombos 的 category 按内容填对应风格分类或 nsfw_* 情趣分类' : '；outfitCombos 的 category 仅使用常规风格分类（未允许 NSFW·情趣）') : '';
         if (!hasOutfit && hasCombo) {
-            out.push(`- 【服装搭配分类】outfitCombos 的 category 按内容填 "regular" 或 "nsfw"${comboAllowsNsfw ? '（已允许输出 NSFW·情趣 搭配并标为 "nsfw"）' : '（未允许 NSFW·情趣 时避免输出 nsfw，统一填 "regular"）'}。`);
+            out.push(`- 【服装搭配分类】outfitCombos 的 category 按风格与尺度填写${comboAllowsNsfw ? '（已允许输出 NSFW·情趣搭配）' : '（未允许 NSFW·情趣时避免输出情趣分类）'}。`);
         } else if (plan.outfitCatMode === 'custom') {
             const cats = plan.outfitCustomCats;
             const desc = cats.map((id) => `${id}（${outfitLabel(id)}）`).join('、');
             const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}×${q.count}`).join('，') : '';
             out.push(`- 【服装子分类·自选限定】outfits 只能输出以下勾选子分类：${desc}，并尽量在这些分类间平均分配${quota ? `（建议配额：${quota}）` : ''}；严禁输出未勾选的分类${comboHint}。`);
             if (cats.includes('nsfw')) {
-                out.push('- 【NSFW / 情趣服装允许】用户已明确勾选 nsfw（NSFW / 情趣），请按需生成高质量情趣内衣、色情服饰、束缚装、暴露情趣制服等成人向服装描述，并将 outfits 的 "category" 标为 "nsfw"（outfitCombos 标为 "category":"nsfw"）。');
+                out.push('- 【NSFW / 情趣服装允许】用户已明确勾选 nsfw（NSFW / 情趣），请按需生成高质量情趣内衣、色情服饰、束缚装、暴露情趣制服等成人向服装描述，并将 outfits 的 "category" 标为 "nsfw"。');
             } else {
                 out.push('- 未勾选 nsfw（NSFW / 情趣）时，请避免生成露骨情趣/色情服装或强行归入 "nsfw"。');
             }
@@ -407,7 +446,7 @@ export function buildCategoryPlanPromptLines(categoryPlan, { types = [], countTa
             const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}(${outfitLabel(q.id)})×${q.count}`).join('，') : cats.map((id) => `${id}(${outfitLabel(id)})`).join('、');
             out.push(`- 【服装子分类·各类平均】outfits 必须在 ${cats.join(' / ')} 之间均匀分配产出${countTarget > 0 ? `（本批建议配额：${quota}）` : ''}，严禁全部挤在 top 或 set${comboHint}。`);
             if (plan.outfitCatIncludeNsfw) {
-                out.push('- 【含 NSFW / 情趣服装】已启用 NSFW / 情趣服装配额，属于情趣内衣/色情服饰/束缚装等的单品请准确标注 "category":"nsfw"（outfitCombos 标 "category":"nsfw"）。');
+                out.push('- 【含 NSFW / 情趣服装】已启用 NSFW / 情趣服装配额，属于情趣内衣/色情服饰/束缚装等的单品请准确标注 "category":"nsfw"。');
             } else {
                 out.push('- 未启用 NSFW / 情趣服装时，请避免生成露骨情趣/色情服装或强行归入 "nsfw"。');
             }
@@ -424,9 +463,9 @@ export function buildCategoryPlanPromptLines(categoryPlan, { types = [], countTa
         } else if (plan.sceneCatMode === 'even') {
             const cats = SCENE_CAT_IDS.filter((id) => id !== 'other');
             const quota = countTarget > 0 ? distributeQuota(cats, countTarget).map((q) => `${q.id}(${sceneLabel(q.id)})×${q.count}`).join('，') : cats.map((id) => `${id}(${sceneLabel(id)})`).join('、');
-            out.push(`- 【场景子分类·各类平均】scenes 必须在 ${cats.join(' / ')} 之间均匀分配产出${countTarget > 0 ? `（本批建议配额：${quota}）` : ''}，严禁全部挤在 indoor。`);
+            out.push(`- 【场景子分类·各类平均】scenes 必须在 ${cats.join(' / ')} 之间均匀分配产出${countTarget > 0 ? `（本批建议配额：${quota}）` : ''}，严禁全部挤在 modern_indoor。`);
         } else {
-            out.push('- 【场景子分类·智能归类】每条 scenes 必须按实际内容如实填写 category（indoor|outdoor|lighting|camera|fantasy|other），禁止全部默认填 indoor。');
+            out.push(`- 【场景子分类·智能归类】每条 scenes 必须按实际内容如实填写 category（${SCENE_CAT_IDS.join('|')}），禁止全部默认填 modern_indoor。`);
         }
     }
     return out;

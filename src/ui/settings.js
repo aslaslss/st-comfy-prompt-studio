@@ -27,7 +27,23 @@ import {
     getSeedBookmarks,
     clearSeedBookmarks,
     setUiState,
+    saveWorkflow,
+    updateActiveProfile,
+    importBuiltinWorkflow,
+    setProfileWorkflowSlot,
+    getDynamicStateSettings,
+    saveDynamicStateSettings,
+    getRpFloatWindowSettings,
+    saveRpFloatWindowSettings,
+    getStoragePolicy,
+    saveStoragePolicy,
+    getWorldWorkspaces,
+    saveWorldWorkspace,
+    deleteWorldWorkspace,
+    getActiveWorldWorkspace,
+    setActiveWorkspaceId,
 } from '../profileManager.js';
+import { BUILTIN_WORKFLOW_TEMPLATES } from '../defaultData.js';
 import {
     sanitizeAllPresetAliases,
     getMeta,
@@ -260,6 +276,33 @@ export const settingsMethods = {
                         <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="workflow-import"><i class="fa-solid fa-file-import"></i>导入 API JSON</button>
                     </div>
                 </div>
+                <div class="cps-settings-row" style="margin-top:8px">
+                    <div class="cps-field cps-field-grow">
+                        <label for="cps-builtin-wf-select">一键加载内置工作流模板</label>
+                        <div class="cps-input-row">
+                            <select id="cps-builtin-wf-select" class="cps-input cps-select">
+                                ${(BUILTIN_WORKFLOW_TEMPLATES || []).map((tpl) => `<option value="${htmlValue(tpl.id)}">${htmlValue(tpl.name)} · ${htmlValue(tpl.description || '')}</option>`).join('')}
+                            </select>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-v25-act="load-builtin-wf"><i class="fa-solid fa-download"></i>导入模板</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="cps-settings-grid cps-settings-grid-2" style="margin-top:8px">
+                    <div class="cps-field">
+                        <label for="cps-slot-inpaint-wf">局部重绘工作流（可选）</label>
+                        <select id="cps-slot-inpaint-wf" class="cps-input cps-select" data-v25-profile-slot="inpaintWorkflowId">
+                            <option value="">使用内置默认局部重绘工作流（自动复用当前档案模型与采样参数）</option>
+                            ${workflowList.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(profile.inpaintWorkflowId || '', item.id)}>${htmlValue(item.name)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="cps-field">
+                        <label for="cps-slot-upscale-wf">修脸 / 高清放大工作流（可选）</label>
+                        <select id="cps-slot-upscale-wf" class="cps-input cps-select" data-v25-profile-slot="upscaleDetailerWorkflowId">
+                            <option value="">未配置（灯箱隐藏修脸/高清按钮）</option>
+                            ${workflowList.map((item) => `<option value="${htmlValue(item.id)}" ${selectedValue(profile.upscaleDetailerWorkflowId || '', item.id)}>${htmlValue(item.name)}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
                 <div class="cps-workflow-status-row">
                     <span class="cps-status" id="cps-workflow-status">正在检查…</span>
                     <span class="cps-meta" id="cps-workflow-dirty"></span>
@@ -272,13 +315,17 @@ export const settingsMethods = {
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-visualize"><i class="fa-solid fa-diagram-project"></i>可视化</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-format"><i class="fa-solid fa-align-left"></i>格式化</button>
                 </div>
-                <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}`;
+                <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}
+            ${this.worldWorkspacesSectionHtml(profileList, workflowList, fixedList)}`;
         const automationPaneHtml = activeTab !== 'automation' ? '' : `
+            ${this.dynamicStateSettingsSectionHtml()}
+            ${this.rpFloatWindowSettingsSectionHtml()}
             ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
             ${this.autoStorySyncSettingsSectionHtml ? this.autoStorySyncSettingsSectionHtml() : ''}
             ${this.dbSyncSettingsSectionHtml ? this.dbSyncSettingsSectionHtml() : ''}
             ${this.engineRulesSectionHtml()}`;
         const storagePaneHtml = activeTab !== 'storage' ? '' : `
+            ${this.storagePolicyV25SectionHtml()}
             ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
                 <div class="cps-storage-summary">
                     <span class="cps-pill">分类 <b id="cps-storage-category-count">${this.categories.length}</b></span>
@@ -317,7 +364,7 @@ export const settingsMethods = {
                     <b>存储边界</b>
                     <p>导出的全量 JSON 可跨浏览器恢复；设置中的翻译 API Key 也会包含在备份里，请妥善保管。卸载扩展不会自动删除 IndexedDB，除非在扩展管理器里执行「Clean extension data」。</p>
                 </div>
-                <div class="cps-meta" style="margin-top:10px;opacity:.75;font-size:12px;">ComfyUI 全能提示词工作台 · v2.0.0 · 零构建原生 ESM</div>`)}`;
+                <div class="cps-meta" style="margin-top:10px;opacity:.75;font-size:12px;">ComfyUI 全能提示词工作台 · v2.5.0 · 零构建原生 ESM</div>`)}`;
         root.innerHTML = `
             <div class="cps-settings-head">
                 <div>
@@ -358,7 +405,162 @@ export const settingsMethods = {
         if (activeTab === 'automation') {
             this.bindEngineRulesEvents(root);
         }
+        this.bindV25SettingsEvents(root);
         this.renderLibraryControls();
+    },
+
+    worldWorkspacesSectionHtml(profileList = []) {
+        const workspaces = getWorldWorkspaces();
+        const active = getActiveWorldWorkspace();
+        return this.settingsSection('world-workspaces', '世界观套件（多画风一键切换）', '将配置档案、工作流与固定提示词打包为世界观套件，可手动一键切换，也可按角色卡关键词自动匹配。', `
+            <div class="cps-v25-ws-list">
+                ${workspaces.length ? workspaces.map((ws) => `
+                    <div class="cps-v25-ws-row ${active?.id === ws.id ? 'is-active' : ''}">
+                        <div class="cps-v25-ws-info">
+                            <b>${htmlValue(ws.name)}</b>
+                            <span class="cps-meta">关键词：${htmlValue((ws.cardKeywords || []).join(', ') || '未设置')}</span>
+                        </div>
+                        <div class="cps-btn-row">
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-v25-act="ws-apply" data-ws-id="${htmlValue(ws.id)}">${active?.id === ws.id ? '已启用' : '切换'}</button>
+                            <button type="button" class="cps-btn cps-btn-danger-outline cps-btn-xs" data-v25-act="ws-delete" data-ws-id="${htmlValue(ws.id)}"><i class="fa-solid fa-trash-can"></i></button>
+                        </div>
+                    </div>`).join('') : '<div class="cps-meta">还没有世界观套件，可在下方新建并将当前配置档案保存为套件。</div>'}
+            </div>
+            <div class="cps-settings-grid cps-settings-grid-3" style="margin-top:10px">
+                <label class="cps-field"><span>套件名称</span><input id="cps-v25-ws-name" class="cps-input cps-input-sm" type="text" placeholder="如：古风仙侠 / 现代写实"></label>
+                <label class="cps-field"><span>绑定配置档案</span><select id="cps-v25-ws-profile" class="cps-input cps-select cps-input-sm">${profileList.map((p) => `<option value="${htmlValue(p.id)}">${htmlValue(p.name)}</option>`).join('')}</select></label>
+                <label class="cps-field"><span>角色卡自动匹配关键词（逗号分隔）</span><input id="cps-v25-ws-keywords" class="cps-input cps-input-sm" type="text" placeholder="如：古风, 仙侠, 修仙"></label>
+            </div>
+            <div class="cps-form-actions cps-form-actions-left" style="margin-top:8px">
+                <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-v25-act="ws-create"><i class="fa-solid fa-plus"></i>保存为世界观套件</button>
+            </div>`);
+    },
+
+    dynamicStateSettingsSectionHtml() {
+        const ds = getDynamicStateSettings();
+        return this.settingsSection('dynamic-state', '角色动态状态叠加（纯开关控制）', '开启后，出图时会自动读取剧情实时快照（情绪/天气时段/战损湿身/生理发情/孕期体型）作为临时修饰词叠加，绝不改写永久角色外貌与衣柜档案；关闭则完全不注入。', `
+            <label class="cps-check"><input type="checkbox" data-v25-ds="enabled" ${checkbox(ds.enabled)}><b>启用动态状态叠加（总开关）</b></label>
+            <div class="cps-settings-grid cps-settings-grid-3" style="margin-top:8px">
+                <label class="cps-check"><input type="checkbox" data-v25-ds="emotion" ${checkbox(ds.emotion !== false)}><span>表情情绪</span></label>
+                <label class="cps-check"><input type="checkbox" data-v25-ds="environment" ${checkbox(ds.environment !== false)}><span>天气时段氛围</span></label>
+                <label class="cps-check"><input type="checkbox" data-v25-ds="damage" ${checkbox(ds.damage !== false)}><span>战损湿身状态</span></label>
+                <label class="cps-check"><input type="checkbox" data-v25-ds="physiology" ${checkbox(ds.physiology !== false)}><span>生理潮红汗湿</span></label>
+                <label class="cps-check"><input type="checkbox" data-v25-ds="pregnancy" ${checkbox(ds.pregnancy !== false)}><span>孕期体型变化</span></label>
+            </div>`);
+    },
+
+    rpFloatWindowSettingsSectionHtml() {
+        const rp = getRpFloatWindowSettings();
+        return this.settingsSection('rp-float', 'RP 悬浮轻窗（默认关闭）', '开启后在酒馆界面边缘提供小巧可拖拽悬浮窗，随时查看最新生成图与一键快捷出图，无需打开完整工作台。', `
+            <label class="cps-check"><input type="checkbox" data-v25-rp="enabled" ${checkbox(rp.enabled)}><b>启用酒馆 RP 悬浮轻窗</b></label>
+            <div class="cps-settings-grid cps-settings-grid-2" style="margin-top:8px">
+                <label class="cps-field"><span>默认停靠位置</span><select class="cps-input cps-select cps-input-sm" data-v25-rp="edge"><option value="right" ${selectedValue(rp.edge || 'right', 'right')}>右侧</option><option value="left" ${selectedValue(rp.edge || 'right', 'left')}>左侧</option></select></label>
+                <label class="cps-field"><span>不透明度 (0.3 – 1.0)</span><input class="cps-input cps-input-sm" type="number" step="0.05" min="0.3" max="1" data-v25-rp="opacity" value="${htmlValue(rp.opacity ?? 0.92)}"></label>
+            </div>`);
+    },
+
+    storagePolicyV25SectionHtml() {
+        const sp = getStoragePolicy();
+        return this.settingsSection('storage-policy-v25', '磁盘落盘、候选图与显存管理', '控制成图是否同步写入酒馆服务器磁盘目录、多图候选抽卡张数，以及出图空闲后的 ComfyUI 显存自动释放策略。', `
+            <div class="cps-settings-grid cps-settings-grid-3">
+                <label class="cps-check"><input type="checkbox" data-v25-storage="persistImagesToDisk" ${checkbox(sp.persistImagesToDisk)}><span>成图同步落盘至酒馆磁盘（/api/images/upload）</span></label>
+                <label class="cps-field"><span>单次抽卡候选张数</span><select class="cps-input cps-select cps-input-sm" data-v25-storage="candidateCount">${[1, 2, 4].map((n) => `<option value="${n}" ${selectedValue(String(sp.candidateCount || 1), String(n))}>${n} 张</option>`).join('')}</select></label>
+                <label class="cps-field"><span>空闲自动释放显存（分钟，0=关闭）</span><input class="cps-input cps-input-sm" type="number" min="0" max="120" step="1" data-v25-storage="autoFreeMemoryIdleMinutes" value="${htmlValue(sp.autoFreeMemoryIdleMinutes ?? 0)}"></label>
+            </div>
+            <div class="cps-form-actions cps-form-actions-left" style="margin-top:8px">
+                <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="free-comfy-vram"><i class="fa-solid fa-broom"></i>🧹 立即释放 ComfyUI 显存</button>
+            </div>`);
+    },
+
+    bindV25SettingsEvents(root) {
+        if (!root || root.dataset.v25Bound === '1') return;
+        root.dataset.v25Bound = '1';
+        root.addEventListener('change', (ev) => {
+            const target = ev.target;
+            if (!target) return;
+            if (target.dataset.v25Ds) {
+                const key = target.dataset.v25Ds;
+                saveDynamicStateSettings({ [key]: Boolean(target.checked) });
+                toast('动态状态叠加设置已保存。', 'info');
+                return;
+            }
+            if (target.dataset.v25Rp) {
+                const key = target.dataset.v25Rp;
+                const val = target.type === 'checkbox' ? Boolean(target.checked) : (target.type === 'number' ? Number(target.value) : target.value);
+                saveRpFloatWindowSettings({ [key]: val });
+                this.renderRpFloatWindow?.();
+                toast('RP 悬浮轻窗设置已更新。', 'info');
+                return;
+            }
+            if (target.dataset.v25Storage) {
+                const key = target.dataset.v25Storage;
+                const val = target.type === 'checkbox' ? Boolean(target.checked) : Number(target.value);
+                saveStoragePolicy({ [key]: val });
+                toast('存储与显存策略已保存。', 'info');
+                return;
+            }
+            if (target.dataset.v25ProfileSlot) {
+                const key = target.dataset.v25ProfileSlot;
+                const wfId = target.value || '';
+                const profile = this.currentProfile();
+                if (profile) {
+                    updateActiveProfile({ [key]: wfId });
+                    const slotKey = key === 'inpaintWorkflowId' ? 'inpaintWorkflow' : (key === 'upscaleDetailerWorkflowId' ? 'upscaleDetailerWorkflow' : '');
+                    if (slotKey) {
+                        const wf = wfId ? getWorkflows()[wfId] : null;
+                        try { setProfileWorkflowSlot(profile.id, slotKey, wf?.json || null, wfId); } catch { /* ignore */ }
+                    }
+                    toast('扩展工作流槽位已更新。', 'success');
+                }
+            }
+        });
+        root.addEventListener('click', (ev) => {
+            const btn = ev.target?.closest?.('[data-v25-act]');
+            if (!btn) return;
+            const act = btn.dataset.v25Act;
+            if (act === 'load-builtin-wf') {
+                const selId = root.querySelector('#cps-builtin-wf-select')?.value;
+                const tpl = (BUILTIN_WORKFLOW_TEMPLATES || []).find((t) => t.id === selId);
+                if (!tpl) return;
+                try {
+                    importBuiltinWorkflow(tpl.id, { assignToActive: true });
+                } catch {
+                    const wf = saveWorkflow({ name: tpl.name, json: JSON.parse(JSON.stringify(tpl.workflow || tpl.json || {})) });
+                    if (wf?.id) updateActiveProfile({ workflowId: wf.id });
+                }
+                this.workflowDirty = false;
+                this.renderSettings();
+                toast(`已导入内置工作流模板「${tpl.name}」并设为当前工作流。`, 'success');
+                return;
+            }
+            if (act === 'ws-create') {
+                const name = String(root.querySelector('#cps-v25-ws-name')?.value || '').trim();
+                if (!name) { toast('请输入世界观套件名称。', 'warning'); return; }
+                const profileId = root.querySelector('#cps-v25-ws-profile')?.value || this.currentProfile()?.id || '';
+                const cardKeywords = String(root.querySelector('#cps-v25-ws-keywords')?.value || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                saveWorldWorkspace({ name, profileId, cardKeywords, boundCards: cardKeywords });
+                this.renderSettings();
+                toast(`已保存世界观套件「${name}」。`, 'success');
+                return;
+            }
+            if (act === 'ws-apply') {
+                const id = btn.dataset.wsId || '';
+                if (id) {
+                    setActiveWorkspaceId(id);
+                    this.applyWorldWorkspace?.(id);
+                    this.renderSettings();
+                }
+                return;
+            }
+            if (act === 'ws-delete') {
+                const id = btn.dataset.wsId || '';
+                if (id) {
+                    deleteWorldWorkspace(id);
+                    this.renderSettings();
+                    toast('已删除世界观套件。', 'info');
+                }
+            }
+        });
     },
 
     async refreshStoragePersistenceUI() {
@@ -384,6 +586,7 @@ export const settingsMethods = {
                         <div class="cps-input-row">
                             <input id="cps-api-url" class="cps-input" type="url" data-bind="connection.apiUrl" data-bind-type="string" value="${htmlValue(this.settings.connection.apiUrl)}" placeholder="http://127.0.0.1:8188">
                             <button type="button" class="cps-btn cps-btn-primary" data-action="connection-refresh"><i class="fa-solid fa-rotate"></i>连接刷新数据</button>
+                            <button type="button" class="cps-btn cps-btn-ghost" data-action="free-comfy-vram" title="调用 ComfyUI /free 接口释放显存并卸载闲置模型">🧹 释放显存</button>
                         </div>
                         <span class="cps-help">直连 ComfyUI 时通常填 http://127.0.0.1:8188；局域网换成对应 IP。</span>
                     </div>

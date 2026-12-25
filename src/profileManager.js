@@ -11,13 +11,17 @@ import {
     DEFAULT_API_PROFILE,
     DEFAULT_CHAT_ILLUSTRATION,
     DEFAULT_CUSTOM_KEYWORDS,
+    DEFAULT_DYNAMIC_STATE,
     DEFAULT_FIXED_PRESET,
     DEFAULT_PROFILE,
     DEFAULT_RANDOM_RULES,
+    DEFAULT_RP_FLOAT_WINDOW,
     DEFAULT_SIZE_PRESETS,
+    DEFAULT_STORAGE_POLICY,
     DEFAULT_TRANSLATION,
+    DEFAULT_WORLD_WORKSPACES,
 } from './defaultData.js';
-import { normalizeWorkflowInput, validateWorkflowJson } from './workflowEngine.js';
+import { normalizeWorkflowInput, validateWorkflowJson, getBuiltinWorkflowTemplate, getBuiltinWorkflowTemplates } from './workflowEngine.js';
 import { normalizeRandomRules } from './randomRules.js';
 
 export const MODULE_NAME = 'st-comfy-prompt-studio';
@@ -149,6 +153,11 @@ function normalizeProfile(input, fallbackName = '新配置档案') {
         loras: [],
         fixLoraSyntax: true,
         fallbackPromptLoras: true,
+        // v2.5.0 optional workflow slots (null = hidden / built-in default for inpaint)
+        inpaintWorkflowId: '',
+        upscaleDetailerWorkflowId: '',
+        inpaintWorkflow: null,
+        upscaleDetailerWorkflow: null,
         updatedAt: '',
     };
     if (!isPlainObject(input)) {
@@ -182,7 +191,24 @@ function normalizeProfile(input, fallbackName = '新配置档案') {
         : [];
     profile.fixLoraSyntax = source.fixLoraSyntax !== false;
     profile.fallbackPromptLoras = source.fallbackPromptLoras !== false;
+    profile.inpaintWorkflowId = typeof source.inpaintWorkflowId === 'string' ? source.inpaintWorkflowId : '';
+    profile.upscaleDetailerWorkflowId = typeof source.upscaleDetailerWorkflowId === 'string' ? source.upscaleDetailerWorkflowId : '';
+    profile.inpaintWorkflow = normalizeOptionalWorkflowSlot(source.inpaintWorkflow);
+    profile.upscaleDetailerWorkflow = normalizeOptionalWorkflowSlot(source.upscaleDetailerWorkflow);
     return profile;
+}
+
+/** Normalizes an optional workflow slot value (object / JSON string); invalid → null. */
+export function normalizeOptionalWorkflowSlot(value) {
+    if (value === null || value === undefined || value === '') return null;
+    if (isPlainObject(value) && value.disabled === true) return null;
+    try {
+        const validation = validateWorkflowJson(typeof value === 'string' ? value : value?.workflow ?? value, { allowUiFormat: false });
+        if (!validation.ok) return null;
+        return validation.workflow;
+    } catch {
+        return null;
+    }
 }
 
 export function normalizeLora(input) {
@@ -279,13 +305,13 @@ export function normalizeExtractPrefs(input) {
         else manualTagLimit = Math.max(40, Math.min(20000, Math.round(rawManualTagLimit)));
     }
     const allowedCatModes = ['auto', 'even', 'custom'];
-    const allowedPoseCats = ['expression', 'daily', 'intimate', 'nsfw', 'duo', 'other'];
+    const allowedPoseCats = ['expression', 'daily', 'ancient_action', 'intimate', 'nsfw', 'fetish', 'other'];
     const allowedOutfitCats = ['set', 'top', 'bottom', 'dress', 'outerwear', 'underwear', 'footwear', 'accessory', 'nsfw'];
     const allowedCharRaces = ['east_asian', 'western', 'mixed_exotic', 'kemonomimi', 'monster_nonhuman', 'fantasy_elf', 'cyber_mecha', 'other'];
-    const allowedSceneCats = ['indoor', 'outdoor', 'lighting', 'camera', 'fantasy', 'other'];
+    const allowedSceneCats = ['modern_indoor', 'modern_outdoor', 'ancient', 'fantasy', 'intimate', 'lighting', 'other'];
     const poseCatMode = allowedCatModes.includes(source.poseCatMode) ? source.poseCatMode : 'auto';
     const poseCatIncludeNsfw = source.poseCatIncludeNsfw === true;
-    const rawPoseCustom = cleanList(source.poseCustomCats).filter((c) => allowedPoseCats.includes(c));
+    const rawPoseCustom = cleanList(source.poseCustomCats).map((c) => (c === 'duo' ? 'intimate' : c)).filter((c) => allowedPoseCats.includes(c));
     const poseCustomCats = rawPoseCustom.length ? rawPoseCustom : ['expression', 'daily', 'intimate'];
     const outfitCatMode = allowedCatModes.includes(source.outfitCatMode) ? source.outfitCatMode : 'auto';
     const outfitCatIncludeNsfw = source.outfitCatIncludeNsfw === true;
@@ -295,10 +321,10 @@ export function normalizeExtractPrefs(input) {
     const charExcludeNonhuman = source.charExcludeNonhuman === true;
     const rawCharCustomRaces = cleanList(source.charCustomRaces).filter((c) => allowedCharRaces.includes(c));
     const charCustomRaces = rawCharCustomRaces.length ? rawCharCustomRaces : ['east_asian', 'western', 'mixed_exotic'];
-    const allowedPoseScopes = ['all', 'solo', 'multi'];
+    const allowedPoseScopes = ['all', 'solo', 'duo', 'multi'];
     const poseActorScopeFilter = allowedPoseScopes.includes(source.poseActorScopeFilter) ? source.poseActorScopeFilter : 'all';
     const sceneCatMode = allowedCatModes.includes(source.sceneCatMode) ? source.sceneCatMode : 'auto';
-    const rawSceneCustom = cleanList(source.sceneCustomCats).filter((c) => allowedSceneCats.includes(c));
+    const rawSceneCustom = cleanList(source.sceneCustomCats).map((c) => ({ indoor: 'modern_indoor', outdoor: 'modern_outdoor', camera: 'lighting' }[c] || c)).filter((c) => allowedSceneCats.includes(c));
     const sceneCustomCats = rawSceneCustom.length ? rawSceneCustom : ['indoor', 'outdoor', 'lighting', 'fantasy'];
     const allowedJailbreakPresets = ['standard_nsfw', 'strong_override', 'custom'];
     const jailbreakEnabled = source.jailbreakEnabled !== false;
@@ -990,10 +1016,89 @@ function buildDefaultSettings() {
         dbSync: normalizeDbSyncSettings(null),
         autoCoverConfig: defaultAutoCoverConfig(),
         engineRules: defaultEngineRules(),
+        dynamicState: deepClone(DEFAULT_DYNAMIC_STATE || {}),
+        worldWorkspaces: deepClone(DEFAULT_WORLD_WORKSPACES || []),
+        activeWorkspaceId: '',
+        rpFloatWindow: deepClone(DEFAULT_RP_FLOAT_WINDOW || {}),
+        storage: deepClone(DEFAULT_STORAGE_POLICY || {}),
         draft: {
             text: '',
         },
     };
+}
+
+/* -------------------------------------------------------------------------- */
+/* v2.5.0 settings normalizers: dynamic state / world workspaces / RP window   */
+/* -------------------------------------------------------------------------- */
+
+export function normalizeDynamicStateSettings(input) {
+    const src = isPlainObject(input) ? input : {};
+    const base = DEFAULT_DYNAMIC_STATE || {};
+    return {
+        enabled: src.enabled === true,
+        emotion: src.emotion !== false,
+        environment: src.environment !== false,
+        damage: src.damage !== false,
+        physiology: src.physiology !== false,
+        pregnancy: src.pregnancy !== false,
+        chatFallback: src.chatFallback !== false,
+    };
+}
+
+export function normalizeRpFloatWindowSettings(input) {
+    const src = isPlainObject(input) ? input : {};
+    return {
+        enabled: src.enabled === true,
+        collapsed: src.collapsed === true,
+        position: src.position === 'left' ? 'left' : 'right',
+    };
+}
+
+export function normalizeStoragePolicy(input) {
+    const src = isPlainObject(input) ? input : {};
+    const idleRaw = src.autoFreeMemoryIdleMinutes !== undefined ? src.autoFreeMemoryIdleMinutes : src.idleFreeVramMinutes;
+    const idle = Number(idleRaw);
+    const cand = Number(src.candidateCount);
+    const persist = src.persistImagesToDisk !== undefined ? src.persistImagesToDisk === true : src.saveImagesToDisk === true;
+    return {
+        persistImagesToDisk: persist,
+        autoFreeMemoryIdleMinutes: Number.isFinite(idle) ? Math.max(0, Math.min(240, Math.round(idle))) : 0,
+        candidateCount: [1, 2, 4, 6].includes(Math.round(cand)) ? Math.round(cand) : 1,
+    };
+}
+
+export function normalizeWorldWorkspaces(input) {
+    const list = Array.isArray(input) && input.length ? input : deepClone(DEFAULT_WORLD_WORKSPACES || []);
+    const seen = new Set();
+    const out = [];
+    for (const raw of list) {
+        if (!isPlainObject(raw)) continue;
+        const id = String(raw.id || makeId('world')).trim() || makeId('world');
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const name = String(raw.name || '自定义世界观').trim() || '自定义世界观';
+        const allowedThemes = ['modern', 'ancient', 'fantasy', 'scifi', 'campus', 'fanwork', 'other', 'all'];
+        const theme = allowedThemes.includes(raw.worldTheme) ? raw.worldTheme : 'other';
+        const allowedStyles = ['moss', 'tag', 'anima', 'nai'];
+        out.push({
+            id,
+            name,
+            builtin: raw.builtin === true,
+            worldTheme: theme === 'all' ? 'other' : theme,
+            dailyProfileId: String(raw.dailyProfileId || ''),
+            nsfwProfileId: String(raw.nsfwProfileId || ''),
+            promptStyle: allowedStyles.includes(raw.promptStyle) ? raw.promptStyle : 'moss',
+            boundCards: Array.isArray(raw.boundCards) ? Array.from(new Set(raw.boundCards.map((x) => String(x || '').trim()).filter(Boolean))) : [],
+            updatedAt: raw.updatedAt || nowIso(),
+        });
+    }
+    // Always keep the 4 built-in presets available, while preserving user edits to them.
+    for (const builtin of DEFAULT_WORLD_WORKSPACES || []) {
+        if (!out.some((item) => item.id === builtin.id)) {
+            out.push({ ...deepClone(builtin), updatedAt: nowIso() });
+        }
+    }
+    return out;
 }
 
 function saveContextSettings() {
@@ -1122,6 +1227,11 @@ export function initSettings({ force = false } = {}) {
     merged.dbSync = normalizeDbSyncSettings(current?.dbSync ?? merged.dbSync);
     merged.autoCoverConfig = normalizeAutoCoverConfig(current?.autoCoverConfig ?? merged.autoCoverConfig);
     merged.engineRules = normalizeEngineRules(current?.engineRules ?? merged.engineRules);
+    merged.dynamicState = normalizeDynamicStateSettings(current?.dynamicState ?? merged.dynamicState);
+    merged.worldWorkspaces = normalizeWorldWorkspaces(current?.worldWorkspaces ?? merged.worldWorkspaces);
+    merged.rpFloatWindow = normalizeRpFloatWindowSettings(current?.rpFloatWindow ?? merged.rpFloatWindow);
+    merged.storage = normalizeStoragePolicy(current?.storage ?? merged.storage);
+    if (typeof merged.activeWorkspaceId !== 'string') merged.activeWorkspaceId = '';
     if (isPlainObject(merged.ui)) {
         merged.ui.seedMode = normalizeSeedMode(current?.ui?.seedMode ?? merged.ui.seedMode, Boolean(current?.ui?.lockLastSeed ?? merged.ui.lockLastSeed));
         merged.ui.lockLastSeed = merged.ui.seedMode === 'lock_last';
@@ -2191,6 +2301,10 @@ export function replaceSettings(nextSettings) {
     settings.dbSync = normalizeDbSyncSettings(nextSettings?.dbSync ?? settings.dbSync);
     settings.engineRules = normalizeEngineRules(nextSettings?.engineRules ?? settings.engineRules);
     settings.autoCoverConfig = normalizeAutoCoverConfig(nextSettings?.autoCoverConfig ?? settings.autoCoverConfig);
+    settings.dynamicState = normalizeDynamicStateSettings(nextSettings?.dynamicState ?? settings.dynamicState);
+    settings.worldWorkspaces = normalizeWorldWorkspaces(nextSettings?.worldWorkspaces ?? settings.worldWorkspaces);
+    settings.rpFloatWindow = normalizeRpFloatWindowSettings(nextSettings?.rpFloatWindow ?? settings.rpFloatWindow);
+    settings.storage = normalizeStoragePolicy(nextSettings?.storage ?? settings.storage);
     if (isPlainObject(settings.ui)) {
         const srcUi = isPlainObject(nextSettings?.ui) ? nextSettings.ui : settings.ui;
         settings.ui.seedMode = normalizeSeedMode(srcUi.seedMode ?? settings.ui.seedMode, Boolean(srcUi.lockLastSeed ?? settings.ui.lockLastSeed));
@@ -2220,6 +2334,154 @@ export function replaceSettings(nextSettings) {
     initialized = true;
     notifySettingsChange('restore');
     return settings;
+}
+
+/* -------------------------------------------------------------------------- */
+/* v2.5.0: dynamic state / world workspaces / RP float / storage / workflow slots */
+/* -------------------------------------------------------------------------- */
+
+export function getDynamicStateSettings() {
+    const settings = getSettings();
+    settings.dynamicState = normalizeDynamicStateSettings(settings.dynamicState);
+    return settings.dynamicState;
+}
+
+export function saveDynamicStateSettings(patch = {}) {
+    const settings = getSettings();
+    settings.dynamicState = normalizeDynamicStateSettings({ ...settings.dynamicState, ...(isPlainObject(patch) ? patch : {}) });
+    if (patch && patch.enabled !== undefined) settings.dynamicState.enabled = patch.enabled === true;
+    saveSettingsSoon();
+    notifySettingsChange('dynamic-state');
+    return settings.dynamicState;
+}
+
+export function getRpFloatWindowSettings() {
+    const settings = getSettings();
+    settings.rpFloatWindow = normalizeRpFloatWindowSettings(settings.rpFloatWindow);
+    return settings.rpFloatWindow;
+}
+
+export function saveRpFloatWindowSettings(patch = {}) {
+    const settings = getSettings();
+    settings.rpFloatWindow = normalizeRpFloatWindowSettings({ ...settings.rpFloatWindow, ...(isPlainObject(patch) ? patch : {}) });
+    saveSettingsSoon();
+    notifySettingsChange('rp-float-window');
+    return settings.rpFloatWindow;
+}
+
+export function getStoragePolicy() {
+    const settings = getSettings();
+    settings.storage = normalizeStoragePolicy(settings.storage);
+    return settings.storage;
+}
+
+export function saveStoragePolicy(patch = {}) {
+    const settings = getSettings();
+    settings.storage = normalizeStoragePolicy({ ...settings.storage, ...(isPlainObject(patch) ? patch : {}) });
+    saveSettingsSoon();
+    notifySettingsChange('storage-policy');
+    return settings.storage;
+}
+
+export function getWorldWorkspaces() {
+    const settings = getSettings();
+    settings.worldWorkspaces = normalizeWorldWorkspaces(settings.worldWorkspaces);
+    return settings.worldWorkspaces;
+}
+
+export function saveWorldWorkspace(input = {}) {
+    const settings = getSettings();
+    const list = normalizeWorldWorkspaces(settings.worldWorkspaces);
+    const raw = isPlainObject(input) ? input : {};
+    const id = String(raw.id || '').trim() || makeId('world');
+    const existingIdx = list.findIndex((item) => item.id === id);
+    const record = normalizeWorldWorkspaces([{
+        ...(existingIdx >= 0 ? list[existingIdx] : {}),
+        ...raw,
+        id,
+    }]).find((item) => item.id === id);
+    if (existingIdx >= 0) list[existingIdx] = record;
+    else list.push(record);
+    settings.worldWorkspaces = normalizeWorldWorkspaces(list);
+    saveSettingsSoon();
+    notifySettingsChange('world-workspace-save');
+    return record;
+}
+
+export function deleteWorldWorkspace(id) {
+    const settings = getSettings();
+    const key = String(id || '').trim();
+    const target = (settings.worldWorkspaces || []).find((item) => item.id === key);
+    if (!target) throw new Error('找不到这个世界观套件。');
+    if (target.builtin) throw new Error('内置世界观套件不可删除，可直接修改其绑定。');
+    settings.worldWorkspaces = settings.worldWorkspaces.filter((item) => item.id !== key);
+    if (settings.activeWorkspaceId === key) settings.activeWorkspaceId = '';
+    saveSettingsSoon();
+    notifySettingsChange('world-workspace-delete');
+    return true;
+}
+
+export function getActiveWorldWorkspace() {
+    const settings = getSettings();
+    const list = getWorldWorkspaces();
+    return list.find((item) => item.id === settings.activeWorkspaceId) || null;
+}
+
+/** Finds the workspace bound to a SillyTavern card key / avatar / card name. */
+export function findWorkspaceByCard({ cardKey = '', avatar = '', name = '' } = {}) {
+    const keys = [cardKey, cardKey ? String(cardKey).replace(/^card:|^group:/i, '') : '', avatar, name]
+        .map((x) => String(x || '').trim().toLowerCase())
+        .filter(Boolean);
+    if (!keys.length) return null;
+    const list = getWorldWorkspaces();
+    return list.find((ws) => (ws.boundCards || []).some((bound) => {
+        const b = String(bound || '').trim().toLowerCase();
+        return b && keys.some((k) => k === b || k.endsWith(`:${b}`) || b.endsWith(`:${k}`));
+    })) || null;
+}
+
+export function setActiveWorkspaceId(id = '') {
+    const settings = getSettings();
+    settings.activeWorkspaceId = String(id || '').trim();
+    saveSettingsSoon();
+    return settings.activeWorkspaceId;
+}
+
+export function getBuiltinWorkflows() {
+    return getBuiltinWorkflowTemplates();
+}
+
+/** Imports a built-in workflow template (default-identity / default-inpaint) as a new workflow preset. */
+export function importBuiltinWorkflow(templateId = 'default-identity', { name = '', assignToActive = true } = {}) {
+    const tpl = getBuiltinWorkflowTemplate(templateId);
+    if (!tpl) throw new Error('找不到内置工作流模板。');
+    return createWorkflow(name || tpl.name, tpl.workflow, { assignToActive });
+}
+
+/** Sets or clears one optional workflow slot on a profile (inpaintWorkflow / upscaleDetailerWorkflow). */
+export function setProfileWorkflowSlot(profileId, slot, json = null, workflowId = undefined) {
+    const settings = getSettings();
+    const key = String(slot || '').trim();
+    if (!['inpaintWorkflow', 'upscaleDetailerWorkflow'].includes(key)) {
+        throw new Error('未知的工作流槽位：' + slot);
+    }
+    const idKey = `${key}Id`;
+    const profile = settings.profiles[String(profileId || settings.activeProfileId)];
+    if (!profile) throw new Error('找不到这个配置档案。');
+    if (json === null || json === undefined || json === '') {
+        profile[key] = null;
+        profile[idKey] = '';
+    } else {
+        const validation = validateWorkflowJson(json, { allowUiFormat: false });
+        if (!validation.ok) throw new Error(validation.error);
+        profile[key] = validation.workflow;
+        if (typeof workflowId === 'string') {
+            profile[idKey] = workflowId;
+        }
+    }
+    saveSettingsSoon();
+    notifySettingsChange('profile-workflow-slot');
+    return profile[key];
 }
 
 export function clearSettings() {

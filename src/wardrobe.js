@@ -53,16 +53,202 @@ export const CHARACTER_SOURCE_TYPES = Object.freeze([
 ]);
 
 export const CHARACTER_RACE_CATEGORIES = Object.freeze([
-    { id: 'east_asian', label: '东亚 / 国风日韩', short: '东亚', hint: '东亚面孔、国风、日韩系角色' },
-    { id: 'western', label: '欧美 / 西洋', short: '欧美', hint: '欧美西洋面孔、金发碧眼等' },
-    { id: 'mixed_exotic', label: '混血 / 异域', short: '混血', hint: '混血儿、异域风情、西域角色' },
-    { id: 'kemonomimi', label: '兽耳 / 亚人', short: '兽耳', hint: '兽耳、尾巴、猫娘狐娘等亚人' },
-    { id: 'monster_nonhuman', label: '异种 / 魔物娘', short: '异种', hint: '魔物娘、蛇女、人鱼、半人马等' },
-    { id: 'fantasy_elf', label: '奇幻种族', short: '奇幻', hint: '精灵、矮人、兽人、龙裔、天使等' },
-    { id: 'cyber_mecha', label: '机械 / 赛博', short: '赛博', hint: '机娘、仿生人、义体与赛博改造' },
-    { id: 'other', label: '其他 / 通用', short: '其他', hint: '未归类或通用人类角色' },
+    { id: 'east_asian', label: '东亚', short: '东亚', hint: '东亚面孔、国风日韩系角色' },
+    { id: 'western', label: '欧美', short: '欧美', hint: '欧美西洋面孔、金发碧眼等' },
+    { id: 'mixed_exotic', label: '混血·异域', short: '混血', hint: '混血儿、异域风情、西域角色' },
+    { id: 'kemonomimi', label: '兽耳·亚人', short: '兽耳', hint: '兽耳、尾巴、猫耳狐耳等亚人' },
+    { id: 'fantasy_elf', label: '精灵·神魔', short: '精灵', hint: '精灵、矮人、龙裔、天使、神魔等' },
+    { id: 'monster_nonhuman', label: '异种·非人', short: '异种', hint: '魔物娘、蛇女、人鱼、半人马等' },
+    { id: 'cyber_mecha', label: '机娘·赛博体', short: '赛博', hint: '机娘、仿生人、义体与赛博改造' },
+    { id: 'other', label: '其他', short: '其他', hint: '未归类或通用人类角色' },
 ]);
 export const CHARACTER_NONHUMAN_RACE_IDS = Object.freeze(['kemonomimi', 'monster_nonhuman', 'fantasy_elf', 'cyber_mecha']);
+
+/* -------------------------------------------------------------------------- */
+/* v2.5.0 统一正交分类体系：题材世界观 / 服装题材 / 服装搭配 / 完整搭配           */
+/* -------------------------------------------------------------------------- */
+
+export const CHARACTER_WORLD_THEMES = Object.freeze([
+    { id: 'modern', label: '现代都市', short: '现代' },
+    { id: 'ancient', label: '古风·仙侠', short: '古风' },
+    { id: 'fantasy', label: '西幻·奇幻', short: '西幻' },
+    { id: 'scifi', label: '科幻·赛博', short: '科幻' },
+    { id: 'campus', label: '校园·职场', short: '校园' },
+    { id: 'fanwork', label: '同人', short: '同人' },
+    { id: 'other', label: '其他', short: '其他' },
+]);
+export const CHARACTER_WORLD_THEME_IDS = Object.freeze(CHARACTER_WORLD_THEMES.map((item) => item.id));
+
+export function normalizeCharacterWorldTheme(value, fallback = 'other') {
+    const id = String(value || '').trim().toLowerCase();
+    if (id === 'anime' || id === 'xianxia' || id === 'wuxia' || id === 'guofeng') return 'ancient';
+    if (id === 'cyberpunk' || id === 'science_fiction' || id === 'sci_fi') return 'scifi';
+    if (id === 'school' || id === 'work' || id === 'office') return 'campus';
+    if (id === 'european' || id === 'medieval') return 'fantasy';
+    if (CHARACTER_WORLD_THEME_IDS.includes(id)) return id;
+    const fb = String(fallback || '').trim().toLowerCase();
+    return CHARACTER_WORLD_THEME_IDS.includes(fb) ? fb : 'other';
+}
+
+export function inferCharacterWorldTheme(item = {}) {
+    const explicit = normalizeCharacterWorldTheme(item?.worldTheme, '');
+    if (explicit && explicit !== 'other') return explicit;
+    if (item?.fanwork) return 'fanwork';
+    const text = [item?.name, item?.appearance, item?.summary, item?.dbZhAppearance, item?.sourceName, ...(Array.isArray(item?.aliases) ? item.aliases : [])]
+        .filter(Boolean).join(' ').toLowerCase();
+    if (!text.trim()) return 'other';
+    if (/(cyberpunk|sci-?fi|mecha|android|robot|neon|spaceship|hologram|nanotech|赛博|科幻|机甲|未来|星际|仿生|义体)/.test(text)) return 'scifi';
+    if (/(xianxia|wuxia|hanfu|qipao|cheongsam|kimono|hanbok|ancient china|immortal|taoist|仙侠|武侠|古风|汉服|旗袍|修仙|宗门|仙尊|剑修)/.test(text)) return 'ancient';
+    if (/(elf|dragon|knight|wizard|witch|magic|castle|fairy|dwarf|orc|demon|angel|fantasy|精灵|魔法|骑士|龙裔|城堡|西幻|奇幻|法师)/.test(text)) return 'fantasy';
+    if (/(school uniform|sailor uniform|student|classroom|campus|office lady|salaryman|blazer|校园|校服|学生|教室|职场|白领|社畜)/.test(text)) return 'campus';
+    if (/(modern|streetwear|hoodie|jeans|t-shirt|sneaker|city|都市|现代|街头|卫衣|牛仔|T恤)/.test(text)) return 'modern';
+    return 'other';
+}
+
+export const OUTFIT_STYLE_THEMES = Object.freeze([
+    { id: 'modern', label: '现代日常', short: '现代' },
+    { id: 'ancient', label: '古风·仙侠', short: '古风' },
+    { id: 'uniform', label: '校园·制服', short: '制服' },
+    { id: 'formal', label: '礼服·华服', short: '礼服' },
+    { id: 'fantasy', label: '西幻·战甲', short: '西幻' },
+    { id: 'scifi', label: '科幻·赛博', short: '科幻' },
+    { id: 'casual', label: '居家·泳装', short: '居家' },
+    { id: 'nsfw', label: '情趣·涩涩', short: '情趣' },
+    { id: 'other', label: '其他', short: '其他' },
+]);
+export const OUTFIT_STYLE_THEME_IDS = Object.freeze(OUTFIT_STYLE_THEMES.map((item) => item.id));
+
+export function normalizeOutfitStyleTheme(value, fallback = '') {
+    const id = String(value || '').trim().toLowerCase();
+    const aliases = { regular: 'modern', daily: 'modern', tangzhuang: 'ancient', chinese: 'ancient', school: 'uniform', battle: 'fantasy', armor: 'fantasy', home: 'casual', swim: 'casual', sexy: 'nsfw', erotic: 'nsfw', underwear: 'nsfw' };
+    const mapped = aliases[id] || id;
+    if (OUTFIT_STYLE_THEME_IDS.includes(mapped)) return mapped;
+    const fb = String(fallback || '').trim().toLowerCase();
+    return OUTFIT_STYLE_THEME_IDS.includes(fb) ? fb : '';
+}
+
+export function inferOutfitStyleTheme(item = {}) {
+    const explicit = normalizeOutfitStyleTheme(item?.styleTheme, '');
+    if (explicit) return explicit;
+    const category = String(item?.category || '').trim().toLowerCase();
+    const text = [item?.name, item?.prompt, item?.note, ...(Array.isArray(item?.aliases) ? item.aliases : [])].filter(Boolean).join(' ').toLowerCase();
+    if (category === 'nsfw' || /(erotic|lingerie|crotchless|bondage|bdsm|sexy|lingerie|情趣|涩涩|色情|开裆|束缚|内衣)/.test(text)) return 'nsfw';
+    if (/(cyberpunk|sci-?fi|plugsuit|bodysuit|mecha|neon|exo-?suit|techwear|赛博|科幻|机甲|机能|战斗服|太空服)/.test(text)) return 'scifi';
+    if (/(hanfu|qipao|cheongsam|kimono|yukata|hanbok|wuxia|xianxia|ancient chinese|chinese clothes|古风|汉服|旗袍|仙侠|武侠|古装|罗裙|襦裙|马面裙)/.test(text)) return 'ancient';
+    if (/(armor|armour|knight|battle suit|plate|chainmail|cloak|cape|mage robe|战甲|铠甲|骑士|法师|披风|盔甲)/.test(text)) return 'fantasy';
+    if (/(uniform|school uniform|sailor|serafuku|jk|制服|校服|水手服|工作服|军装|职业装)/.test(text)) return 'uniform';
+    if (/(wedding dress|evening gown|gown|tuxedo|formal|礼服|婚纱|晚礼服|华服|西装礼服)/.test(text)) return 'formal';
+    if (/(bikini|swimsuit|pajamas|nightgown|lingerie|homewear|loungewear|sleepwear|泳装|泳衣|睡衣|家居服|睡裙|比基尼)/.test(text)) return 'casual';
+    return 'modern';
+}
+
+export const OUTFIT_COMBO_CATEGORIES = Object.freeze([
+    { id: 'modern', label: '现代常服', group: 'regular' },
+    { id: 'ancient', label: '古风·仙侠', group: 'regular' },
+    { id: 'uniform', label: '校园·制服', group: 'regular' },
+    { id: 'office', label: '职场·OL', group: 'regular' },
+    { id: 'formal', label: '礼服·华服', group: 'regular' },
+    { id: 'casual', label: '居家·泳装', group: 'regular' },
+    { id: 'fantasy', label: '奇幻·战甲', group: 'regular' },
+    { id: 'lingerie', label: '情趣·内衣', group: 'nsfw' },
+    { id: 'bondage', label: '情趣·缚具/露出', group: 'nsfw' },
+    { id: 'damaged', label: '战损·凌乱', group: 'nsfw' },
+]);
+export const OUTFIT_COMBO_CATEGORY_IDS = Object.freeze(OUTFIT_COMBO_CATEGORIES.map((item) => item.id));
+export const OUTFIT_COMBO_NSFW_IDS = Object.freeze(OUTFIT_COMBO_CATEGORIES.filter((item) => item.group === 'nsfw').map((item) => item.id));
+export const OUTFIT_COMBO_LEGACY_MAP = Object.freeze({ regular: 'modern', nsfw: 'lingerie' });
+
+export function normalizeOutfitComboCategory(value, fallback = '') {
+    const raw = String(value || '').trim().toLowerCase();
+    const mapped = OUTFIT_COMBO_LEGACY_MAP[raw] || raw;
+    if (OUTFIT_COMBO_CATEGORY_IDS.includes(mapped)) return mapped;
+    const fb = String(fallback || '').trim().toLowerCase();
+    if (OUTFIT_COMBO_CATEGORY_IDS.includes(fb)) return fb;
+    return '';
+}
+
+export function inferOutfitComboCategory(item = {}) {
+    const explicit = normalizeOutfitComboCategory(item?.category, '');
+    if (explicit) return explicit;
+    const text = [item?.name, item?.prompt, item?.note, ...(item?.items || []).map((x) => (typeof x === 'string' ? x : `${x?.text || ''} ${x?.name || ''}`)), ...(Array.isArray(item?.aliases) ? item.aliases : [])]
+        .filter(Boolean).join(' ').toLowerCase();
+    if (/(bondage|bdsm|shibari|rope|bound|leash|collar|exposed|see-through|约束|束缚|捆绑|缚具|露出|牵引|项圈)/.test(text)) return 'bondage';
+    if (/(torn|ripped|damaged|battle damaged|disheveled|messy|bloodstain|战损|破损|撕裂|凌乱|狼狈|伤痕)/.test(text)) return 'damaged';
+    if (/(lingerie|crotchless|garter|erotic|sexy|micro bikini|情趣|内衣|开裆|乳贴|丝袜情趣)/.test(text)) return 'lingerie';
+    if (/(armor|knight|mage|wizard|cloak|cape|fantasy|dragon|战甲|铠甲|骑士|法师|奇幻|魔法|披风)/.test(text)) return 'fantasy';
+    if (/(hanfu|qipao|cheongsam|kimono|hanbok|xianxia|wuxia|ancient|古风|汉服|旗袍|仙侠|武侠|古装|襦裙)/.test(text)) return 'ancient';
+    if (/(office lady|office|blazer|business suit|pencil skirt|职场|职业装|OL|西装裙|通勤)/.test(text)) return 'office';
+    if (/(gown|evening dress|wedding|tuxedo|formal|礼服|婚纱|晚礼服|华服)/.test(text)) return 'formal';
+    if (/(uniform|school|sailor|serafuku|制服|校服|水手服)/.test(text)) return 'uniform';
+    if (/(pajamas|loungewear|homewear|swimsuit|bikini|sleepwear|居家|睡衣|泳装|比基尼|家居)/.test(text)) return 'casual';
+    if (/(modern|casual|street|hoodie|jeans|t-shirt|现代|日常|街头|卫衣|牛仔)/.test(text)) return 'modern';
+    return 'modern';
+}
+
+export const FULL_COMBO_CATEGORIES = Object.freeze([
+    { id: 'modern', label: '现代日常' },
+    { id: 'ancient', label: '古风·仙侠' },
+    { id: 'uniform', label: '校园·制服' },
+    { id: 'fantasy', label: '西幻·奇幻' },
+    { id: 'romantic', label: '浪漫约会' },
+    { id: 'nsfw', label: '亲密·NSFW' },
+    { id: 'fetish', label: '特殊情趣' },
+    { id: 'other', label: '其他' },
+]);
+export const FULL_COMBO_CATEGORY_IDS = Object.freeze(FULL_COMBO_CATEGORIES.map((item) => item.id));
+
+export const PARTICIPANT_SCOPES = Object.freeze([
+    { id: 'solo', label: '单人' },
+    { id: 'duo', label: '双人' },
+    { id: 'multi', label: '多人' },
+]);
+export const PARTICIPANT_SCOPE_IDS = Object.freeze(PARTICIPANT_SCOPES.map((item) => item.id));
+
+export function normalizeParticipantScope(value, fallback = 'solo') {
+    const id = String(value || '').trim().toLowerCase();
+    if (id === 'single' || id === '1') return 'solo';
+    if (id === 'pair' || id === 'couple' || id === 'two' || id === '2') return 'duo';
+    if (id === 'group' || id === '3p' || id === 'multi' || id === '3+') return 'multi';
+    if (PARTICIPANT_SCOPE_IDS.includes(id)) return id;
+    const fb = String(fallback || '').trim().toLowerCase();
+    return PARTICIPANT_SCOPE_IDS.includes(fb) ? fb : 'solo';
+}
+
+export function inferParticipantScope(input = '') {
+    const obj = typeof input === 'object' && input ? input : { text: String(input || '') };
+    const explicit = obj.participantScope || obj.actorScope || '';
+    if (PARTICIPANT_SCOPE_IDS.includes(String(explicit).toLowerCase())) {
+        const ex = String(explicit).toLowerCase();
+        // Legacy actorScope only knows solo/multi; explicit participantScope wins.
+        if (obj.participantScope) return ex;
+        if (ex === 'solo') return 'solo';
+    }
+    const text = [obj.name, obj.text, obj.prompt, obj.scene, ...(Array.isArray(obj.aliases) ? obj.aliases : [])].filter(Boolean).join(' ').toLowerCase();
+    if (/(3p|4p|threesome|foursome|gangbang|orgy|multi|multiple|group|crowd|群|多人|后宫|3 人|3人|四人|多人同框)/.test(text)) return 'multi';
+    if (/(2girls|2boys|1boy\s*1girl|couple|two people|two girls|duo|pair|双人|情侣|两人|二人|彼此|互相|拥抱|接吻|亲吻|牵手|依偎|合影|合照)/.test(text)) return 'duo';
+    return normalizeParticipantScope(obj.participantScope || obj.actorScope, 'solo');
+}
+
+export function inferFullComboCategory(item = {}) {
+    const explicit = String(item?.category || '').trim().toLowerCase();
+    if (FULL_COMBO_CATEGORY_IDS.includes(explicit)) return explicit;
+    const text = [item?.name, item?.prompt, ...(item?.aliases || []), item?.outfitSlot?.text, ...(item?.outfitSlot?.names || []), item?.poseSlot?.text, item?.sceneSlot?.text].filter(Boolean).join(' ').toLowerCase();
+    if (/(fetish|bondage|bdsm|shibari|束缚|捆绑|调教|缚具|露出)/.test(text)) return 'fetish';
+    if (/(nsfw|nude|naked|erotic|lingerie|sex|情趣|涩涩|色情|裸|内衣|亲密)/.test(text)) return 'nsfw';
+    if (/(date|romantic|valentine|dinner|flower|rose|festival|约会|浪漫|约会|情人节|烛光|告白)/.test(text)) return 'romantic';
+    if (/(hanfu|xianxia|wuxia|ancient|qipao|kimono|古风|汉服|仙侠|武侠|古装)/.test(text)) return 'ancient';
+    if (/(armor|knight|dragon|magic|castle|fantasy|战甲|骑士|奇幻|魔法|城堡|龙)/.test(text)) return 'fantasy';
+    if (/(school uniform|uniform|classroom|sailor|campus|校服|制服|校园|教室)/.test(text)) return 'uniform';
+    if (/(modern|street|hoodie|jeans|t-shirt|city|现代|日常|街头|都市)/.test(text)) return 'modern';
+    return 'other';
+}
+
+export function inferFullComboParticipantScope(item = {}) {
+    const explicit = item?.participantScope;
+    if (PARTICIPANT_SCOPE_IDS.includes(String(explicit || '').toLowerCase())) return String(explicit).toLowerCase();
+    const text = [item?.name, item?.poseSlot?.text, ...(item?.poseSlot?.names || []), ...(item?.aliases || [])].filter(Boolean).join(' ').toLowerCase();
+    return inferParticipantScope({ text });
+}
 
 export function normalizeCharacterRace(race, fallback = 'other') {
     const id = String(race || '').trim().toLowerCase();
@@ -398,6 +584,12 @@ export function normalizeAliases(input, primaryName = '') {
     return enforceBilingualAliases(cleaned, primary);
 }
 
+function clampRefNum(value, min, max, fallback) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.min(max, Math.max(min, num));
+}
+
 export function normalizeCharacter(raw = {}) {
     const source = raw && typeof raw === 'object' ? raw : {};
     const now = new Date().toISOString();
@@ -438,6 +630,17 @@ export function normalizeCharacter(raw = {}) {
         coverBlob: source.coverBlob || null,
         coverThumbBlob: source.coverThumbBlob || null,
         coverHistoryId: String(source.coverHistoryId || '').trim(),
+        // v2.5.0: world theme, reference image (IP-Adapter/FaceID) & current outfit pointer
+        worldTheme: normalizeCharacterWorldTheme(source.worldTheme, inferCharacterWorldTheme(source)),
+        refImageBlob: source.refImageBlob || null,
+        refImageThumbBlob: source.refImageThumbBlob || null,
+        refImageHistoryId: String(source.refImageHistoryId || '').trim(),
+        ipaPreset: String(source.ipaPreset || 'PLUS (high strength)').trim() || 'PLUS (high strength)',
+        ipaWeight: clampRefNum(source.ipaWeight, 0, 5, 0.8),
+        faceidWeight: clampRefNum(source.faceidWeight, 0, 10, 1.1),
+        ipaDetailWeight: clampRefNum(source.ipaDetailWeight, -1, 5, 0.8),
+        ipaStyleWeight: clampRefNum(source.ipaStyleWeight, -1, 5, 0.8),
+        currentOutfitId: String(source.currentOutfitId || '').trim(),
         createdAt: source.createdAt || now,
         updatedAt: source.updatedAt || now,
     };
@@ -454,6 +657,7 @@ export function normalizeOutfit(raw = {}) {
         name,
         aliases: normalizeAliases(source.aliases, name),
         category: OUTFIT_PART_IDS.includes(category) ? category : (category === 'other' ? 'other' : classifyOutfitPart(`${source.name || ''} ${prompt}`)),
+        styleTheme: normalizeOutfitStyleTheme(source.styleTheme, inferOutfitStyleTheme({ ...source, category: OUTFIT_PART_IDS.includes(category) ? category : classifyOutfitPart(`${source.name || ''} ${prompt}`) })),
         prompt,
         style: normalizeOutfitStyle(source.style, 'moss'),
         sourceType: normalizeCharacterSourceType(source.sourceType),
@@ -633,7 +837,7 @@ export function recommendedOutfitsFor(character, outfits) {
  * `cardKey`: `'all'` or empty skips card filtering; `'__unbound__'` matches
  * characters with an empty `boundCardKey`; otherwise exact `boundCardKey`.
  */
-export function filterCharacters(characters, { gender = 'all', style = 'all', raceCategory = 'all', hideNonhuman = false, query = '', cardKey = '', currentCardKey = '', sourceFilter = 'all' } = {}) {
+export function filterCharacters(characters, { gender = 'all', style = 'all', raceCategory = 'all', worldTheme = 'all', hideNonhuman = false, query = '', cardKey = '', currentCardKey = '', sourceFilter = 'all' } = {}) {
     const needle = String(query || '').trim().toLowerCase();
     const scope = String(cardKey || '').trim();
     const curKey = normalizeStCardKey(currentCardKey || (scope && scope !== 'all' && scope !== '__unbound__' ? scope : ''));
@@ -644,6 +848,11 @@ export function filterCharacters(characters, { gender = 'all', style = 'all', ra
         if (style && style !== 'all' && character.style !== style) return false;
         const charRace = normalizeCharacterRace(character.raceCategory, inferCharacterRace(character));
         if (raceFilter && raceFilter !== 'all' && charRace !== raceFilter) return false;
+        const themeFilter = String(worldTheme || 'all').trim().toLowerCase();
+        if (themeFilter && themeFilter !== 'all') {
+            const theme = normalizeCharacterWorldTheme(character.worldTheme, inferCharacterWorldTheme(character));
+            if (theme !== themeFilter) return false;
+        }
         if (hideNonhuman && isNonhumanRace(charRace)) return false;
         if (scope && scope !== 'all') {
             const key = characterBoundCardKey(character);
@@ -671,10 +880,12 @@ export function filterCharacters(characters, { gender = 'all', style = 'all', ra
     });
 }
 
-export function filterOutfits(outfits, { category = 'all', query = '' } = {}) {
+export function filterOutfits(outfits, { category = 'all', styleTheme = 'all', query = '' } = {}) {
     const needle = String(query || '').trim().toLowerCase();
+    const theme = String(styleTheme || 'all').trim().toLowerCase();
     return (outfits || []).filter((outfit) => {
         if (category && category !== 'all' && outfit.category !== category) return false;
+        if (theme && theme !== 'all' && normalizeOutfitStyleTheme(outfit.styleTheme, inferOutfitStyleTheme(outfit)) !== theme) return false;
         if (!needle) return true;
         const haystack = `${outfit.name || ''} ${outfit.prompt || ''} ${outfit.sourceCharacterName || ''} ${outfit.sourceName || ''}`.toLowerCase();
         return haystack.includes(needle);

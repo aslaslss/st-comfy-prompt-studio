@@ -82,6 +82,57 @@ function normNameKey(value) {
     return String(value || '').trim().replace(/^@+/, '').toLowerCase();
 }
 
+const THEME_TAG_TO_OUTFIT_STYLE = {
+    '现代日常': 'modern',
+    '古风仙侠': 'ancient',
+    '校园制服': 'campus',
+    '西幻奇幻': 'fantasy',
+    '科幻赛博': 'modern',
+    '礼服华服': 'formal',
+    '居家泳装': 'swim_home',
+    '情趣私密': 'nsfw',
+};
+
+const THEME_TAG_TO_CHAR_WORLD = {
+    '现代日常': 'modern',
+    '古风仙侠': 'ancient',
+    '校园制服': 'campus',
+    '西幻奇幻': 'fantasy',
+    '科幻赛博': 'scifi',
+    '礼服华服': 'modern',
+    '居家泳装': 'modern',
+    '情趣私密': 'modern',
+};
+
+export function mapThemeTagToOutfitStyleTheme(tag) {
+    const clean = String(tag || '').trim();
+    if (!clean) return '';
+    if (THEME_TAG_TO_OUTFIT_STYLE[clean]) return THEME_TAG_TO_OUTFIT_STYLE[clean];
+    const low = clean.toLowerCase();
+    if (/古风|仙侠|汉服|古代|ancient/.test(low)) return 'ancient';
+    if (/校园|制服|学院|campus|school/.test(low)) return 'campus';
+    if (/奇幻|西幻|魔幻|fantasy/.test(low)) return 'fantasy';
+    if (/礼服|华服|晚宴|婚纱|formal/.test(low)) return 'formal';
+    if (/泳装|居家|睡衣|浴袍|swim|home/.test(low)) return 'swim_home';
+    if (/情趣|私密|nsfw|成人|束缚/.test(low)) return 'nsfw';
+    if (/现代|日常|都市|科幻|赛博|modern/.test(low)) return 'modern';
+    return '';
+}
+
+export function mapThemeTagToCharWorldTheme(tag) {
+    const clean = String(tag || '').trim();
+    if (!clean) return '';
+    if (THEME_TAG_TO_CHAR_WORLD[clean]) return THEME_TAG_TO_CHAR_WORLD[clean];
+    const low = clean.toLowerCase();
+    if (/古风|仙侠|汉服|ancient/.test(low)) return 'ancient';
+    if (/西幻|奇幻|魔幻|fantasy/.test(low)) return 'fantasy';
+    if (/科幻|赛博|未来|scifi|cyber/.test(low)) return 'scifi';
+    if (/校园|学院|campus/.test(low)) return 'campus';
+    if (/同人|二次元|fanwork/.test(low)) return 'fanwork';
+    if (/现代|日常|都市|modern/.test(low)) return 'modern';
+    return '';
+}
+
 /**
  * Serializes all concurrent character writes (e.g. `runDbAssetSync` and
  * `bridge.upsertCharacter`) on the same `app` instance so IndexedDB `characters`
@@ -732,15 +783,33 @@ export const dbAssetSyncMethods = {
                 }
             }
 
-            // 3) 0-AI Direct Outfits (when enabled)
+            // 3) 0-AI Direct Outfits (Thin Table Current State + Permanent Comfy Outfit History)
             if (cfg.syncOutfits) {
                 const prefs = getExtractPrefs();
                 for (const item of extracted.directOutfits) {
                     const ownerChar = item.characterName ? findCharByName(chars, item.characterName, cardKey) : null;
                     const category = classifyOutfitPart(`${item.name} ${item.prompt}`);
-                    let existing = findByNameOrAlias(outfits, item.name);
+                    const mappedStyleTheme = mapThemeTagToOutfitStyleTheme(item.themeTag);
+                    const ownerKey = normNameKey(ownerChar?.name || item.characterName || '');
+                    // First look up by (name + ownerCharacter) so historical outfits are permanently preserved and reused cleanly.
+                    let existing = outfits.find((o) => {
+                        const sameName = normNameKey(o?.name) === normNameKey(item.name);
+                        if (!sameName) return false;
+                        if (!ownerKey) return true;
+                        const oOwner = normNameKey(o?.sourceCharacterName || '');
+                        return !oOwner || oOwner === ownerKey || (ownerChar?.id && o?.sourceCharacterId === ownerChar.id);
+                    }) || null;
+                    if (!existing && !ownerKey) {
+                        existing = findByNameOrAlias(outfits, item.name);
+                    }
                     if (!existing) {
-                        const dupCheck = evaluatePresetDuplicate('outfit', { name: item.name, prompt: item.prompt, category }, outfits, {
+                        const scopedOutfits = ownerKey
+                            ? outfits.filter((o) => {
+                                const oOwner = normNameKey(o?.sourceCharacterName || '');
+                                return !oOwner || oOwner === ownerKey || (ownerChar?.id && o?.sourceCharacterId === ownerChar.id);
+                            })
+                            : outfits;
+                        const dupCheck = evaluatePresetDuplicate('outfit', { name: item.name, prompt: item.prompt, category }, scopedOutfits, {
                             switches: prefs?.dedupSwitches || DEFAULT_DEDUP_SWITCHES,
                             dedupConfig: prefs?.dedupConfig || null,
                         });
@@ -755,6 +824,7 @@ export const dbAssetSyncMethods = {
                             name: item.name,
                             aliases: enforceBilingualAliases([item.name], item.name),
                             category,
+                            styleTheme: mappedStyleTheme || undefined,
                             style: resolvedStyle,
                             prompt: item.prompt,
                             sourceType: 'shujuku',
@@ -768,14 +838,26 @@ export const dbAssetSyncMethods = {
                         outfits.push(created);
                         outfitId = created.id;
                         stats.outfitsCreated += 1;
+                    } else if (mappedStyleTheme && (!existing.styleTheme || existing.styleTheme === 'modern') && existing.styleTheme !== mappedStyleTheme) {
+                        const patched = normalizeOutfit({
+                            ...existing,
+                            styleTheme: mappedStyleTheme,
+                            updatedAt: nowIso,
+                        });
+                        await saveOutfit(patched);
+                        const oIdx = outfits.findIndex((o) => o.id === patched.id);
+                        if (oIdx >= 0) outfits[oIdx] = patched;
                     }
                     if (ownerChar && outfitId) {
                         const recIds = Array.isArray(ownerChar.recommendedOutfitIds) ? [...ownerChar.recommendedOutfitIds] : [];
-                        if (!recIds.includes(outfitId)) {
-                            recIds.push(outfitId);
+                        const addedRec = !recIds.includes(outfitId);
+                        if (addedRec) recIds.push(outfitId);
+                        const currentChanged = String(ownerChar.currentOutfitId || '') !== String(outfitId);
+                        if (addedRec || currentChanged) {
                             const linked = normalizeCharacter({
                                 ...ownerChar,
                                 recommendedOutfitIds: recIds,
+                                currentOutfitId: outfitId,
                                 updatedAt: nowIso,
                             });
                             await saveCharacter(linked);

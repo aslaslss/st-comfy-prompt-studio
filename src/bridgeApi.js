@@ -25,12 +25,16 @@ import {
     saveAutoStorySyncSettings,
     getDbSyncSettings,
     saveDbSyncSettings,
+    getDynamicStateSettings,
+    saveDynamicStateSettings,
+    getActiveWorldWorkspace,
     getExtractPrefs,
     setActiveProfile,
     setUiState,
     normalizeSeedMode,
     makeId,
 } from './profileManager.js';
+import { TASK_PRIORITY } from './comfyApi.js';
 import {
     getCharacters,
     saveCharacter,
@@ -318,7 +322,7 @@ function safeRefreshWardrobe(app, detail) {
 /* Bridge factory                                                              */
 /* -------------------------------------------------------------------------- */
 
-export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
+export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
     async function readyApp() {
         const app = (typeof ensureApp === 'function' ? ensureApp() : null)
             || (typeof getApp === 'function' ? getApp() : null);
@@ -386,6 +390,18 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
         const chatIllustrationEnabled = Boolean(getChatIllustrationSettings().enabled);
         const autoStorySyncEnabled = Boolean(getAutoStorySyncSettings().enabled);
         const dbSyncEnabled = Boolean(dbSyncCfg.enabled);
+        const dynamicStateOverlayEnabled = Boolean(getDynamicStateSettings().enabled);
+        const activeWorkflow = active?.workflowId ? workflows[active.workflowId] : null;
+        const activeWorkflowRaw = String(activeWorkflow?.rawJson || '');
+        const hasRefImageWorkflow = /%(ref_image|reference_image|ipa_image|face_image)%/i.test(activeWorkflowRaw);
+        const faceIdConfigured = Boolean(
+            hasRefImageWorkflow
+            || charList.some((c) => Boolean(c?.refImageBlob || c?.refImageThumbBlob)),
+        );
+        const ws = getActiveWorldWorkspace?.() || null;
+        const activeWorkspace = ws
+            ? { id: String(ws.id || ''), name: String(ws.name || ''), worldTheme: String(ws.worldTheme || 'other') }
+            : null;
         const counts = {
             characters: charList.length,
             outfits: Array.isArray(app?.outfits) ? app.outfits.length : 0,
@@ -422,7 +438,13 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 chatIllustration: chatIllustrationEnabled,
                 autoStorySync: autoStorySyncEnabled,
                 dbSync: dbSyncEnabled,
+                dynamicStateOverlay: dynamicStateOverlayEnabled,
             },
+            faceIdConfigured,
+            hasRefImageWorkflow,
+            activeWorkspace,
+            activeWorkspaceName: activeWorkspace?.name || '',
+            dynamicStateOverlayEnabled,
             queue,
             profiles,
             characters,
@@ -782,6 +804,13 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                     extraPresetRefs.push(resolved);
                 }
 
+                const srcLower = String(request.source || 'bridge').toLowerCase();
+                const typeLower = String(request.taskType || '').toLowerCase();
+                const inferredPriority = request.priority !== undefined
+                    ? request.priority
+                    : (/inpaint|refine/.test(typeLower) ? TASK_PRIORITY.P0
+                        : (/phone|proactive/.test(srcLower) || /phone|selfie/.test(typeLower) ? TASK_PRIORITY.P2
+                            : (/auto|background/.test(typeLower) ? TASK_PRIORITY.P3 : TASK_PRIORITY.P1)));
                 const genOptions = {
                     mode: request.mode === 'outfit-only' ? 'outfit-only' : 'standard',
                     overridePositive: typeof request.positive === 'string' ? request.positive : '',
@@ -795,6 +824,8 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                     extraPresetRefs,
                     source: String(request.source || 'bridge'),
                     taskType: String(request.taskType || ''),
+                    priority: inferredPriority,
+                    disableDynamicState: request.disableDynamicState === true,
                     signal: request.signal || undefined,
                     silentExternal: true,
                     skipConfirm: true,
@@ -1406,15 +1437,19 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
         async getCharacterByName(name, { cardOnly = true, includeCover = false } = {}) {
             const app = await readyApp();
             const cardKey = app.currentStCardKey?.() || '';
-            const chars = await getCharacters();
+            const [chars, outfits] = await Promise.all([getCharacters(), getOutfits()]);
             const rec = findCharacterRecord(chars, name, cardKey, { cardOnly });
             if (!rec) return null;
+            const currentOutfitRec = rec.currentOutfitId
+                ? outfits.find((o) => String(o.id) === String(rec.currentOutfitId)) || null
+                : null;
             const out = {
                 id: rec.id,
                 name: rec.name,
                 aliases: Array.isArray(rec.aliases) ? [...rec.aliases] : [],
                 primaryAlias: String(rec.aliases?.[0] || rec.name || ''),
                 gender: String(rec.gender || ''),
+                worldTheme: String(rec.worldTheme || 'other'),
                 style: String(rec.style || ''),
                 appearance: String(rec.appearance || ''),
                 pendingZhAppearance: String(rec.pendingZhAppearance || ''),
@@ -1422,6 +1457,16 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 summary: String(rec.summary || ''),
                 boundLoras: Array.isArray(rec.boundLoras) ? rec.boundLoras.map((l) => ({ ...l })) : [],
                 hasCover: hasCoverBlob(rec),
+                hasRefImage: Boolean(rec.refImageBlob || rec.refImageThumbBlob),
+                currentOutfitId: String(rec.currentOutfitId || ''),
+                currentOutfit: currentOutfitRec
+                    ? {
+                        id: currentOutfitRec.id,
+                        name: currentOutfitRec.name,
+                        primaryAlias: String(currentOutfitRec.aliases?.[0] || currentOutfitRec.name || ''),
+                        prompt: String(currentOutfitRec.prompt || ''),
+                    }
+                    : null,
                 recommendedOutfitIds: Array.isArray(rec.recommendedOutfitIds) ? [...rec.recommendedOutfitIds] : [],
             };
             if (includeCover) {
@@ -1463,7 +1508,15 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.0.0' } = {}) {
                 }
                 return { ok: true, key, enabled: flag };
             }
-            throw new Error(`不支持的功能开关：${key}（仅支持 chatIllustration / autoStorySync / dbSync）。`);
+            if (key === 'dynamicStateOverlay' || key === 'dynamicOverlay' || key === 'dynamic_state') {
+                saveDynamicStateSettings({ enabled: flag });
+                app.renderRpFloatWindow?.();
+                if (app.mounted && !app.root?.hidden && app.uiState?.().activeTab === 'settings') {
+                    app.renderSettings?.({ preserveScroll: true });
+                }
+                return { ok: true, key: 'dynamicStateOverlay', enabled: flag };
+            }
+            throw new Error(`不支持的功能开关：${key}（仅支持 chatIllustration / autoStorySync / dbSync / dynamicStateOverlay）。`);
         },
 
         /* 7. Companion UI Integration, Presets By Kind, Gallery, Style Rules & DB Sync */
