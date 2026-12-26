@@ -386,6 +386,7 @@ export const dbAssetSyncMethods = {
         if (this._dbSyncInited) return;
         this._dbSyncInited = true;
         this.dbSyncBusy = false;
+        this.dbSyncHasDirectAppearanceCol = false;
         this.dbSyncHasDrawAssetTable = false;
         this.dbSyncSelectedTemplateId = this.dbSyncSelectedTemplateId || BUILTIN_DB_TEMPLATES[0].id;
         this._dbSyncDebounceTimer = null;
@@ -543,6 +544,7 @@ export const dbAssetSyncMethods = {
             enabled: Boolean(cfg.enabled),
             autoTranslateZh: Boolean(cfg.autoTranslateZh),
             pendingZhCount,
+            hasDirectAppearanceCol: Boolean(this.dbSyncHasDirectAppearanceCol),
             hasDrawAssetTable: Boolean(this.dbSyncHasDrawAssetTable),
         };
     },
@@ -594,6 +596,7 @@ export const dbAssetSyncMethods = {
             }
 
             const extracted = extractDirectDatabaseAssets(tables);
+            this.dbSyncHasDirectAppearanceCol = Boolean(extracted.hasDirectAppearanceCol);
             this.dbSyncHasDrawAssetTable = Boolean(extracted.hasDrawAssetTable);
             const characterTableCount = (tables || []).filter((t) => isCharacterInfoTable(t)).length;
             const recognizedCharacters = extracted.directCharacters.length + extracted.zhSkeletonCharacters.length;
@@ -605,6 +608,7 @@ export const dbAssetSyncMethods = {
             const nowMs = Date.now();
 
             const stats = {
+                hasDirectAppearanceCol: Boolean(extracted.hasDirectAppearanceCol),
                 hasDrawAssetTable: Boolean(extracted.hasDrawAssetTable),
                 characterTables: characterTableCount,
                 recognizedCharacters,
@@ -1057,8 +1061,9 @@ export const dbAssetSyncMethods = {
     },
 
     /**
-     * Safely writes a character's English `appearance` back to Shujuku's `绘图资产表`
-     * (or character table carrying `绘图提示词`), swallowing any errors to never block UI save.
+     * Safely writes a character's English `appearance` back to Shujuku's character table
+     * (`主角信息表` / `恋爱对象表` / `重要角色表`) `外貌提示词` column first, falling back to
+     * legacy `绘图资产表` if present. Swallows errors so UI save is never blocked.
      */
     async writeBackCharacterToDatabase(name, { win = globalThis } = {}) {
         try {
@@ -1076,6 +1081,30 @@ export const dbAssetSyncMethods = {
             const loaded = await loadShujukuTables({ win });
             if (!loaded.ok || !loaded.tables.length) return { ok: false, reason: 'no-tables' };
 
+            // 1) Prefer character info tables carrying an `外貌提示词` / `appearance_prompt` column
+            for (const charTable of loaded.tables) {
+                if (!isCharacterInfoTable(charTable)) continue;
+                const headers = Array.isArray(charTable.headers) ? charTable.headers : [];
+                const nameIdx = headers.findIndex((h) => NAME_HEADER_RE.test(String(h || '')));
+                const promptIdx = headers.findIndex((h) => IMAGE_PROMPT_HEADER_RE.test(String(h || '')));
+                if (nameIdx < 0 || promptIdx < 0) continue;
+                const existingIdx = (charTable.rows || []).findIndex(
+                    (row) => normNameKey(String(row?.[nameIdx] || '').trim()) === normNameKey(cleanName),
+                );
+                if (existingIdx < 0) continue;
+                const tableName = charTable.name || charTable.id;
+                if (typeof api.updateCell === 'function') {
+                    await api.updateCell(tableName, existingIdx + 1, headers[promptIdx], promptText);
+                    return { ok: true, action: 'updated', tableId: charTable.id, tableName };
+                }
+                if (typeof api.updateRow === 'function') {
+                    await api.updateRow(tableName, existingIdx + 1, { [headers[promptIdx]]: promptText });
+                    return { ok: true, action: 'updated', tableId: charTable.id, tableName };
+                }
+                return { ok: false, reason: 'write-api-unavailable' };
+            }
+
+            // 2) Backward-compatible fallback: legacy `绘图资产表`
             const drawTable = loaded.tables.find((t) => DRAW_ASSET_TABLE_RE.test(String(t.name || '')) || DRAW_ASSET_TABLE_RE.test(String(t.id || '')));
             if (drawTable) {
                 const headers = drawTable.headers || [];
@@ -1164,16 +1193,20 @@ export const dbAssetSyncMethods = {
             `<option value="${htmlValue(item.id)}" ${cfg.style === item.id ? 'selected' : ''}>${htmlValue(item.label)}</option>`
         )).join('');
         const statusBadge = dbApi
-            ? (this.dbSyncHasDrawAssetTable ? '已连接数据库 · 已检测到「绘图资产表」（0 AI 直通）' : '已连接数据库 · 第三方模板模式（0 AI 中文骨架兜底）')
+            ? (this.dbSyncHasDirectAppearanceCol
+                ? '已连接数据库 · 已检测到人物主表「外貌提示词」列（0 AI 直通）'
+                : (this.dbSyncHasDrawAssetTable
+                    ? '已连接数据库 · 兼容旧版「绘图资产表」（0 AI 直通）'
+                    : '已连接数据库 · 第三方中文模板模式（0 AI 中文骨架兜底）'))
             : '未检测到数据库插件（可先下载或安装龙血玄黄·数据库）';
 
         return this.settingsSection(
             'db-asset-sync',
-            '数据库资产同步与内置模板',
-            '与「龙血玄黄·数据库（shujuku）」深度联动：使用内置绘图资产联运模板可 0 AI 秒同步角色、服装与场景；第三方纯中文模板自动建中文骨架卡并支持按需生成英文外貌词，严格保护已有专属 LoRA 与封面。',
+            '数据库外貌直读同步与内置模板',
+            '与「龙血玄黄·数据库（shujuku）」深度联动：零独立资产表，直接 0 AI 读取人物主表「外貌提示词」列（同步人物外貌与身材，服装/场景由工作台按需管理，兼容旧存档绘图资产表）；第三方纯中文模板自动建骨架卡并支持按需转译，严格保护已有 LoRA 与封面。',
             `
             <div class="cps-field">
-                <label for="cps-dbsync-tpl">内置绘图资产联运数据库模板</label>
+                <label for="cps-dbsync-tpl">内置外貌直读联运数据库模板</label>
                 <select id="cps-dbsync-tpl" class="cps-input cps-select" data-dbsync-bind="selectedTemplateId">${tplOptions}</select>
                 <div class="cps-btn-row cps-btn-row-wrap" style="margin-top:8px;">
                     <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="dbsync-import-global"><i class="fa-solid fa-bolt" aria-hidden="true"></i>一键导入并设为默认模板</button>
@@ -1188,7 +1221,7 @@ export const dbAssetSyncMethods = {
                 </label>
                 <div class="cps-trigger-copy">
                     <b>启用数据库更新自动同步（0 AI 耗费）</b>
-                    <span class="cps-meta">监听数据库填表与切卡事件，实时同步绘图资产表与中文角色骨架。</span>
+                    <span class="cps-meta">监听数据库填表与切卡事件，实时直读人物主表「外貌提示词」列与中文角色骨架。</span>
                 </div>
             </div>
             <div class="cps-trigger-row">
@@ -1203,16 +1236,16 @@ export const dbAssetSyncMethods = {
             </div>
             <div class="cps-settings-grid cps-settings-grid-3">
                 <div class="cps-field cps-field-note">
-                    <label>同步服装资产</label>
-                    <label class="cps-check"><input type="checkbox" data-dbsync-bind="syncOutfits" ${cfg.syncOutfits ? 'checked' : ''}><span>同步绘图资产表服装并关联角色推荐装</span></label>
+                    <label>兼容同步服装词</label>
+                    <label class="cps-check"><input type="checkbox" data-dbsync-bind="syncOutfits" ${cfg.syncOutfits ? 'checked' : ''}><span>兼容在场角色表穿搭词与旧版资产表服装</span></label>
                 </div>
                 <div class="cps-field cps-field-note">
-                    <label>同步场景资产</label>
-                    <label class="cps-check"><input type="checkbox" data-dbsync-bind="syncScenes" ${cfg.syncScenes ? 'checked' : ''}><span>同步绘图资产表与地图点场景词</span></label>
+                    <label>兼容同步场景词</label>
+                    <label class="cps-check"><input type="checkbox" data-dbsync-bind="syncScenes" ${cfg.syncScenes ? 'checked' : ''}><span>兼容地图点场景词与旧版资产表场景</span></label>
                 </div>
                 <div class="cps-field cps-field-note">
                     <label>手修外貌回写数据库</label>
-                    <label class="cps-check"><input type="checkbox" data-dbsync-bind="writeBackToDb" ${cfg.writeBackToDb ? 'checked' : ''}><span>保存角色外貌时反哺写入绘图资产表</span></label>
+                    <label class="cps-check"><input type="checkbox" data-dbsync-bind="writeBackToDb" ${cfg.writeBackToDb ? 'checked' : ''}><span>保存角色外貌时反哺写入人物主表「外貌提示词」列</span></label>
                 </div>
             </div>
             <div class="cps-settings-grid cps-settings-grid-2">

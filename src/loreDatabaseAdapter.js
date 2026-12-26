@@ -1024,15 +1024,17 @@ function hasEnglishPromptSignal(text) {
 /**
  * Unified single-pass scanner for linked database templates & 3rd-party Chinese templates.
  * Returns:
- *  - `hasDrawAssetTable`: whether `绘图资产表` exists in `tables`
- *  - `directCharacters`: 0-AI English characters from `绘图资产表` & character tables with `绘图提示词`
- *  - `directOutfits`: 0-AI English outfits from `绘图资产表` & `在场角色表` (`穿搭绘图词`)
- *  - `directScenes`: 0-AI English scenes from `绘图资产表` & `世界地图点` (`场景绘图词`)
+ *  - `hasDirectAppearanceCol`: whether any character info table defines an `外貌提示词` / `appearance_prompt` column
+ *  - `hasDrawAssetTable`: whether legacy `绘图资产表` exists in `tables` (read-only backward compatibility)
+ *  - `directCharacters`: 0-AI English characters from character tables with `外貌提示词` / `绘图提示词` & legacy `绘图资产表`
+ *  - `directOutfits`: 0-AI English outfits from legacy `绘图资产表` & `在场角色表` (`穿搭绘图词`)
+ *  - `directScenes`: 0-AI English scenes from legacy `绘图资产表` & `世界地图点` (`场景绘图词`)
  *  - `zhSkeletonCharacters`: 3rd-party fallback Chinese characters lacking direct English prompts
  */
 export function extractDirectDatabaseAssets(tables = []) {
     const list = Array.isArray(tables) ? tables : [];
     let hasDrawAssetTable = false;
+    let hasDirectAppearanceCol = false;
 
     // 1) Index NSFW body info by character name
     const nsfwByName = new Map();
@@ -1066,6 +1068,9 @@ export function extractDirectDatabaseAssets(tables = []) {
         const tName = String(table?.name || '');
         if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) continue;
         if (!isCharacterInfoTable(table)) continue;
+        if (Array.isArray(table?.headers) && table.headers.some((h) => IMAGE_PROMPT_HEADER_RE.test(String(h || '')))) {
+            hasDirectAppearanceCol = true;
+        }
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
             const obj = getRowObject(table, rowIndex);
             const name = pickField(obj, PERSON_NAME_HEADER_RE);
@@ -1255,6 +1260,7 @@ export function extractDirectDatabaseAssets(tables = []) {
     }
 
     return {
+        hasDirectAppearanceCol,
         hasDrawAssetTable,
         directCharacters,
         directOutfits,

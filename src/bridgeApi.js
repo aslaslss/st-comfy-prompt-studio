@@ -453,6 +453,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 enabled: dbSyncEnabled,
                 autoTranslateZh: Boolean(dbSyncCfg.autoTranslateZh),
                 pendingZhCount,
+                hasDirectAppearanceCol: Boolean(app?.dbSyncHasDirectAppearanceCol),
                 hasDrawAssetTable: Boolean(app?.dbSyncHasDrawAssetTable),
             },
             chatIllustrationEnabled,

@@ -10,19 +10,19 @@ import { toast } from './uiKit.js';
 export const BUILTIN_DB_TEMPLATES = Object.freeze([
     {
         id: 'default-lite',
-        label: 'Comfy联运·默认精简版 (9表)',
-        presetName: 'Comfy联运·默认精简版(9表)',
-        filename: 'TavernDB_默认模板_绘图资产联运版.json',
-        tableCount: 9,
-        desc: '在默认精简 8 表基础上新增「绘图资产表」，零世界书污染（exportConfig.enabled=false），适合轻量剧情与 ComfyUI 0-AI 秒同步。',
+        label: 'Comfy联运·默认精简版 (8表·外貌直读)',
+        presetName: 'Comfy联运·默认精简版(8表·外貌直读)',
+        filename: 'TavernDB_默认模板_外貌联运版.json',
+        tableCount: 8,
+        desc: '精简 8 表零独立资产表：在「主角信息表」「重要角色表」末尾内置「外貌提示词」列，供 ComfyUI 0-AI 直读外貌与身材，服装与场景按需由工作台管理。',
     },
     {
         id: 'statusbar-full',
-        label: 'Comfy联运·状态栏完整版 (20表)',
-        presetName: 'Comfy联运·状态栏完整版(20表)',
-        filename: 'TavernDB_瑟瑟状态栏完整版_绘图资产联运版.json',
-        tableCount: 20,
-        desc: '含完整 19 张状态栏/NSFW/在场穿搭/地图表 + 「绘图资产表」，与色色灵感状态栏 & 瑟瑟小手机深度联动。',
+        label: 'Comfy联运·状态栏完整版 (19表·外貌直读)',
+        presetName: 'Comfy联运·状态栏完整版(19表·外貌直读)',
+        filename: 'TavernDB_瑟瑟状态栏完整版_外貌联运版.json',
+        tableCount: 19,
+        desc: '19 表零独立资产表：在「主角信息表」「恋爱对象表」末尾内置「外貌提示词」列，供 ComfyUI 0-AI 直读，与色色灵感状态栏 & 瑟瑟小手机无缝联动。',
     },
 ]);
 
