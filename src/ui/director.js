@@ -2155,9 +2155,11 @@ export const directorMethods = {
         };
         const searchInput = pop.querySelector('#cps-dir-scene-search');
         if (searchInput) {
+            let searchTimer = 0;
             searchInput.addEventListener('input', () => {
                 searchQuery = searchInput.value || '';
-                refreshListOnly();
+                clearTimeout(searchTimer);
+                searchTimer = setTimeout(refreshListOnly, 160);
             });
         }
         pop.addEventListener('click', async (e) => {
@@ -3026,11 +3028,13 @@ export const directorMethods = {
                 toast('已删除自定义快捷词。', 'info');
             }
         });
+        let atSearchTimer = 0;
         root.addEventListener('input', (e) => {
             if (e.target?.id === 'cps-at-mgr-search') {
                 searchQuery = e.target.value || '';
                 page = 1;
-                renderList();
+                clearTimeout(atSearchTimer);
+                atSearchTimer = setTimeout(renderList, 160);
             }
         });
         renderBulk();
@@ -3641,10 +3645,12 @@ export const directorMethods = {
         };
 
         renderList();
+        let charPickTimer = 0;
         pop.addEventListener('input', (e) => {
             if (e.target.classList.contains('cps-dir-picker-search')) {
                 query = e.target.value;
-                renderList();
+                clearTimeout(charPickTimer);
+                charPickTimer = setTimeout(renderList, 160);
             }
         });
         pop.addEventListener('click', (e) => {
@@ -3805,10 +3811,12 @@ export const directorMethods = {
         };
 
         renderList();
+        let outfitPickTimer = 0;
         pop.addEventListener('input', (e) => {
             if (e.target.classList.contains('cps-dir-picker-search')) {
                 query = e.target.value;
-                renderList();
+                clearTimeout(outfitPickTimer);
+                outfitPickTimer = setTimeout(renderList, 160);
             }
         });
         pop.addEventListener('click', (e) => {

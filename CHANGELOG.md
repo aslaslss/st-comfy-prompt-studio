@@ -6,6 +6,10 @@
 
 ## v2.5.0
 
+- **全生态 360° 审计与精细打磨（2026-12-26）**
+  - 修复 `src/v25Features.js` 局部重绘弹窗异步竞态导致的 `ObjectURL` 潜在泄漏（弹窗提前关闭时不再创建/残留 `blob:` 地址并清理 `loadImg.onload`）。
+  - 为 `src/ui/director.js` 4 处预设/别名搜索框补齐 `160ms` 输入防抖，消除大列表逐字重绘卡顿。
+  - `style.css` 合并 5 组相邻 `@media (max-width: 768px)` 块（总 `@media` 64→60、移动端 768px 块 32→28）、统一 `#cps-quick-zh` 为 `13px` 并清除旧 `15px` / `12px !important` 冲突覆盖、隐藏积木/胶囊模式下多余的 `#cps-editor-text-resize` 拖柄、为剩余 7 类大卡片补齐 `content-visibility: auto`、优化 `.cps-v25-modal-card` 与亮/暗双主题 `::placeholder` 对比度及移动端 GPU 减负（桌面端零回归，花括号 3471/3471 配平）。
 - **移动端彻底重构与全插件 360° 修复（手机真机返工）**
   - 修复全局 `.cps-input` 28px 定高误伤全部 43 个 `<textarea>` 的致命 Bug：单行定高仅作用于 `input` / `select`，文本域统一 `height:auto` 并设独立最小高度。
   - 工作台三槽积木移动端全宽重排（390px 屏文本域可用宽度 ≥352px，默认 82px 高 / 剧情槽 96px、13px 字号）；槽底新增可拖拽增高手柄（60~360px，双击复位 82/96px，持久化到 `ui.slotHeights`，桌面端保留原生 resize）；「↳ 接续角色/上文」压缩为细连接条，「AI 精准拆槽」收进独立紧凑行。

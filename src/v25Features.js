@@ -376,10 +376,12 @@ export function openInpaintModal(app, imageItem = {}) {
     let drawing = false;
     let sourceUrl = '';
     let revokeLater = false;
+    let modalClosed = false;
 
     const loadImg = new Image();
     loadImg.crossOrigin = 'anonymous';
     loadImg.onload = () => {
+        if (modalClosed) return;
         const w = loadImg.naturalWidth || 768;
         const h = loadImg.naturalHeight || 768;
         baseCanvas.width = w;
@@ -394,6 +396,7 @@ export function openInpaintModal(app, imageItem = {}) {
         loadImg.src = sourceUrl;
     } else {
         resolveImageBlob(imageItem).then((resolvedBlob) => {
+            if (modalClosed) return;
             if (resolvedBlob instanceof Blob) {
                 sourceUrl = URL.createObjectURL(resolvedBlob);
                 revokeLater = true;
@@ -403,13 +406,22 @@ export function openInpaintModal(app, imageItem = {}) {
                 if (fallbackSrc) loadImg.src = fallbackSrc;
             }
         }).catch(() => {
+            if (modalClosed) return;
             const fallbackSrc = imageItem.diskPath || imageItem.url || imageItem.src || '';
             if (fallbackSrc) loadImg.src = fallbackSrc;
         });
     }
 
     const closeModal = () => {
-        if (revokeLater && sourceUrl) URL.revokeObjectURL(sourceUrl);
+        if (modalClosed) return;
+        modalClosed = true;
+        loadImg.onload = null;
+        loadImg.src = '';
+        if (revokeLater && sourceUrl) {
+            try { URL.revokeObjectURL(sourceUrl); } catch { /* ignore */ }
+            sourceUrl = '';
+            revokeLater = false;
+        }
         modal.remove();
     };
 

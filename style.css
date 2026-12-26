@@ -6448,7 +6448,6 @@ html body.cps-light-theme .cps-modal-overlay .cps-viz-inspector {
     }
 }
 
-
 /* Light theme readability overrides for the new chips / badges / active pills */
 .cps-overlay.cps-theme-light .cps-filter-chip.is-active,
 .cps-overlay.cps-theme-light .cps-wardrobe-tab.is-active,
@@ -6767,7 +6766,6 @@ html body.cps-light-theme .cps-dialog-overlay .cps-ai-route-badge {
     }
 }
 
-
 /* ==========================================================================
    API profile bar (top of settings / global AI section)
    ========================================================================== */
@@ -6977,7 +6975,7 @@ body.cps-light-theme .cps-ac-popup .cps-ac-row.is-active .cps-ac-en {
    ========================================================================== */
 
 @media (max-width: 768px) {
-    #cps-root.cps-overlay,
+#cps-root.cps-overlay,
     .cps-overlay {
         position: fixed;
         top: 0;
@@ -8478,7 +8476,7 @@ html body.cps-light-theme .cps-dialog-overlay .cps-extract-prompt-entry .cps-met
 /* ---- Mobile (<= 768px): 2-column gallery + stacked details ---- */
 
 @media (max-width: 768px) {
-    .cps-gallery-grid,
+.cps-gallery-grid,
     .cps-character-list.cps-gallery-grid,
     .cps-outfit-list.cps-gallery-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -9215,7 +9213,7 @@ html body .cps-overlay.cps-theme-light .cps-story-config .cps-meta {
 /* ---- mobile: compact auto-fill columns ---- */
 
 @media (max-width: 768px) {
-    .cps-character-list.cps-gallery-grid {
+.cps-character-list.cps-gallery-grid {
         grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)) !important;
         gap: 8px;
         padding: 10px;
@@ -9531,7 +9529,7 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
 /* ---- mobile <= 768px ---- */
 
 @media (max-width: 768px) {
-    /* combobox touch targets */
+/* combobox touch targets */
     .cps-combo-control > .cps-input {
         padding-right: 64px;
     }
@@ -10886,7 +10884,7 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
    ========================================================================== */
 
 @media (max-width: 768px) {
-    /* ---- 1) global: full viewport, no horizontal scroll, touch & input rules ---- */
+/* ---- 1) global: full viewport, no horizontal scroll, touch & input rules ---- */
 
     #cps-root.cps-overlay,
     .cps-overlay {
@@ -11209,12 +11207,6 @@ body.cps-light-theme .cps-search-combo-menu > .cps-combo-empty {
         align-items: stretch;
         padding: 8px;
         gap: 7px;
-    }
-
-    .cps-character-toolbar .cps-wardrobe-filters {
-        flex-wrap: nowrap;
-        gap: 5px;
-        overflow: hidden;
     }
 
     .cps-card-scope-seg {
@@ -14888,7 +14880,7 @@ html body .cps-overlay.cps-theme-light .cps-scene-rand-opts {
 
 /* ---- Mobile (<= 768px / 390x844) Zero Horizontal Overflow ---- */
 @media (max-width: 768px) {
-    .cps-ai-routing-top {
+.cps-ai-routing-top {
         grid-template-columns: minmax(0, 1fr);
     }
 
@@ -15829,7 +15821,7 @@ body.cps-sheet-open { overflow: hidden; }
 }
 
 @media (max-width: 768px) {
-    /* 13.0 Compact design tokens (single source of truth for mobile) */
+/* 13.0 Compact design tokens (single source of truth for mobile) */
     #cps-root,
     .cps-overlay,
     .cps-sheet-wrap,
@@ -16148,7 +16140,7 @@ body.cps-sheet-open { overflow: hidden; }
         min-width: 170px;
         width: auto;
         height: 32px;
-        font-size: 15px;
+        font-size: 13px;
     }
     .cps-quick-translate.cps-director-cmdbar [data-action="translate-quick"] {
         flex: 0 0 50px;
@@ -17145,7 +17137,7 @@ body.cps-light-theme .cps-rand-stepper input[type="number"],
 .cps-wardrobe-tabs-5 .cps-wt-short,
 .cps-wardrobe-tabs-4 .cps-wt-short { display: none; }
 @media (max-width: 768px) {
-    .cps-wardrobe-tabs.cps-wardrobe-seg.cps-wardrobe-tabs-5,
+.cps-wardrobe-tabs.cps-wardrobe-seg.cps-wardrobe-tabs-5,
     .cps-wardrobe-tabs-5,
     .cps-wardrobe-tabs.cps-wardrobe-seg.cps-wardrobe-tabs-4,
     .cps-wardrobe-tabs-4 {
@@ -17198,7 +17190,7 @@ body.cps-light-theme .cps-rand-stepper input[type="number"],
     box-sizing: border-box;
 }
 @media (max-width: 768px) {
-    .cps-preset-visual-grid {
+.cps-preset-visual-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
         gap: 8px;
     }
@@ -17453,7 +17445,7 @@ body.cps-light-theme .cps-rand-stepper input[type="number"],
     gap: 8px;
 }
 @media (max-width: 768px) {
-    .cps-settings-grid-3 {
+.cps-settings-grid-3 {
         grid-template-columns: minmax(0, 1fr);
     }
 }
@@ -18097,7 +18089,7 @@ body.cps-light-theme .cps-aa-input {
 }
 
 @media (max-width: 768px) {
-    .cps-aa-panel {
+.cps-aa-panel {
         width: 100vw !important;
         max-width: 100vw !important;
         height: 100dvh !important;
@@ -18227,7 +18219,7 @@ body.cps-light-theme .cps-aa-input {
 }
 
 @media (max-width: 768px) {
-    .cps-extract-preview-tabs {
+.cps-extract-preview-tabs {
         flex-wrap: nowrap;
         overflow-x: auto;
         scrollbar-width: none;
@@ -18287,7 +18279,7 @@ body.cps-light-theme .cps-dup-badge.is-green,
     color: #15803d;
 }
 @media (max-width: 768px) {
-    .cps-dedup-switch-grid {
+.cps-dedup-switch-grid {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         gap: 6px;
@@ -18549,7 +18541,7 @@ body.cps-light-theme .cps-at-disabled-notice {
 }
 
 @media (max-width: 768px) {
-    .cps-extract-batch-row {
+.cps-extract-batch-row {
         gap: 6px;
     }
     .cps-batch-chips {
@@ -19048,7 +19040,7 @@ body.cps-light-theme .cps-seed-bm-item,
 }
 
 @media (max-width: 768px) {
-    .cps-seed-pop {
+.cps-seed-pop {
         min-width: 0;
         width: 100%;
     }
@@ -19423,7 +19415,7 @@ body.cps-light-theme .cps-seed-bm-item,
     padding: 0;
 }
 @media (max-width: 768px) {
-    .cps-wardrobe-head-row.cps-wardrobe-assets-head {
+.cps-wardrobe-head-row.cps-wardrobe-assets-head {
         flex-wrap: nowrap !important;
         height: auto !important;
         min-height: 44px;
@@ -19629,7 +19621,7 @@ body.cps-light-theme .cps-seed-bm-item,
 }
 
 @media (max-width: 768px) {
-    .cps-settings-head {
+.cps-settings-head {
         padding-top: 12px;
     }
     .cps-settings-tabs-sticky {
@@ -19723,7 +19715,7 @@ body.cps-light-theme .cps-seed-bm-item,
 }
 
 @media (max-width: 768px) {
-    .cps-wardrobe-panel-head {
+.cps-wardrobe-panel-head {
         gap: 6px;
     }
     .cps-wardrobe-panel-head-ops {
@@ -20775,7 +20767,7 @@ body.cps-light-theme .cps-aa-composer .cps-aa-input {
 
 /* --- Responsive Mobile Polishing (<= 768px / 390px / 360px) --- */
 @media (max-width: 768px) {
-    .cps-cat-plan-row {
+.cps-cat-plan-row {
         flex-direction: column;
         align-items: flex-start;
         gap: 5px;
@@ -21427,7 +21419,7 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
 }
 
 @media (max-width: 768px) {
-    .cps-inpaint-body {
+.cps-inpaint-body {
         grid-template-columns: minmax(0, 1fr);
     }
     .cps-vlm-grid2 {
@@ -21555,7 +21547,7 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
    (<= 768px; targets 360x800 / 390x844 / 412x915; zero desktop impact)
    ========================================================================== */
 @media (max-width: 768px) {
-    /* I. Global Compact Tokens & Typography (cures 130% bloat) */
+/* I. Global Compact Tokens & Typography (cures 130% bloat) */
     #cps-root,
     .cps-shell {
         --cps-m-font-base: 12px;
@@ -22267,10 +22259,7 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         margin: 4px 0 6px !important;
     }
 
-    .cps-director-cmdbar #cps-quick-zh {
-        height: 28px !important;
-        font-size: 12px !important;
-    }
+    /* consolidated: #cps-quick-zh unified to 13px */
 
     .cps-dir-slot-head {
         min-height: 28px !important;
@@ -22596,7 +22585,7 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
 #cps-root textarea[hidden] { display: none !important; }
 
 @media (max-width: 768px) {
-    /* ---- 1. Global textarea protection (all .cps-input textareas stay multi-line) ---- */
+/* ---- 1. Global textarea protection (all .cps-input textareas stay multi-line) ---- */
     #cps-root textarea {
         height: auto;
         min-height: 60px !important;
@@ -22968,10 +22957,8 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         gap: 4px;
         align-items: center;
     }
-}
 
-@media (max-width: 768px) {
-    /* Break pixel flex-basis values that turn into 200-360px vertical holes once
+/* Break pixel flex-basis values that turn into 200-360px vertical holes once
        their parent switches to flex-direction: column on phones. */
     #cps-root .cps-field-grow,
     #cps-root .cps-wardrobe-toolbar-right,
@@ -22992,21 +22979,19 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     #cps-root .cps-field-grow {
         flex: 0 0 auto !important;
     }
-}
 
 /* Quick workbench mobile head buttons (generate + toggle): keep 30px touch targets */
-@media (max-width: 768px) {
-    #cps-root .cps-quick-workbench.is-mobile .cps-quick-head-actions .cps-btn {
+
+#cps-root .cps-quick-workbench.is-mobile .cps-quick-head-actions .cps-btn {
         height: 30px !important;
         min-height: 30px !important;
         padding: 0 9px !important;
         font-size: 11.5px !important;
     }
-}
 
 /* Mobile quick workbench tool/run buttons: symmetric 30px touch row (beats global 24px) */
-@media (max-width: 768px) {
-    #cps-root .cps-quick-workbench.is-mobile .cps-quick-tool-left .cps-btn,
+
+#cps-root .cps-quick-workbench.is-mobile .cps-quick-tool-left .cps-btn,
     #cps-root .cps-quick-workbench.is-mobile .cps-quick-run-actions .cps-btn,
     #cps-root .cps-quick-workbench.is-mobile .cps-quick-run-actions .cps-qp-seed-btn {
         height: 30px !important;
@@ -23016,11 +23001,10 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
         height: 28px !important;
         min-height: 28px !important;
     }
-}
 
 /* Mobile quick workbench textarea: 13.5px readable font (beats global 12.5px #cps-root rule) */
-@media (max-width: 768px) {
-    #cps-root #cps-quick-editor-text {
+
+#cps-root #cps-quick-editor-text {
         font-size: 13.5px !important;
     }
 }
@@ -23061,7 +23045,7 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
 }
 
 @media (max-width: 768px) {
-    /* Outfit toolbar: 4 equal action buttons on ONE row (beat legacy 3-col grid) */
+/* Outfit toolbar: 4 equal action buttons on ONE row (beat legacy 3-col grid) */
     #cps-root .cps-outfit-toolbar .cps-outfit-closet-actions,
     #cps-root .cps-outfit-toolbar .cps-wardrobe-tool-actions.cps-outfit-closet-actions {
         display: grid !important;
@@ -23119,10 +23103,8 @@ html body.cps-light-theme .cps-v25-modal-header h3 {
     #cps-root .cps-settings-scroll {
         scroll-behavior: auto !important;
     }
-}
 
-@media (max-width: 768px) {
-    /* Sticky settings tabs sit flush with the scroller top (no 6px peek strip) */
+/* Sticky settings tabs sit flush with the scroller top (no 6px peek strip) */
     #cps-root .cps-settings-scroll,
     .cps-pane-settings .cps-settings-scroll {
         padding-top: 0 !important;
@@ -23401,7 +23383,7 @@ html body.cps-light-theme .cps-chat-illust-cap { color: rgba(40, 48, 64, 0.86); 
 }
 
 @media (max-width: 768px) {
-    .cps-lightbox-bar { gap: 4px 6px; padding: 0 0 2px; }
+.cps-lightbox-bar { gap: 4px 6px; padding: 0 0 2px; }
     .cps-lightbox-info b { font-size: 12px; }
     .cps-lightbox-actions { gap: 4px; justify-content: flex-start; }
     .cps-lightbox-actions .cps-btn { height: 28px; padding: 0 7px; font-size: 11px; }
@@ -23415,4 +23397,70 @@ html body.cps-light-theme .cps-chat-illust-cap { color: rgba(40, 48, 64, 0.86); 
     .cps-chat-illust-head { padding: 6px 8px; gap: 6px; }
     .cps-chat-illust-grid { padding: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .cps-chat-illust-cap { padding: 5px 6px; font-size: 11px; }
+}
+
+/* ===== v2.5.1 Polish, Contrast & Perf Layer ===== */
+/* 1. Extend content-visibility to remaining large wardrobe/preset cards */
+.cps-character-card,
+.cps-outfit-card,
+.cps-combo-card,
+.cps-preset-visual-card,
+.cps-extract-preset-card,
+.cps-extract-outfit-card,
+.cps-extract-combo-card {
+    content-visibility: auto;
+    contain-intrinsic-size: 160px 230px;
+}
+
+/* 2. Refined slot resize grip active accent (uses existing .cps-resize-grip child) */
+#cps-editor-text[hidden] + .cps-text-resize-handle {
+    display: none;
+}
+.cps-slot-resize-handle:hover .cps-resize-grip,
+.cps-slot-resize-handle:active .cps-resize-grip,
+.cps-slot-resize-handle.is-dragging .cps-resize-grip {
+    background: var(--cps-accent, #7c3aed);
+    opacity: 0.92;
+}
+
+/* 3. Readable placeholder contrast in both dark and light (.cps-theme-light) themes */
+#cps-root ::placeholder,
+.cps-v25-modal-card ::placeholder {
+    color: var(--cps-muted, #94a3b8);
+    opacity: 0.92;
+}
+#cps-root.cps-theme-light ::placeholder,
+.cps-overlay.cps-theme-light ::placeholder {
+    color: #525d6d;
+    opacity: 0.92;
+}
+
+/* 4. Consistent v2.5 modal light/dark contrast & crisp mobile spacing */
+.cps-v25-modal-card {
+    background: var(--cps-panel, #171b26);
+    color: var(--cps-text, #eef2f7);
+    border: 1px solid var(--cps-line, rgba(255, 255, 255, 0.14));
+}
+.cps-theme-light .cps-v25-modal-card {
+    background: #ffffff;
+    color: #1c2430;
+    border-color: rgba(15, 23, 42, 0.14);
+}
+
+/* 5. Mobile touch-scroll containment & safe-area polish (<= 768px) */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) and (max-width: 1024px) {
+    #cps-root .cps-filter-scroll,
+    #cps-root .cps-filter-chips {
+        overscroll-behavior-x: contain;
+        touch-action: pan-x pan-y;
+    }
+    #cps-root .cps-workbench-footer,
+    #cps-pane-workbench .cps-gen-footer {
+        padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+    }
+    .cps-v25-modal-card {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
+    }
 }
