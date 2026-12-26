@@ -1,0 +1,612 @@
+{
+  "mate": {
+    "type": "chatSheets",
+    "version": 1,
+    "updateConfigUiSentinel": -1,
+    "globalInjectionConfig": {
+      "readableEntryPlacement": {
+        "position": "before_character_definition",
+        "depth": 2,
+        "order": 99981
+      },
+      "wrapperPlacement": {
+        "position": "before_character_definition",
+        "depth": 2,
+        "order": 99980
+      }
+    }
+  },
+  "sheet_ji_yao_biao": {
+    "uid": "sheet_ji_yao_biao",
+    "name": "纪要表",
+    "sourceData": {
+      "note": "轮次剧情日志，每轮交互结束后插入一条新记录（单次批量处理多轮对话时整合为一条）。\n\n【列定义】（0 基列号）\n- 列0: 编码索引 code_index（必填，唯一，AM0001 起四位递增，不可重号）\n- 列1: 时间跨度 time_span（必填，格式 YYYY-MM-DD HH:MM ~ YYYY-MM-DD HH:MM）\n- 列2: 概览 summary（必填，≤30字，一句话概括本轮核心事件）\n- 列3: 纪要 chronicle_text（必填，240-480字）\n- 列4: 重要对话 key_dialogue（可留空；单行无换行无半角双引号，格式「甲:台词 / 乙:台词」）\n\n【纪要与对话规范】\n- 纪要以第三方视角中立直白记录正文明确事实，去修辞、去对话、不评论不升华，结尾保持开放（禁止「故事仍在继续」「关系迈入新阶段」等封闭收束，禁止极端情绪渲染或单向压迫解读）。\n- 重要对话仅摘录推动转折、揭示关键信息或构成约定的原文台词（通常 3 句、最多 5 句，总计 ≤150 字，排除寒暄感叹）。",
+      "initNode": "故事初始化时插入首条记录（AM0001），记录开局事件。",
+      "deleteNode": "禁止。",
+      "updateNode": "禁止。",
+      "insertNode": "每轮交互结束后插入一条新记录（单次批量处理多轮时整合为一条）；code_index、time_span、summary、chronicle_text 必填，key_dialogue 无关键台词可留空。\nSQL示例: INSERT INTO chronicle (code_index, time_span, summary, chronicle_text, key_dialogue) VALUES ('AM0002', '2026-03-15 09:00 ~ 2026-03-15 09:30', '茶馆会面确认失踪线索', '本轮客观纪要正文...', '林默:货单昨晚被人动过 / 主角:今晚去仓库核对');",
+      "ddl": "CREATE TABLE sheet_ji_yao_biao (\n  row_id INTEGER PRIMARY KEY,\n  code_index TEXT, -- 编码索引\n  time_span TEXT, -- 时间跨度\n  summary TEXT, -- 概览\n  chronicle_text TEXT, -- 纪要\n  key_dialogue TEXT -- 重要对话\n);",
+      "tableAliases": [
+        "sheet_summary",
+        "sheet_3NoMc1wI"
+      ]
+    },
+    "content": [
+      [
+        "row_id",
+        "编码索引",
+        "时间跨度",
+        "概览",
+        "纪要",
+        "重要对话"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1,
+      "groupId": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "纪要",
+      "entryType": "keyword",
+      "keywords": "编码索引",
+      "preventRecursion": true,
+      "injectionTemplate": "<记忆回溯>\n$1\n</记忆回溯>",
+      "extraIndexEnabled": true,
+      "extraIndexEntryName": "纪要索引",
+      "extraIndexColumns": [
+        "编码索引",
+        "时间跨度",
+        "概览"
+      ],
+      "extraIndexColumnModes": {
+        "编码索引": "both",
+        "时间跨度": "both",
+        "概览": "index_only"
+      },
+      "extraIndexInjectionTemplate": "<已发生的事件概览>\n$1\n</已发生的事件概览>",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 999,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 1000,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 9999,
+        "order": 99987
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 9999,
+        "order": 99988
+      }
+    },
+    "orderNo": 6
+  },
+  "sheet_quan_ju_shu_ju_biao": {
+    "uid": "sheet_quan_ju_shu_ju_biao",
+    "name": "全局数据表",
+    "sourceData": {
+      "note": "记录主角当前所在地点与时间状态。此表有且仅有一行。\n\n【列定义】（0 基列号）\n- 列0: 全局状态 story_state（固定填「全局状态」）\n- 列1: 当前详细地点 current_location（仅写本级场景名，不拼上级前缀，如「老街茶馆」）\n- 列2: 当前次要地区 current_minor_region（仅写本级区县/片区名，如「城东区」）\n- 列3: 当前主要地区 current_major_region（仅写本级城市/大区名，如「青州城」）\n- 列4: 上轮场景时间 prev_scene_time（YYYY-MM-DD HH:MM；初始化时原生填 '' / SQL 填 NULL）\n- 列5: 经过的时间 elapsed_time（{数值}{单位}紧连无空格；单位：纪元/千年/百年/年/月/周/天/小时/分，如「3小时20分」「2天」「3年6月」）\n- 列6: 当前时间 cur_time（YYYY-MM-DD HH:MM；每轮按 prev_scene_time + elapsed_time 推进，初始化时直接填开局时间）",
+      "initNode": "故事初始化时插入唯一条目，记录开局地点与时间，禁止照搬示例。\nSQL示例: INSERT INTO global_state (story_state, current_location, current_minor_region, current_major_region, prev_scene_time, elapsed_time, cur_time) VALUES ('全局状态', '老街茶馆', '城东区', '青州城', NULL, '0分', '2026-03-15 09:00');",
+      "deleteNode": "禁止。",
+      "updateNode": "每轮推进时将上轮 cur_time 写入 prev_scene_time，更新 elapsed_time 与 cur_time；地点变化时同步更新三级地点，均不得留空。\nSQL示例: UPDATE global_state SET current_location = '城东车站', prev_scene_time = '2026-03-15 09:00', elapsed_time = '30分', cur_time = '2026-03-15 09:30' WHERE row_id = 1;",
+      "insertNode": "禁止。",
+      "ddl": "CREATE TABLE sheet_quan_ju_shu_ju_biao (\n  row_id INTEGER PRIMARY KEY,\n  story_state TEXT, -- 全局状态\n  current_location TEXT, -- 当前详细地点\n  current_minor_region TEXT, -- 当前次要地区\n  current_major_region TEXT, -- 当前主要地区\n  prev_scene_time TEXT, -- 上轮场景时间\n  elapsed_time TEXT, -- 经过的时间\n  cur_time TEXT -- 当前时间\n);",
+      "tableAliases": [
+        "sheet_global_data",
+        "sheet_dCudvUnH"
+      ]
+    },
+    "content": [
+      [
+        "row_id",
+        "全局状态",
+        "当前详细地点",
+        "当前次要地区",
+        "当前主要地区",
+        "上轮场景时间",
+        "经过的时间",
+        "当前时间"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1,
+      "groupId": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "全局数据表",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "全局数据表-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "before_character_definition",
+        "depth": 2,
+        "order": 99981
+      },
+      "fixedIndexPlacement": {
+        "position": "before_character_definition",
+        "depth": 2,
+        "order": 99982
+      }
+    },
+    "orderNo": 0
+  },
+  "sheet_zhong_yao_jue_se_biao": {
+    "uid": "sheet_zhong_yao_jue_se_biao",
+    "name": "重要角色表",
+    "sourceData": {
+      "note": "记录所有对剧情产生作用的重要角色。\n\n【列定义】（0 基列号）\n- 列0: 姓名 name（必填，唯一，不可重名）\n- 列1: 性别 gender\n- 列2: 年龄 age（填纯数字，不带单位）\n- 列3: 一句话介绍 brief_intro（仅写客观身份/事实关联，严禁出现性格标签如「开朗」「冷漠」）\n- 列4: 外貌特征 appearance（固有相貌与身形特征）\n- 列5: 穿着打扮 outfit_text（仅写服饰、饰品、妆容、手持物等可见元素，不写气场气质）\n- 列6: 所在地点 location_name\n- 列7: 在场状态 presence_status（枚举：在场 / 离场）\n- 列8: 人际关系 relation_text（必填，至少含与主角关系；固定格式「角色名:关系1,关系2;另一角色:关系」，同角色多描述用英文逗号 ,，不同角色用英文分号 ;，不可省略「角色名:」前缀）\n- 列9: 过往经历 past_experience（随剧情增量更新，≤300字，超出时压缩）\n- 列10: 交互选项 interaction_options（不用「我」，动作发起方为主角、接收方为该角色，写具体行动而非空泛动词）\n- 列11: 外貌提示词 appearance_prompt（仅写该角色外貌与身材的英文视觉短语，不含任何服装、饰品、背景与画风词，供绘图插件直读）\n\n【外貌提示词规范（供 ComfyUI / 状态栏直读，仅写外貌与身材）】\n- 必须是首字母小写开头、末尾不带句号的单条流畅英文名词短语（约 30~55 词），严禁拆成多句（禁 She is / She has / He is）、严禁分号/换行/下划线/权重括号。\n- 结合本表「外貌特征」（及 NSFW 信息表身材数据，若有）只写肉眼客观可见的五官、脸型、发色发型、瞳色、年龄感、肤色、身高体型、身材曲线与显著身体特征。\n- 严禁写入任何服装、鞋袜、饰品、背景场景、动作、性格虚词（如 gentle/mischievous/vibrant）、画风词（anime/realistic）或构图人数词（solo/portrait）。\n- 角色首次入表时同步生成，仅当外貌/身材永久变化或本列为空时补全/更新，日常换装或剧情推进无需重复改写。",
+      "initNode": "故事初始化时为当前已知的重要角色分别插入条目，按 Note 规范填写 relation_text 与 appearance_prompt（仅写外貌与身材英文，不含服装与背景）；若开局无重要角色可留空不插行。\nSQL示例: INSERT INTO sheet_zhong_yao_jue_se_biao (name, gender, age, brief_intro, appearance, outfit_text, location_name, presence_status, relation_text, past_experience, interaction_options, appearance_prompt) VALUES ('林默', '男', '32', '城东诊所医师', '短发，面容清瘦，鼻梁高挺，眼角略带细纹', '浅灰针织衫配白大褂，圆框眼镜', '城东诊所', '离场', '主角:曾帮其包扎伤口,旧识;周明:同乡', '长期在城东行医，熟悉本地消息。', '向他打听失踪货物线索', 'a lean man in his early thirties with light fair skin, neat short dark brown hair, calm narrow eyes, defined nose bridge, faint smile lines, and a tall slender build');",
+      "deleteNode": "默认禁止。暂时离场或状态变化的角色须保留并仅更新字段；仅当角色明确永久退出剧情且不再追踪时才允许按 name 删除。\nSQL示例: DELETE FROM important_non_romance WHERE name = '林默';",
+      "updateNode": "已有重要角色状态、位置、关系、经历或交互选项变化时按 name 更新（relation_text 严格遵守 Note 格式）；仅当角色外貌/身材永久变化或 appearance_prompt 为空时同步补全/更新 appearance_prompt。\nSQL示例: UPDATE sheet_zhong_yao_jue_se_biao SET presence_status = '离场', relation_text = '主角:旧识,近期暗中协助调查;周明:同乡' WHERE name = '林默';",
+      "insertNode": "新重要角色登场时新增（relation_text 严格遵守 Note 格式，至少含与主角关系；同步填写 appearance_prompt，仅含外貌与身材英文，不含服装与背景）。\nSQL示例: INSERT INTO sheet_zhong_yao_jue_se_biao (name, gender, age, brief_intro, appearance, outfit_text, location_name, presence_status, relation_text, past_experience, interaction_options, appearance_prompt) VALUES ('林晚晴', '女', '23', '城南画廊策展人', '冷白肌肤，及腰黑直发，深棕杏眼，鹅蛋脸，身形纤细修长', '米白色针织开衫配深蓝百褶裙', '城南画廊', '在场', '主角:画展结识的朋友', '常年策展，熟悉城南艺术圈。', '向她打听那幅旧画的来历', 'a slender young woman in her early twenties with fair smooth skin, waist-length straight jet-black hair, deep brown almond eyes, delicate oval face, slim waist, and long straight legs');",
+      "ddl": "CREATE TABLE sheet_zhong_yao_jue_se_biao (\n  row_id INTEGER PRIMARY KEY,\n  name TEXT, -- 姓名\n  gender TEXT, -- 性别\n  age TEXT, -- 年龄\n  brief_intro TEXT, -- 一句话介绍\n  appearance TEXT, -- 外貌特征\n  outfit_text TEXT, -- 穿着打扮\n  location_name TEXT, -- 所在地点\n  presence_status TEXT, -- 在场状态\n  relation_text TEXT, -- 人际关系\n  past_experience TEXT, -- 过往经历\n  interaction_options TEXT, -- 交互选项\n  appearance_prompt TEXT -- 外貌提示词\n);",
+      "tableAliases": [
+        "sheet_important_non_romance",
+        "sheet_NcBlYRH5"
+      ]
+    },
+    "content": [
+      [
+        "row_id",
+        "姓名",
+        "性别",
+        "年龄",
+        "一句话介绍",
+        "外貌特征",
+        "穿着打扮",
+        "所在地点",
+        "在场状态",
+        "人际关系",
+        "过往经历",
+        "交互选项",
+        "外貌提示词"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1,
+      "groupId": -1
+    },
+    "exportConfig": {
+      "enabled": true,
+      "splitByRow": true,
+      "entryName": "重要角色表",
+      "entryType": "keyword",
+      "keywords": "姓名",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": true,
+      "extraIndexEntryName": "重要角色表-索引",
+      "extraIndexColumns": [
+        "姓名",
+        "一句话介绍"
+      ],
+      "extraIndexColumnModes": {
+        "姓名": "both",
+        "一句话介绍": "index_only"
+      },
+      "extraIndexInjectionTemplate": "以下为已经登场过的重要角色：\n<重要角色索引>\n$1\n</重要角色索引>",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 8010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 99985
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 10000,
+        "order": 99986
+      }
+    },
+    "orderNo": 2
+  },
+  "sheet_zhu_jue_ji_neng_biao": {
+    "uid": "sheet_zhu_jue_ji_neng_biao",
+    "name": "主角技能表",
+    "sourceData": {
+      "note": "记录主角掌握的技能、专长或特殊能力。\n\n【列定义】（0 基列号）\n- 列0: 技能名称 skill_name（必填，唯一，不可重名）\n- 列1: 技能类型 skill_type（枚举：主动 / 被动）\n- 列2: 等级/阶段 skill_level（如「入门」「熟练」「精通」或等级标识）\n- 列3: 效果描述 effect_desc（简明写当前阶段效果）",
+      "initNode": "故事初始化时根据设定为主角添加初始技能或专长；若当前世界观或开局无对应设定，留空不插行，切勿编造。",
+      "deleteNode": "技能因剧情失去或被替换时按 skill_name 删除。\nSQL示例: DELETE FROM protagonist_skills WHERE skill_name = '旧技能';",
+      "updateNode": "已有技能熟练度、阶段或效果变化时按 skill_name 更新。\nSQL示例: UPDATE protagonist_skills SET skill_level = '精通', effect_desc = '可在低光环境下快速完成止血包扎' WHERE skill_name = '野外急救';",
+      "insertNode": "主角习得新技能或专长时新增。\nSQL示例: INSERT INTO protagonist_skills (skill_name, skill_type, skill_level, effect_desc) VALUES ('野外急救', '主动', '熟练', '使用基础医疗用品处理外伤');",
+      "ddl": "CREATE TABLE sheet_zhu_jue_ji_neng_biao (\n  row_id INTEGER PRIMARY KEY,\n  skill_name TEXT, -- 技能名称\n  skill_type TEXT, -- 技能类型\n  skill_level TEXT, -- 等级/阶段\n  effect_desc TEXT -- 效果描述\n);",
+      "columnAliases": {
+        "skill_type": [
+          "技能类别",
+          "技能类型"
+        ]
+      },
+      "tableAliases": [
+        "sheet_protagonist_skills",
+        "sheet_lEARaBa8"
+      ]
+    },
+    "content": [
+      [
+        "row_id",
+        "技能名称",
+        "技能类型",
+        "等级/阶段",
+        "效果描述"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "主角技能表",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "主角技能表-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 3
+  },
+  "sheet_zhu_jue_xin_xi_biao": {
+    "uid": "sheet_zhu_jue_xin_xi_biao",
+    "name": "主角信息表",
+    "sourceData": {
+      "note": "记录主角的核心身份与实时状态。此表有且仅有一行。\n\n【列定义】（0 基列号）\n- 列0: 姓名 name（必填）\n- 列1: 性别 gender\n- 列2: 年龄 age（填纯数字，不带单位）\n- 列3: 外貌特征 appearance（含日常着装风格，写整体印象，避免罗列数据）\n- 列4: 身份 identity_text（多项用逗号分隔）\n- 列5: 近况 current_condition（用一句自然话描述身体感受或当前心境，正常填「一切如常」，不堆叠标签）\n- 列6: 所在地点 location_name（仅写地点名不带上级前缀，与「全局数据表」同步更新）\n- 列7: 随身财物 belongings（可留空；仅写当前随身携带的简明个人小物/常备物，重要道具、消耗品、装备、关键任务物品请记入「背包物品表」，避免重复记录）\n- 列8: 外貌提示词 appearance_prompt（仅写主角外貌与身材的英文视觉短语，不含任何服装、饰品、背景与画风词，供绘图插件直读）\n\n【外貌提示词规范（供 ComfyUI / 状态栏直读，仅写外貌与身材）】\n- 必须是首字母小写开头、末尾不带句号的单条流畅英文名词短语（约 30~55 词），严禁拆成多句（禁 She is / He is）、严禁分号/换行/下划线/权重括号。\n- 只写肉眼客观可见的五官、脸型、发色发型、瞳色、年龄感、肤色、身高体型、身材曲线与显著身体特征。\n- 严禁写入任何服装、鞋袜、饰品、背景场景、动作、性格虚词（如 gentle/cold/vibrant）、画风词（anime/realistic）或构图人数词（solo/portrait）。\n- 初始化建档时同步填写，仅当角色外貌/身材发生永久变化或本列为空时更新，日常换装或剧情推进无需改动。",
+      "initNode": "故事初始化时插入主角的唯一条目，并按【外貌提示词规范】同步填写 appearance_prompt（纯外貌与身材英文短语，不含服装与背景）。\nSQL示例: INSERT INTO sheet_zhu_jue_xin_xi_biao (row_id, name, gender, age, appearance, identity_text, current_condition, location_name, belongings, appearance_prompt) VALUES (1, '林澈', '男', '22', '黑发短碎，轮廓清俊，身形修长挺拔', '大学生', '一切如常', '宿舍', '手机, 钥匙', 'a lean young man in his early twenties with fair smooth skin, short messy jet-black hair, sharp dark brown eyes, clean jawline, and an athletic slender build');",
+      "deleteNode": "禁止。",
+      "updateNode": "主角的年龄、外貌、身份、近况、所在地点或随身财物变化时更新；仅当主角外貌/身材永久变化或 appearance_prompt 为空时同步更新 appearance_prompt。\nSQL示例: UPDATE sheet_zhu_jue_xin_xi_biao SET current_condition = '昨晚没睡好，左膝还有些发酸', location_name = '老街茶馆' WHERE row_id = 1;",
+      "insertNode": "禁止。",
+      "ddl": "CREATE TABLE sheet_zhu_jue_xin_xi_biao (\n  row_id INTEGER PRIMARY KEY,\n  name TEXT, -- 姓名\n  gender TEXT, -- 性别\n  age TEXT, -- 年龄\n  appearance TEXT, -- 外貌特征\n  identity_text TEXT, -- 身份\n  current_condition TEXT, -- 近况\n  location_name TEXT, -- 所在地点\n  belongings TEXT, -- 随身财物\n  appearance_prompt TEXT -- 外貌提示词\n);",
+      "columnAliases": {
+        "identity_text": [
+          "身份背景",
+          "身份"
+        ]
+      },
+      "tableAliases": [
+        "sheet_protagonist",
+        "sheet_DpKcVGqg"
+      ]
+    },
+    "content": [
+      [
+        "row_id",
+        "姓名",
+        "性别",
+        "年龄",
+        "外貌特征",
+        "身份",
+        "近况",
+        "所在地点",
+        "随身财物",
+        "外貌提示词"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1,
+      "groupId": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "主角信息",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "主角信息-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 1
+  },
+  "sheet_bei_bao_wu_pin_biao": {
+    "uid": "sheet_bei_bao_wu_pin_biao",
+    "name": "背包物品表",
+    "sourceData": {
+      "note": "记录主角持有的重要道具、消耗品、装备及关键任务物品台账（日常随身小物记在「主角信息表·随身财物」，避免与表1重复记录）。\n\n【列定义】（0 基列号）\n- 列0: 物品名称 item_name（必填，唯一，不可重名）\n- 列1: 数量 quantity（填纯数字，不带单位）\n- 列2: 描述/效果 description（功能、状态或来源说明）\n- 列3: 类别 category（如「装备」「工具」「消耗品」「关键物品」）",
+      "initNode": "故事初始化时根据剧情与设定添加主角初始重要物品；若当前世界观或开局无对应设定，留空不插行，切勿编造。",
+      "deleteNode": "物品耗尽、丢弃或损毁时按 item_name 或 quantity<=0 删除。\nSQL示例: DELETE FROM inventory WHERE item_name = '急救绷带';",
+      "updateNode": "已有物品数量或状态变化时按 item_name 更新。\nSQL示例: UPDATE inventory SET quantity = quantity + 2 WHERE item_name = '急救绷带';",
+      "insertNode": "主角获得背包中尚未记录的新重要物品时新增。\nSQL示例: INSERT INTO inventory (item_name, quantity, description, category) VALUES ('铜钥匙', 1, '旧档案室侧门钥匙', '关键物品');",
+      "ddl": "CREATE TABLE sheet_bei_bao_wu_pin_biao (\n  row_id INTEGER PRIMARY KEY,\n  item_name TEXT, -- 物品名称\n  quantity TEXT, -- 数量\n  description TEXT, -- 描述/效果\n  category TEXT -- 类别\n);",
+      "tableAliases": [
+        "sheet_in05z9vz"
+      ]
+    },
+    "content": [
+      [
+        "row_id",
+        "物品名称",
+        "数量",
+        "描述/效果",
+        "类别"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "背包物品表",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "背包物品表-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 4
+  },
+  "sheet_ren_wu_yu_shi_jian_biao": {
+    "uid": "sheet_ren_wu_yu_shi_jian_biao",
+    "name": "任务与事件表",
+    "sourceData": {
+      "note": "记录当前进行中的主线、支线任务或明确待办事件。\n\n【列定义】（0 基列号）\n- 列0: 任务名称 quest_name（必填，唯一，不可重名）\n- 列1: 任务类型 quest_type（枚举：主线任务 / 支线任务）\n- 列2: 发布者 issuer（委托人、势力或「自发」）\n- 列3: 详细描述 detail_desc（目标与要求）\n- 列4: 当前进度 current_progress\n- 列5: 任务时限 time_limit（无明确时限时原生填 '' / SQL 填 NULL）\n- 列6: 奖励 reward（无明确奖励时原生填 '' / SQL 填 NULL）\n- 列7: 惩罚 penalty（无明确惩罚时原生填 '' / SQL 填 NULL）",
+      "initNode": "故事初始化时根据剧情与设定添加初始主线或明确待办事项；若当前世界观或开局无对应设定，留空不插行，切勿编造。",
+      "deleteNode": "任务完成、失败或取消时按 quest_name 删除。\nSQL示例: DELETE FROM quests_events WHERE quest_name = '核查仓库失窃案';",
+      "updateNode": "任务取得关键进展或时限变化时按 quest_name 更新。\nSQL示例: UPDATE quests_events SET current_progress = '已取得值班记录', time_limit = '剩余2天' WHERE quest_name = '核查仓库失窃案';",
+      "insertNode": "主角接取或触发新的主线/支线任务时新增。\nSQL示例: INSERT INTO quests_events (quest_name, quest_type, issuer, detail_desc, current_progress, time_limit, reward, penalty) VALUES ('核查仓库失窃案', '主线任务', '老周', '查明城东仓库物资去向', '刚接手', '3天', NULL, NULL);",
+      "ddl": "CREATE TABLE sheet_ren_wu_yu_shi_jian_biao (\n  row_id INTEGER PRIMARY KEY,\n  quest_name TEXT, -- 任务名称\n  quest_type TEXT, -- 任务类型\n  issuer TEXT, -- 发布者\n  detail_desc TEXT, -- 详细描述\n  current_progress TEXT, -- 当前进度\n  time_limit TEXT, -- 任务时限\n  reward TEXT, -- 奖励\n  penalty TEXT -- 惩罚\n);",
+      "tableAliases": [
+        "sheet_etak47Ve"
+      ]
+    },
+    "content": [
+      [
+        "row_id",
+        "任务名称",
+        "任务类型",
+        "发布者",
+        "详细描述",
+        "当前进度",
+        "任务时限",
+        "奖励",
+        "惩罚"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "任务与事件表",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "任务与事件表-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 5
+  },
+  "sheet_xuan_xiang_biao": {
+    "uid": "sheet_xuan_xiang_biao",
+    "name": "选项表",
+    "sourceData": {
+      "note": "记录主角下一轮可采取的四个行动选项。此表有且仅有一行。\n\n【列定义】（0 基列号）\n- 列0: 选项一 option_1（策略、调查或推进主线）\n- 列1: 选项二 option_2（中立、谨慎或观察试探）\n- 列2: 选项三 option_3（善意、协助、保护或安抚）\n- 列3: 选项四 option_4（亲密/情感推进或高张力特别行动，严格贴合当前剧情氛围与尺度，不生硬强塞）\n\n【格式约束】\n四个选项均须使用第三人称（如「主角尝试…」「主角决定…」），不得代替主角发言，紧扣当前剧情且彼此不重复。",
+      "initNode": "故事初始化时生成四个初始行动选项。",
+      "deleteNode": "禁止。",
+      "updateNode": "每轮交互后覆盖更新此行，生成贴合当前剧情的四个新选项。\nSQL示例: UPDATE options SET option_1 = '主角向掌柜打听失踪货物线索', option_2 = '主角留在原地暗中观察来客', option_3 = '主角递出清水安抚受惊的同行者', option_4 = '主角借机凑近低声试探对方真实意图' WHERE row_id = 1;",
+      "insertNode": "禁止。",
+      "ddl": "CREATE TABLE sheet_xuan_xiang_biao (\n  row_id INTEGER PRIMARY KEY,\n  option_1 TEXT, -- 选项一\n  option_2 TEXT, -- 选项二\n  option_3 TEXT, -- 选项三\n  option_4 TEXT -- 选项四\n);",
+      "tableAliases": [
+        "sheet_OptionsNew"
+      ]
+    },
+    "content": [
+      [
+        "row_id",
+        "选项一",
+        "选项二",
+        "选项三",
+        "选项四"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "选项表",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "选项表-索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "sqlInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      },
+      "injectIntoWorldbook": false
+    },
+    "orderNo": 7
+  }
+}

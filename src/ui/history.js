@@ -13,7 +13,9 @@ import {
     deepClone,
 } from '../profileManager.js';
 import {
-    getHistory,
+    getHistoryPage,
+    countRecords,
+    STORE_NAMES,
     deleteHistory,
     clearHistory,
     addHistory,
@@ -42,10 +44,19 @@ import { htmlValue } from './helpers.js';
 export const historyMethods = {
     async openHistory() {
         this.setBusy(true, '读取历史记录');
+        const PAGE_SIZE = 48;
         let records = [];
+        let totalCount = 0;
+        let hasMore = false;
         try {
-            records = await getHistory();
-            this.historyCount = records.length;
+            const [firstPage, total] = await Promise.all([
+                getHistoryPage({ limit: PAGE_SIZE, offset: 0 }),
+                countRecords(STORE_NAMES.history).catch(() => 0),
+            ]);
+            records = firstPage;
+            totalCount = Math.max(total, records.length);
+            hasMore = records.length < totalCount && firstPage.length >= PAGE_SIZE;
+            this.historyCount = totalCount;
             this.updateStorageCountsUI();
         } catch (error) {
             this.reportError(error, '读取历史失败');
@@ -90,7 +101,7 @@ export const historyMethods = {
         };
         const modal = this.openAppDialog({
             title: '生图历史',
-            subtitle: `${records.length} 条记录 · 图片缓存保存在当前浏览器的 IndexedDB`,
+            subtitle: `${totalCount} 条记录 · 按页游标加载（首屏 ${records.length} 条）`,
             wide: true,
             extraClass: 'cps-history-dialog',
             onClose: () => {
@@ -102,7 +113,8 @@ export const historyMethods = {
                         <div class="cps-history-filter-label"><i class="fa-solid fa-filter"></i><span>按角色筛选</span></div>
                         <div class="cps-history-filter-bar" id="cps-history-filter-bar">${filterBarHtml()}</div>
                     </div>
-                    <div class="cps-history-grid" id="cps-history-grid"></div>`
+                    <div class="cps-history-grid" id="cps-history-grid"></div>
+                    <div class="cps-history-more-wrap" id="cps-history-more-wrap" style="display:flex;justify-content:center;padding:10px 0 2px;"></div>`
                 : `<div class="cps-preview-empty"><div class="cps-preview-empty-mark"><i class="fa-solid fa-clock-rotate-left"></i></div><div><b>还没有生图历史</b><p>成功出图后会自动保存提示词、参数、种子和图片缩略图。</p></div></div>`,
         });
         this.historyModal = modal;
@@ -158,10 +170,37 @@ export const historyMethods = {
                         </button>
                     </div>`;
             }).join('');
+            const moreWrap = modal.body.querySelector('#cps-history-more-wrap');
+            if (moreWrap) {
+                if (hasMore) {
+                    moreWrap.innerHTML = `<button type="button" class="cps-btn cps-btn-ghost" id="cps-history-load-more">加载更多历史（已加载 ${records.length} / ${totalCount}）</button>`;
+                    moreWrap.querySelector('#cps-history-load-more')?.addEventListener('click', async (ev) => {
+                        const btn = ev.currentTarget;
+                        btn.disabled = true;
+                        btn.textContent = '加载中...';
+                        try {
+                            const nextPage = await getHistoryPage({ limit: PAGE_SIZE, offset: records.length });
+                            if (nextPage.length) records = records.concat(nextPage);
+                            hasMore = records.length < totalCount && nextPage.length >= PAGE_SIZE;
+                            renderGrid();
+                        } catch (err) {
+                            this.reportError(err, '加载更多历史失败');
+                        }
+                    });
+                } else {
+                    moreWrap.innerHTML = '';
+                }
+            }
         };
         const refreshRecords = async () => {
-            records = await getHistory();
-            this.historyCount = records.length;
+            const [firstPage, total] = await Promise.all([
+                getHistoryPage({ limit: Math.max(PAGE_SIZE, records.length), offset: 0 }),
+                countRecords(STORE_NAMES.history).catch(() => 0),
+            ]);
+            records = firstPage;
+            totalCount = Math.max(total, records.length);
+            hasMore = records.length < totalCount;
+            this.historyCount = totalCount;
             this.updateStorageCountsUI();
             await this.reloadWardrobeData().catch(() => {});
             renderGrid();

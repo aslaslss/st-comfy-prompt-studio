@@ -1,6 +1,7 @@
 /**
  * Small DOM helpers shared by the main UI. Deliberately framework-free.
  */
+import { setMainStyleEnabled, syncMainStyleState } from './styleManager.js';
 
 let modalStack = [];
 let toastStack = null;
@@ -261,6 +262,7 @@ export function openModal({
     onClose = null,
     labelledBy = '',
 } = {}) {
+    setMainStyleEnabled(true);
     const titleId = labelledBy || `cps_dialog_title_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const overlay = document.createElement('div');
     const isLight = document.body.classList.contains('cps-light-theme');
@@ -302,6 +304,7 @@ export function openModal({
         setTimeout(() => {
             overlay.remove();
             onClose?.();
+            syncMainStyleState();
         }, 120);
     };
     const onKeyDown = (event) => {

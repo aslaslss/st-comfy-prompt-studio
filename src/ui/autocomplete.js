@@ -35,6 +35,13 @@ export const autocompleteMethods = {
             this.closeAutocomplete();
             return;
         }
+        if (!this.tagsLoaded && typeof this.ensureTagsLoaded === 'function') {
+            this.ensureTagsLoaded({ render: false }).then(() => {
+                if (this.isOpen && !this.destroyed && document.activeElement === target) {
+                    this.updateAutocomplete(target);
+                }
+            });
+        }
         ac.timer = setTimeout(() => {
             ac.timer = null;
             this.updateAutocomplete(target);

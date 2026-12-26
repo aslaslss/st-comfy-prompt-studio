@@ -20,7 +20,7 @@ import {
     getOutfits,
     saveOutfit,
     deleteOutfit,
-    getHistory,
+    getHistoryPage,
     addHistory,
     getOutfitCombos,
     saveOutfitCombo,
@@ -304,7 +304,7 @@ export const wardrobeMethods = {
     },
 
     async reloadWardrobeData() {
-        let [characters, outfits, history] = await Promise.all([getCharacters(), getOutfits(), getHistory().catch(() => [])]);
+        let [characters, outfits, history] = await Promise.all([getCharacters(), getOutfits(), getHistoryPage({ limit: 48, offset: 0 }).catch(() => [])]);
         if (!this.dbSyncBusy && !this._charWriteLockActive && dedupeSameCardCharacters(characters).toDeleteIds.length > 0) {
             characters = await runWithCharacterWriteLock(this, async () => {
                 const latest = await getCharacters();
@@ -1295,7 +1295,7 @@ export const wardrobeMethods = {
 
     async refreshHistoryCache() {
         try {
-            this.historyRecords = await getHistory();
+            this.historyRecords = await getHistoryPage({ limit: 48, offset: 0 });
         } catch {
             this.historyRecords = this.historyRecords || [];
         }
@@ -2935,13 +2935,9 @@ export const wardrobeMethods = {
 
     presetCoverEditorHtml(draft) {
         const previewBlob = draft.coverThumbBlob || draft.coverBlob || null;
-        let url = '';
-        if (previewBlob) {
-            try { url = URL.createObjectURL(previewBlob); } catch { url = ''; }
-        }
         return `<div class="cps-preset-cover-editor" data-pce-root>
             <div class="cps-preset-cover-preview" data-pce-preview>
-                ${url ? `<img src="${url}" alt="封面预览">` : '<span class="cps-meta">暂无封面图（可选 · 3:4 比例展示）</span>'}
+                <span class="cps-meta">${previewBlob ? '加载封面预览...' : '暂无封面图（可选 · 3:4 比例展示）'}</span>
             </div>
             <div class="cps-preset-cover-btns">
                 <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-pce-upload><i class="fa-solid fa-upload"></i>本地上传</button>
@@ -2972,6 +2968,7 @@ export const wardrobeMethods = {
                 if (clearBtn) clearBtn.disabled = true;
             }
         };
+        refreshPreview();
         root.addEventListener('click', async (e) => {
             if (e.target.closest?.('[data-pce-upload]')) {
                 const file = await pickFile({ accept: 'image/*' });
@@ -2983,7 +2980,7 @@ export const wardrobeMethods = {
                 return;
             }
             if (e.target.closest?.('[data-pce-gallery]')) {
-                const records = await getHistory({ limit: 48 }).catch(() => []);
+                const records = await getHistoryPage({ limit: 48, offset: 0 }).catch(() => []);
                 const withImg = records.filter((r) => r?.images?.[0]?.blob || r?.images?.[0]?.thumbBlob);
                 if (!withImg.length) {
                     toast('历史图库中还没有可选图片。', 'info');

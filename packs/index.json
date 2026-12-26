@@ -8,23 +8,25 @@
   },
   "packs": [
     {
-      "id": "local-tags-2025-03-31",
+      "id": "remote:tags_2025_03_31.sql",
       "name": "WeiLin 云端 Tag 词库（2025-03-31）",
-      "description": "WeiLin 通用 Tag 词库：人物 / 服饰 / 表情动作 / 画面 / 环境 / 场景 / 物品 / 镜头 / 汉服 / 魔法系，共约 3900 条，带中文释义与分类。",
+      "description": "WeiLin 通用 Tag 词库：人物 / 服饰 / 表情动作 / 画面 / 环境 / 场景 / 物品 / 镜头 / 汉服 / 魔法系，共约 3900 条，带中文释义与分类（按需云端下载或本地导入，不再随扩展包常驻）。",
       "file": "tags_2025_03_31.sql",
+      "remotePath": "tags_2025_03_31.sql",
       "format": "sql",
-      "source": "local",
+      "source": "remote",
       "group": "weilin-tags",
       "category": "",
       "size": 1187624
     },
     {
-      "id": "local-weilin-nsfw-2025-04-01",
+      "id": "remote:weilin_NSFW词库_2025_04_01_001.sql",
       "name": "WeiLin NSFW 词库（2025-04-01）",
-      "description": "WeiLin 专属 NSFW 词库（R18 词），约 160 条，带中文释义与分组。",
+      "description": "WeiLin 专属 NSFW 词库（R18 词），约 160 条，带中文释义与分组（按需云端下载或本地导入，不再随扩展包常驻）。",
       "file": "weilin_NSFW词库_2025_04_01_001.sql",
+      "remotePath": "weilin_NSFW词库_2025_04_01_001.sql",
       "format": "sql",
-      "source": "local",
+      "source": "remote",
       "group": "weilin-nsfw",
       "category": "",
       "size": 40817

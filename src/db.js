@@ -548,6 +548,82 @@ export async function getHistory() {
     return history.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
 }
 
+/**
+ * Cursor-paginated reverse-chronological history query.
+ * Scans `createdAt` index in `'prev'` order and stops as soon as `limit` matching
+ * records are collected, avoiding full-store `getAll()` Blob scans.
+ */
+export async function getHistoryPage({ limit = 16, offset = 0, characterId = '', excludeSources = [] } = {}) {
+    const maxItems = Math.max(1, Math.min(64, Number(limit) || 16));
+    const skipCount = Math.max(0, Number(offset) || 0);
+    const charIdStr = String(characterId || '').trim();
+    const excluded = new Set(
+        (Array.isArray(excludeSources) ? excludeSources : [excludeSources])
+            .map((s) => String(s || '').trim().toLowerCase())
+            .filter(Boolean),
+    );
+    return withStore(STORE_NAMES.history, 'readonly', (store) => new Promise((resolve, reject) => {
+        const items = [];
+        let matchedSoFar = 0;
+        let settled = false;
+        const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            resolve(val);
+        };
+        const source = store.indexNames && store.indexNames.contains('createdAt')
+            ? store.index('createdAt')
+            : store;
+        let req;
+        try {
+            req = source.openCursor(null, 'prev');
+        } catch (err) {
+            // Fallback for minimal mock IDB stores without openCursor
+            const getAllReq = store.getAll();
+            getAllReq.onsuccess = () => {
+                const all = (Array.isArray(getAllReq.result) ? getAllReq.result : [])
+                    .sort((a, b) => (Number(b?.createdAt) || 0) - (Number(a?.createdAt) || 0));
+                const filtered = all.filter((rec) => {
+                    if (!rec) return false;
+                    if (charIdStr && !(Array.isArray(rec.characterIds) && rec.characterIds.map(String).includes(charIdStr))) return false;
+                    if (excluded.size && excluded.has(String(rec.source || '').trim().toLowerCase())) return false;
+                    return true;
+                });
+                finish(filtered.slice(skipCount, skipCount + maxItems));
+            };
+            getAllReq.onerror = () => reject(getAllReq.error || err);
+            return;
+        }
+        req.onsuccess = (ev) => {
+            const cursor = ev.target?.result || req.result;
+            if (!cursor) {
+                finish(items);
+                return;
+            }
+            const rec = cursor.value;
+            let ok = Boolean(rec);
+            if (ok && charIdStr) {
+                ok = Array.isArray(rec.characterIds) && rec.characterIds.map(String).includes(charIdStr);
+            }
+            if (ok && excluded.size) {
+                ok = !excluded.has(String(rec.source || '').trim().toLowerCase());
+            }
+            if (ok) {
+                if (matchedSoFar >= skipCount) {
+                    items.push(rec);
+                }
+                matchedSoFar += 1;
+                if (items.length >= maxItems) {
+                    finish(items);
+                    return;
+                }
+            }
+            cursor.continue();
+        };
+        req.onerror = () => reject(req.error || new Error('IndexedDB 游标分页读取历史失败。'));
+    }));
+}
+
 export async function getHistoryById(historyId) {
     if (!historyId) return null;
     return getRecord(STORE_NAMES.history, String(historyId));

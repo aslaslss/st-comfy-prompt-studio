@@ -11,9 +11,22 @@
  */
 import { createStudio, destroyStudio, getStudio } from './src/ui.js';
 import { createBridgeApi, BRIDGE_API_VERSION } from './src/bridgeApi.js';
-import { initSettings, clearSettings } from './src/profileManager.js';
+import {
+    initSettings,
+    clearSettings,
+    getActiveProfile,
+    getChatIllustrationSettings,
+    getRpFloatWindowSettings,
+    getDbSyncSettings,
+} from './src/profileManager.js';
 import { wipeDatabase, closeDatabase } from './src/db.js';
 import { toast } from './src/uiKit.js';
+import {
+    ensureHostLiteStyle,
+    removeHostLiteStyle,
+    setMainStyleEnabled,
+    syncMainStyleState,
+} from './src/styleManager.js';
 
 const MODULE_NAME = 'st-comfy-prompt-studio';
 const MENU_ID = 'cps-menu-entry';
@@ -27,6 +40,10 @@ let menuRetryTimer = null;
 let menuRetries = 0;
 let appReadyHandler = null;
 let documentReadyHandler = null;
+let lazyTriggerHandler = null;
+let lazyAcuBound = false;
+let lazyAcuRetryTimer = null;
+let idleBootHandle = null;
 
 function getContext() {
     try {
@@ -46,22 +63,31 @@ function ensureStudio() {
 async function openWorkbench(tab = '') {
     if (!active) return;
     try {
+        setMainStyleEnabled(true);
         const app = ensureStudio();
         await app.open(tab);
     } catch (error) {
         console.error(`[${MODULE_NAME}] open failed`, error);
+        syncMainStyleState();
         toast(error?.message || String(error), 'error', { title: '无法打开提示词工作台' });
     }
 }
 
 function statusText() {
     const app = getStudio();
-    if (!app?.booted) return '打开后载入配置';
+    if (app?.booted) {
+        try {
+            const profile = app.currentProfile();
+            return profile ? `${profile.name}` : '尚未配置';
+        } catch {
+            return '尚未配置';
+        }
+    }
     try {
-        const profile = app.currentProfile();
-        return profile ? `${profile.name}` : '尚未配置';
+        const profile = getActiveProfile();
+        return profile?.name ? `${profile.name}（待机）` : '待机 · 点开载入';
     } catch {
-        return '尚未配置';
+        return '待机 · 点开载入';
     }
 }
 
@@ -71,6 +97,15 @@ function updateEntryStatus() {
     if (status) status.textContent = text;
     const cardStatus = document.getElementById('cps-card-status');
     if (cardStatus) cardStatus.textContent = text ? `当前：${text}` : '';
+    const profileEl = document.getElementById('cps-settings-profile');
+    if (profileEl && !getStudio()?.booted) {
+        try {
+            const profile = getActiveProfile();
+            profileEl.textContent = profile?.name || '尚未配置';
+        } catch {
+            // ignore
+        }
+    }
 }
 
 function ensureMenuEntry() {
@@ -90,7 +125,7 @@ function ensureMenuEntry() {
     button.innerHTML = `
         <i class="fa-solid fa-camera-retro" aria-hidden="true"></i>
         <span>ComfyUI 全能提示词工作台</span>
-        <span class="cps-menu-status" id="cps-menu-status">打开后载入配置</span>`;
+        <span class="cps-menu-status" id="cps-menu-status">待机 · 点开载入</span>`;
     button.addEventListener('click', () => {
         openWorkbench();
     });
@@ -117,7 +152,7 @@ function ensureSettingsCard() {
         <div class="cps-settings-card-head">
             <div>
                 <b>ComfyUI 全能提示词工作台</b>
-                <span id="cps-card-status" class="cps-settings-card-status">打开后载入配置</span>
+                <span id="cps-card-status" class="cps-settings-card-status">待机 · 点开载入</span>
             </div>
             <button type="button" class="menu_button cps-open-button" id="cps-open-button">
                 <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
@@ -131,7 +166,7 @@ function ensureSettingsCard() {
             </div>
             <div class="cps-settings-card-row">
                 <span class="cps-settings-card-label">连接状态</span>
-                <span class="cps-settings-card-value"><span class="cps-settings-card-dot" id="cps-settings-connection-dot"></span><span id="cps-settings-connection">未刷新连接</span></span>
+                <span class="cps-settings-card-value"><span class="cps-settings-card-dot" id="cps-settings-connection-dot"></span><span id="cps-settings-connection">待机省电模式</span></span>
             </div>
         </div>`;
     card.querySelector('#cps-open-button')?.addEventListener('click', () => openWorkbench());
@@ -139,8 +174,98 @@ function ensureSettingsCard() {
     return true;
 }
 
+function scheduleIdleLazyBoot() {
+    if (!active || idleBootHandle || getStudio()?.booted) return;
+    const run = () => {
+        idleBootHandle = null;
+        if (!active || getStudio()?.booted) return;
+        bootStatus().catch((error) => {
+            console.warn(`[${MODULE_NAME}] lazy boot failed`, error);
+        });
+    };
+    if (typeof requestIdleCallback === 'function') {
+        idleBootHandle = requestIdleCallback(run, { timeout: 2500 });
+    } else {
+        idleBootHandle = setTimeout(run, 1200);
+    }
+}
+
+function tryBindLazyAcuCallback() {
+    if (!active || lazyAcuBound || getStudio()?.booted) return lazyAcuBound;
+    const dbCfg = getDbSyncSettings?.() || {};
+    if (dbCfg.enabled === false || dbCfg.autoSync === false) return false;
+    const api = (typeof window !== 'undefined') && (window.AutoCardUpdaterAPI || window.AutoCardUpdaterAPI_V2 || window.SeseLedgerAPI);
+    if (!api || typeof api.registerTableUpdateCallback !== 'function') return false;
+    try {
+        api.registerTableUpdateCallback(() => {
+            if (!active) return;
+            const latestCfg = getDbSyncSettings?.() || {};
+            if (latestCfg.enabled === false || latestCfg.autoSync === false) return;
+            if (getStudio()?.booted) return;
+            bootStatus().then(() => {
+                getStudio()?.maybeScheduleDbSyncForCurrentCard?.(120);
+            }).catch(() => {});
+        });
+        lazyAcuBound = true;
+        if (lazyAcuRetryTimer) {
+            clearTimeout(lazyAcuRetryTimer);
+            lazyAcuRetryTimer = null;
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function bindLazyHostTriggers() {
+    if (!active) return;
+    const chatIllustOn = Boolean(getChatIllustrationSettings?.()?.enabled);
+    const rpFloatOn = Boolean(getRpFloatWindowSettings?.()?.enabled);
+    const dbCfg = getDbSyncSettings?.() || {};
+    const dbAutoSyncOn = dbCfg.enabled !== false && dbCfg.autoSync !== false;
+    if (rpFloatOn) {
+        scheduleIdleLazyBoot();
+        return;
+    }
+    if (dbAutoSyncOn && !lazyAcuBound) {
+        if (!tryBindLazyAcuCallback() && !lazyAcuRetryTimer) {
+            let attempts = 0;
+            const poll = () => {
+                lazyAcuRetryTimer = null;
+                if (!active || lazyAcuBound || getStudio()?.booted) return;
+                if (!tryBindLazyAcuCallback() && attempts < 10) {
+                    attempts += 1;
+                    lazyAcuRetryTimer = setTimeout(poll, 1500);
+                }
+            };
+            lazyAcuRetryTimer = setTimeout(poll, 1200);
+        }
+    }
+    if (!chatIllustOn && !dbAutoSyncOn) return;
+    if (lazyTriggerHandler) return;
+    const ctx = getContext();
+    const es = ctx?.eventSource;
+    const evTypes = ctx?.eventTypes || ctx?.event_types || {};
+    if (es && typeof es.on === 'function') {
+        lazyTriggerHandler = () => {
+            if (!active || getStudio()?.booted) return;
+            if (getChatIllustrationSettings?.()?.enabled) {
+                scheduleIdleLazyBoot();
+                return;
+            }
+            if (!lazyAcuBound) tryBindLazyAcuCallback();
+        };
+        const msgEvt = evTypes.MESSAGE_RECEIVED || 'message_received';
+        const chatEvt = evTypes.CHAT_CHANGED || 'chat_id_changed';
+        try { es.on(msgEvt, lazyTriggerHandler); } catch { /* ignore */ }
+        try { es.on(chatEvt, lazyTriggerHandler); } catch { /* ignore */ }
+    }
+}
+
 function retryEntryPoints() {
     if (!active) return;
+    ensureHostLiteStyle();
+    syncMainStyleState();
     const menuOk = ensureMenuEntry();
     const cardOk = ensureSettingsCard();
     updateEntryStatus();
@@ -149,9 +274,7 @@ function retryEntryPoints() {
             clearTimeout(menuRetryTimer);
             menuRetryTimer = null;
         }
-        bootStatus().catch((error) => {
-            console.warn(`[${MODULE_NAME}] initial boot failed`, error);
-        });
+        bindLazyHostTriggers();
         return;
     }
     menuRetries += 1;
@@ -166,6 +289,7 @@ async function bootStatus() {
     try {
         await app.boot();
         updateEntryStatus();
+        syncMainStyleState();
         try {
             if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
                 window.dispatchEvent(new CustomEvent('cps:bridge-ready', {
@@ -204,6 +328,15 @@ function removeEntryPoints() {
         clearTimeout(menuRetryTimer);
         menuRetryTimer = null;
     }
+    if (idleBootHandle) {
+        try {
+            if (typeof cancelIdleCallback === 'function') cancelIdleCallback(idleBootHandle);
+            else clearTimeout(idleBootHandle);
+        } catch {
+            // ignore
+        }
+        idleBootHandle = null;
+    }
     document.getElementById(MENU_CONTAINER_ID)?.remove();
     document.getElementById(SETTINGS_CARD_ID)?.remove();
     documentReadyHandler && document.removeEventListener('DOMContentLoaded', documentReadyHandler);
@@ -214,7 +347,15 @@ function removeEntryPoints() {
         ctx.eventSource.off?.(ctx.eventTypes?.APP_READY || ctx.event_types?.APP_READY || APP_READY_EVENT, appReadyHandler);
         appReadyHandler = null;
     }
-    for (const overlay of document.querySelectorAll('.cps-dialog-overlay, .cps-modal-overlay, .cps-sheet-wrap, .cps-dir-popover, .cps-aa-overlay, .cps-lightbox-overlay')) {
+    if (ctx?.eventSource && lazyTriggerHandler) {
+        const evTypes = ctx.eventTypes || ctx.event_types || {};
+        for (const ev of [evTypes.MESSAGE_RECEIVED || 'message_received', evTypes.CHAT_CHANGED || 'chat_id_changed']) {
+            ctx.eventSource.removeListener?.(ev, lazyTriggerHandler);
+            ctx.eventSource.off?.(ev, lazyTriggerHandler);
+        }
+        lazyTriggerHandler = null;
+    }
+    for (const overlay of document.querySelectorAll('.cps-dialog-overlay, .cps-modal-overlay, .cps-v25-modal-overlay, .cps-sheet-wrap, .cps-dir-popover, .cps-aa-overlay, .cps-lightbox-overlay')) {
         overlay.remove();
     }
     document.querySelector('.cps-toast-stack')?.remove();
@@ -222,6 +363,8 @@ function removeEntryPoints() {
     document.getElementById('cps-combo-popover')?.remove();
     document.documentElement.classList.remove('cps-body-lock');
     document.body.classList.remove('cps-body-lock', 'cps-light-theme', 'cps-sheet-open');
+    removeHostLiteStyle();
+    setMainStyleEnabled(false);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -236,6 +379,8 @@ export function onActivate() {
         return;
     }
     initSettings();
+    ensureHostLiteStyle();
+    setMainStyleEnabled(false);
     initialized = true;
     active = true;
     menuRetries = 0;
@@ -257,6 +402,15 @@ export function onActivate() {
         bridge,
     };
     scheduleEntryPoints();
+    try {
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('cps:bridge-ready', {
+                detail: { apiVersion: BRIDGE_API_VERSION, version: '2.5.0', lazy: true },
+            }));
+        }
+    } catch {
+        // ignore
+    }
 }
 
 export function onDisable() {

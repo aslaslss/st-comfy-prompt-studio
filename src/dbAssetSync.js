@@ -15,11 +15,6 @@ import {
     getCharacters,
     saveCharacter,
     deleteCharacter,
-    getOutfits,
-    saveOutfit,
-    getScenePresets,
-    saveScenePreset,
-    normalizeScenePreset,
 } from './db.js';
 import {
     getSTContext,
@@ -602,8 +597,6 @@ export const dbAssetSyncMethods = {
             const recognizedCharacters = extracted.directCharacters.length + extracted.zhSkeletonCharacters.length;
 
             let chars = [];
-            let outfits = [];
-            let scenes = [];
             const nowIso = new Date().toISOString();
             const nowMs = Date.now();
 
@@ -635,8 +628,7 @@ export const dbAssetSyncMethods = {
                     chars = deduped.characters;
                     stats.duplicatesMerged += deduped.toDeleteIds.length;
                 }
-                outfits = await getOutfits();
-                scenes = await getScenePresets();
+
 
             // 1) 0-AI Direct Characters (from 绘图资产表 & English 绘图提示词 columns)
             for (const item of extracted.directCharacters) {
@@ -787,119 +779,8 @@ export const dbAssetSyncMethods = {
                 }
             }
 
-            // 3) 0-AI Direct Outfits (Thin Table Current State + Permanent Comfy Outfit History)
-            if (cfg.syncOutfits) {
-                const prefs = getExtractPrefs();
-                for (const item of extracted.directOutfits) {
-                    const ownerChar = item.characterName ? findCharByName(chars, item.characterName, cardKey) : null;
-                    const category = classifyOutfitPart(`${item.name} ${item.prompt}`);
-                    const mappedStyleTheme = mapThemeTagToOutfitStyleTheme(item.themeTag);
-                    const ownerKey = normNameKey(ownerChar?.name || item.characterName || '');
-                    // First look up by (name + ownerCharacter) so historical outfits are permanently preserved and reused cleanly.
-                    let existing = outfits.find((o) => {
-                        const sameName = normNameKey(o?.name) === normNameKey(item.name);
-                        if (!sameName) return false;
-                        if (!ownerKey) return true;
-                        const oOwner = normNameKey(o?.sourceCharacterName || '');
-                        return !oOwner || oOwner === ownerKey || (ownerChar?.id && o?.sourceCharacterId === ownerChar.id);
-                    }) || null;
-                    if (!existing && !ownerKey) {
-                        existing = findByNameOrAlias(outfits, item.name);
-                    }
-                    if (!existing) {
-                        const scopedOutfits = ownerKey
-                            ? outfits.filter((o) => {
-                                const oOwner = normNameKey(o?.sourceCharacterName || '');
-                                return !oOwner || oOwner === ownerKey || (ownerChar?.id && o?.sourceCharacterId === ownerChar.id);
-                            })
-                            : outfits;
-                        const dupCheck = evaluatePresetDuplicate('outfit', { name: item.name, prompt: item.prompt, category }, scopedOutfits, {
-                            switches: prefs?.dedupSwitches || DEFAULT_DEDUP_SWITCHES,
-                            dedupConfig: prefs?.dedupConfig || null,
-                        });
-                        if (dupCheck?.isDuplicate && dupCheck.matchedId) {
-                            existing = outfits.find((o) => String(o.id) === String(dupCheck.matchedId)) || null;
-                        }
-                    }
-                    let outfitId = existing?.id || '';
-                    if (!existing) {
-                        const created = normalizeOutfit({
-                            id: makeId('outfit'),
-                            name: item.name,
-                            aliases: enforceBilingualAliases([item.name], item.name),
-                            category,
-                            styleTheme: mappedStyleTheme || undefined,
-                            style: resolvedStyle,
-                            prompt: item.prompt,
-                            sourceType: 'shujuku',
-                            sourceName: item.sourceTable || '绘图资产表',
-                            sourceCharacterId: ownerChar?.id || '',
-                            sourceCharacterName: ownerChar?.name || item.characterName || '',
-                            createdAt: nowIso,
-                            updatedAt: nowIso,
-                        });
-                        await saveOutfit(created);
-                        outfits.push(created);
-                        outfitId = created.id;
-                        stats.outfitsCreated += 1;
-                    } else if (mappedStyleTheme && (!existing.styleTheme || existing.styleTheme === 'modern') && existing.styleTheme !== mappedStyleTheme) {
-                        const patched = normalizeOutfit({
-                            ...existing,
-                            styleTheme: mappedStyleTheme,
-                            updatedAt: nowIso,
-                        });
-                        await saveOutfit(patched);
-                        const oIdx = outfits.findIndex((o) => o.id === patched.id);
-                        if (oIdx >= 0) outfits[oIdx] = patched;
-                    }
-                    if (ownerChar && outfitId) {
-                        const recIds = Array.isArray(ownerChar.recommendedOutfitIds) ? [...ownerChar.recommendedOutfitIds] : [];
-                        const addedRec = !recIds.includes(outfitId);
-                        if (addedRec) recIds.push(outfitId);
-                        const currentChanged = String(ownerChar.currentOutfitId || '') !== String(outfitId);
-                        if (addedRec || currentChanged) {
-                            const linked = normalizeCharacter({
-                                ...ownerChar,
-                                recommendedOutfitIds: recIds,
-                                currentOutfitId: outfitId,
-                                updatedAt: nowIso,
-                            });
-                            await saveCharacter(linked);
-                            const idx = chars.findIndex((c) => c.id === linked.id);
-                            if (idx >= 0) chars[idx] = linked;
-                        }
-                    }
-                }
-            }
-
-            // 4) 0-AI Direct Scenes (when enabled)
-            if (cfg.syncScenes) {
-                for (const item of extracted.directScenes) {
-                    const existing = findByNameOrAlias(scenes, item.name);
-                    if (!existing) {
-                        const category = inferSceneCategory({ name: item.name, prompt: item.prompt });
-                        const created = normalizeScenePreset({
-                            id: makeId('scene'),
-                            name: item.name,
-                            aliases: enforceBilingualAliases([item.name], item.name),
-                            category,
-                            style: resolvedStyle,
-                            prompt: item.prompt,
-                            scene: item.prompt,
-                            sourceName: item.sourceTable || '绘图资产表',
-                            createdAt: nowMs,
-                            updatedAt: nowMs,
-                        });
-                        await saveScenePreset(created);
-                        scenes.push(created);
-                        stats.scenesCreated += 1;
-                    }
-                }
-            }
-
-            // Refresh in-memory lists before optional AI translation
+            // Refresh in-memory character list before optional AI translation
             await this.reloadWardrobeData?.().catch(() => {});
-            await this.reloadComboPresets?.().catch(() => {});
             });
 
             // 5) Optional AI Translation for pending Chinese skeleton characters
@@ -1104,48 +985,7 @@ export const dbAssetSyncMethods = {
                 return { ok: false, reason: 'write-api-unavailable' };
             }
 
-            // 2) Backward-compatible fallback: legacy `绘图资产表`
-            const drawTable = loaded.tables.find((t) => DRAW_ASSET_TABLE_RE.test(String(t.name || '')) || DRAW_ASSET_TABLE_RE.test(String(t.id || '')));
-            if (drawTable) {
-                const headers = drawTable.headers || [];
-                const typeIdx = headers.findIndex((h) => ASSET_TYPE_HEADER_RE.test(String(h)));
-                const nameIdx = headers.findIndex((h) => NAME_HEADER_RE.test(String(h)));
-                const ownerIdx = headers.findIndex((h) => ASSET_OWNER_HEADER_RE.test(String(h)));
-                const promptIdx = headers.findIndex((h) => IMAGE_PROMPT_HEADER_RE.test(String(h)));
-                const noteIdx = headers.findIndex((h) => ASSET_NOTE_HEADER_RE.test(String(h)));
-                if (nameIdx < 0 || promptIdx < 0) return { ok: false, reason: 'missing-columns' };
-
-                const tableName = drawTable.name || drawTable.id;
-                const existingIdx = (drawTable.rows || []).findIndex((row) => {
-                    const rowType = typeIdx >= 0 ? String(row[typeIdx] || '').trim() : '角色';
-                    const rowName = String(row[nameIdx] || '').trim();
-                    return (typeIdx < 0 || rowType.includes('角色') || rowType.toLowerCase() === 'character')
-                        && normNameKey(rowName) === normNameKey(cleanName);
-                });
-
-                if (existingIdx >= 0) {
-                    if (typeof api.updateCell === 'function') {
-                        await api.updateCell(tableName, existingIdx + 1, headers[promptIdx], promptText);
-                        return { ok: true, action: 'updated', tableId: drawTable.id };
-                    }
-                    if (typeof api.updateRow === 'function') {
-                        await api.updateRow(tableName, existingIdx + 1, { [headers[promptIdx]]: promptText });
-                        return { ok: true, action: 'updated', tableId: drawTable.id };
-                    }
-                } else if (typeof api.insertRow === 'function') {
-                    const rowObj = {};
-                    if (typeIdx >= 0 && headers[typeIdx]) rowObj[headers[typeIdx]] = '角色';
-                    if (headers[nameIdx]) rowObj[headers[nameIdx]] = rec.name;
-                    if (ownerIdx >= 0 && headers[ownerIdx]) rowObj[headers[ownerIdx]] = rec.name;
-                    if (headers[promptIdx]) rowObj[headers[promptIdx]] = promptText;
-                    if (noteIdx >= 0 && headers[noteIdx]) rowObj[headers[noteIdx]] = rec.summary || 'ComfyUI 回写';
-                    await api.insertRow(tableName, rowObj);
-                    return { ok: true, action: 'inserted', tableId: drawTable.id };
-                }
-                return { ok: false, reason: 'write-api-unavailable' };
-            }
-
-            return { ok: false, reason: 'no-draw-asset-table' };
+            return { ok: false, reason: 'no-appearance-column' };
         } catch (error) {
             return { ok: false, reason: error?.message || String(error) };
         }

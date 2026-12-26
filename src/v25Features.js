@@ -14,6 +14,7 @@ import {
     DEFAULT_INPAINT_WORKFLOW,
     DEFAULT_CHARACTER_REF_PARAMS,
 } from './defaultData.js';
+import { setMainStyleEnabled, syncMainStyleState } from './styleManager.js';
 import {
     getSettings,
     getProfiles,
@@ -314,6 +315,7 @@ export async function applyWorldWorkspaceForCard(app, cardKey, cardName = '') {
 
 export function openInpaintModal(app, imageItem = {}) {
     if (!app || !imageItem) return;
+    setMainStyleEnabled(true);
     const existing = document.getElementById('cps-inpaint-modal');
     if (existing) existing.remove();
 
@@ -423,6 +425,7 @@ export function openInpaintModal(app, imageItem = {}) {
             revokeLater = false;
         }
         modal.remove();
+        syncMainStyleState();
     };
 
     const getCanvasPos = (ev) => {
@@ -670,6 +673,7 @@ export async function runUpscaleDetailer(app, imageItem = {}) {
 
 export function openVlmImageBuilderModal(app) {
     if (!app) return;
+    setMainStyleEnabled(true);
     const existing = document.getElementById('cps-vlm-modal');
     if (existing) existing.remove();
 
@@ -779,6 +783,7 @@ export function openVlmImageBuilderModal(app) {
     const closeModal = () => {
         document.removeEventListener('paste', onPaste);
         modal.remove();
+        syncMainStyleState();
     };
 
     dropzone.addEventListener('click', () => fileInput.click());

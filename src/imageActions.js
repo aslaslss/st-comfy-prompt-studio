@@ -21,6 +21,7 @@ import {
     saveCharacter,
     saveOutfit,
 } from './db.js';
+import { setMainStyleEnabled, syncMainStyleState } from './styleManager.js';
 import {
     buildOutfitOnlyPrompt,
     normalizeCharacter,
@@ -135,6 +136,7 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
 export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer = null, onSetCover = null, onInpaint = null, onUpscaleDetailer = null, onSaveToPhone = null, onRenderXRay = null, onXRayRegenerate = null, onClose = null } = {}) {
     const list = (items || []).filter((item) => item && item.url);
     if (!list.length) return null;
+    setMainStyleEnabled(true);
     let index = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
     let zoomed = false;
     let disabledXRay = new Set();
@@ -195,6 +197,7 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
         document.removeEventListener('keydown', onKeyDown);
         overlay.remove();
         onClose?.();
+        syncMainStyleState();
     };
 
     const onKeyDown = (event) => {

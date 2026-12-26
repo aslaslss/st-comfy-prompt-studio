@@ -150,6 +150,7 @@ import {
 import { DEFAULT_CHARACTER_REF_PARAMS } from './defaultData.js';
 import { buildDynamicStateOverlay } from './dynamicStateEngine.js';
 import { uploadImageToSillyTavernDisk, resolveImageBlob } from './diskStorage.js';
+import { setMainStyleEnabled, syncMainStyleState } from './styleManager.js';
 import {
     handleManualFreeVram,
     scheduleIdleVramFree,
@@ -545,9 +546,8 @@ export class PromptStudioApp {
                 // Deliberately no default tag library or example workflow. The
                 // user imports their own data; only empty stores are opened.
                 await migrateLegacyActionScenePresets().catch(() => {});
-                const [categories, tags, presets, characters, outfits, outfitCombos, posePresets, fullCombos, scenePresets] = await Promise.all([
+                const [categories, presets, characters, outfits, outfitCombos, posePresets, fullCombos, scenePresets] = await Promise.all([
                     getCategories(),
-                    getTags(),
                     getPromptPresets(),
                     getCharacters(),
                     getOutfits(),
@@ -557,7 +557,9 @@ export class PromptStudioApp {
                     getScenePresets(),
                 ]);
                 this.categories = categories;
-                this.tags = tags;
+                this.tags = [];
+                this.tagsLoaded = false;
+                this._tagsLoadPromise = null;
                 this.presets = presets;
                 this.characters = characters;
                 this.outfits = outfits;
@@ -566,7 +568,6 @@ export class PromptStudioApp {
                 this.fullCombos = fullCombos;
                 this.scenePresets = scenePresets;
                 this.invalidateAtIndex?.();
-                this.rebuildTagIndex();
             } catch (error) {
                 dbError = error;
                 console.error('[CPS] IndexedDB init failed', error);
@@ -600,9 +601,35 @@ export class PromptStudioApp {
         return this.bootPromise;
     }
 
+    async ensureTagsLoaded({ render = true } = {}) {
+        if (this.tagsLoaded) return this.tags;
+        if (this._tagsLoadPromise) return this._tagsLoadPromise;
+        this._tagsLoadPromise = (async () => {
+            try {
+                const tags = await getTags();
+                this.tags = Array.isArray(tags) ? tags : [];
+                this.tagsLoaded = true;
+                this.rebuildTagIndex();
+                if (render && this.isOpen && !this.destroyed) {
+                    this.renderLibrary?.();
+                }
+                return this.tags;
+            } catch (error) {
+                console.warn('[CPS] deferred tag library load failed', error);
+                this._tagsLoadPromise = null;
+                return this.tags || [];
+            }
+        })();
+        return this._tagsLoadPromise;
+    }
+
     async open(tab = '') {
+        setMainStyleEnabled(true);
         await this.boot();
-        if (this.destroyed || !this.mounted) return;
+        if (this.destroyed || !this.mounted) {
+            syncMainStyleState();
+            return;
+        }
         // Force the workbench to be the last direct child of <body> so it can
         // never be trapped inside a host stacking context (#sheld, drawers…).
         this.ensureTopLayer();
@@ -615,18 +642,18 @@ export class PromptStudioApp {
             this._lastWorldWorkspaceCardKey = openedWsKey;
             this.applyWorldWorkspaceForCard?.(openedCard.cardKey, openedCard.cardName);
         }
-        this.maybeScheduleDbSyncForCurrentCard?.(300);
         // Mobile always starts with the presets sidebar collapsed so the
         // editor owns the full viewport; desktop keeps its saved preference.
         this.mobileSidebarOpen = false;
         this.mobileQuickExpanded = false;
+        const targetTab = tab || this.uiState().activeTab || 'workbench';
         if (this.root.hidden) {
             this.root.hidden = false;
             this.isOpen = true;
             document.documentElement.classList.add('cps-body-lock');
             document.body.classList.add('cps-body-lock');
             this.renderAll();
-            this.switchTab(tab || this.uiState().activeTab || 'workbench', { persist: Boolean(tab) });
+            this.switchTab(targetTab, { persist: Boolean(tab) });
             this.applyTheme();
             this.applyShellState();
             this.ensureTopLayer();
@@ -636,9 +663,15 @@ export class PromptStudioApp {
                 }
                 this.root?.querySelector('.cps-shell')?.classList.add('is-open');
                 this.root?.querySelector('.cps-shell input, .cps-shell button')?.focus?.();
+                if (!this.tagsLoaded && targetTab === 'workbench') {
+                    this.ensureTagsLoaded({ render: true });
+                }
             });
         } else {
-            this.switchTab(tab || this.uiState().activeTab || 'workbench', { persist: Boolean(tab) });
+            this.switchTab(targetTab, { persist: Boolean(tab) });
+            if (!this.tagsLoaded && targetTab === 'workbench') {
+                this.ensureTagsLoaded({ render: true });
+            }
         }
     }
 
@@ -681,7 +714,10 @@ export class PromptStudioApp {
     }
 
     close({ force = false } = {}) {
-        if (!this.root || this.root.hidden) return;
+        if (!this.root || this.root.hidden) {
+            syncMainStyleState();
+            return;
+        }
         this.saveDraftDebounced.flush(this.editorText);
         for (const modal of [...this.appDialogs]) {
             try {
@@ -692,6 +728,11 @@ export class PromptStudioApp {
         }
         this.appDialogs.clear();
         this.closeAutocomplete();
+        this.revokePreviewUrls?.();
+        if (Array.isArray(this.wardrobeRenderUrls) && this.wardrobeRenderUrls.length) {
+            this.revokeUrls?.(this.wardrobeRenderUrls);
+            this.wardrobeRenderUrls = [];
+        }
         this.root.hidden = true;
         this.isOpen = false;
         document.documentElement.classList.remove('cps-body-lock');
@@ -699,6 +740,7 @@ export class PromptStudioApp {
         if (!force) {
             this.root.querySelector('.cps-shell')?.classList.remove('is-open');
         }
+        syncMainStyleState();
     }
 
     async requestClose() {
@@ -1129,7 +1171,6 @@ export class PromptStudioApp {
         if (target === 'settings') {
             this.renderSettings({ preserveScroll: false });
         } else if (target === 'wardrobe') {
-            this.maybeScheduleDbSyncForCurrentCard?.(300);
             // Entering the wardrobe on a phone always starts with the quick
             // workbench collapsed into the slim bottom bar.
             const rootEl = this.root?.querySelector('#cps-wardrobe-root');
@@ -1944,6 +1985,7 @@ export class PromptStudioApp {
             this.categories = categories;
             this.tags = tags;
             this.presets = presets;
+            this.tagsLoaded = true;
             this.rebuildTagIndex();
             if (resetGrid) this.gridRenderLimit = GRID_PAGE_SIZE;
             if (this.categoryId !== 'all' && !categories.some((category) => category.id === this.categoryId)) {

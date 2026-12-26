@@ -51,6 +51,7 @@ import {
     normalizePosePreset,
     addHistory,
     getHistory,
+    getHistoryPage,
     getHistoryById,
 } from './db.js';
 import { resolveImageBlob } from './diskStorage.js';
@@ -351,9 +352,35 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
     }
 
     function peekApp() {
-        return (typeof getApp === 'function' ? getApp() : null)
-            || (typeof ensureApp === 'function' ? ensureApp() : null)
-            || null;
+        return (typeof getApp === 'function' ? getApp() : null) || null;
+    }
+
+    const _galleryInFlight = new Map();
+
+    async function formatGalleryRecordLite(rec) {
+        const firstImg = rec?.images?.[0] || null;
+        let thumbDataUrl = '';
+        if (firstImg?.thumbBlob instanceof Blob) {
+            thumbDataUrl = await blobToDataUrl(firstImg.thumbBlob).catch(() => '');
+        } else if (firstImg?.diskPath) {
+            thumbDataUrl = String(firstImg.diskPath);
+        } else if (firstImg?.blob instanceof Blob && firstImg.blob.size <= 65536) {
+            thumbDataUrl = await blobToDataUrl(firstImg.blob).catch(() => '');
+        }
+        return {
+            historyId: String(rec?.id || ''),
+            createdAt: Number(rec?.createdAt || 0),
+            seed: Number(rec?.seed ?? -1),
+            width: Number(rec?.gen?.width || 0),
+            height: Number(rec?.gen?.height || 0),
+            positive: String(rec?.positive || ''),
+            negative: String(rec?.negative || ''),
+            source: String(rec?.source || ''),
+            taskType: String(rec?.taskType || ''),
+            diskPath: String(firstImg?.diskPath || ''),
+            hasFullImage: Boolean(firstImg?.blob || firstImg?.diskPath),
+            thumbDataUrl,
+        };
     }
 
     function buildStatusSnapshot(app) {
@@ -517,36 +544,35 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         return Array.from(grouped.values());
     }
 
-    async function collectCharacterGalleryRecords(name, { limit = 16 } = {}) {
-        const app = await readyApp();
-        const cardKey = app.currentStCardKey?.() || '';
-        const charRec = findCharacterRecord(app.characters || [], name, cardKey, { cardOnly: false });
+    async function collectCharacterGalleryRecords(name, { limit = 16, offset = 0, excludeSources = [] } = {}) {
         const maxItems = Math.max(1, Math.min(64, Number(limit) || 16));
-        if (!charRec) return [];
-        const allHistory = await getHistory().catch(() => []);
-        const matched = (allHistory || [])
-            .filter((rec) => Array.isArray(rec?.characterIds) && rec.characterIds.map(String).includes(String(charRec.id)))
-            .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
-            .slice(0, maxItems);
-        const items = [];
-        for (const rec of matched) {
-            const firstImg = rec.images?.[0] || null;
-            const thumbBlob = firstImg?.thumbBlob || firstImg?.blob || (firstImg ? await resolveImageBlob(firstImg).catch(() => null) : null);
-            const thumbDataUrl = thumbBlob ? await blobToDataUrl(thumbBlob).catch(() => '') : '';
-            items.push({
-                historyId: String(rec.id || ''),
-                createdAt: Number(rec.createdAt || 0),
-                seed: Number(rec.seed ?? -1),
-                width: Number(rec.gen?.width || 0),
-                height: Number(rec.gen?.height || 0),
-                positive: String(rec.positive || ''),
-                negative: String(rec.negative || ''),
-                source: String(rec.source || ''),
-                taskType: String(rec.taskType || ''),
-                thumbDataUrl,
-            });
+        const skipCount = Math.max(0, Number(offset) || 0);
+        const exList = (Array.isArray(excludeSources) ? excludeSources : [excludeSources]).map((s) => String(s || '').trim()).filter(Boolean);
+        const lockKey = `char:${String(name || '').trim().toLowerCase()}|${maxItems}|${skipCount}|${exList.join(',')}`;
+        if (_galleryInFlight.has(lockKey)) return _galleryInFlight.get(lockKey);
+        const task = (async () => {
+            const app = await readyApp();
+            const cardKey = app.currentStCardKey?.() || '';
+            const charRec = findCharacterRecord(app.characters || [], name, cardKey, { cardOnly: false });
+            if (!charRec) return [];
+            const matched = await getHistoryPage({
+                limit: maxItems,
+                offset: skipCount,
+                characterId: charRec.id,
+                excludeSources: exList,
+            }).catch(() => []);
+            const items = [];
+            for (const rec of matched || []) {
+                items.push(await formatGalleryRecordLite(rec));
+            }
+            return items;
+        })();
+        _galleryInFlight.set(lockKey, task);
+        try {
+            return await task;
+        } finally {
+            _galleryInFlight.delete(lockKey);
         }
-        return items;
     }
 
     return {
@@ -555,11 +581,8 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         /* 1. Status, Profiles & Unified Language */
 
         getStatus() {
-            const app = peekApp();
-            if (!app?.booted) {
-                readyApp().catch(() => {});
-            }
-            return buildStatusSnapshot(app);
+            // Pure synchronous read-only snapshot; NEVER triggers readyApp() / IndexedDB / DOM.
+            return buildStatusSnapshot(peekApp());
         },
 
         async getStatusAsync() {
@@ -773,10 +796,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
 
         getAtCatalog({ cardOnly = false, kinds = null } = {}) {
             const app = peekApp();
-            if (!app?.booted) {
-                readyApp().catch(() => {});
-                return [];
-            }
+            if (!app?.booted) return [];
             return buildAtCatalog(app, { cardOnly, kinds });
         },
 
@@ -1659,12 +1679,14 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             return { ok: true, tab: targetTab, characterId: matchedCharacterId };
         },
 
+        async getPresetsByKindAsync(kind, opts = {}) {
+            await readyApp();
+            return this.getPresetsByKind(kind, opts);
+        },
+
         getPresetsByKind(kind, { characterName = '', cardOnly = false } = {}) {
             const app = peekApp();
-            if (!app?.booted) {
-                readyApp().catch(() => {});
-                return [];
-            }
+            if (!app?.booted) return [];
             const k = String(kind || '').trim();
             const cardKey = app.currentStCardKey?.() || '';
             const formatBasic = (item, itemKind, promptField = 'prompt') => ({
@@ -1727,45 +1749,42 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             return [];
         },
 
-        async getCharacterGallery(name, { limit = 16 } = {}) {
-            return collectCharacterGalleryRecords(name, { limit });
+        async getCharacterGallery(name, { limit = 16, offset = 0, excludeSources = [] } = {}) {
+            return collectCharacterGalleryRecords(name, { limit, offset, excludeSources });
         },
 
         /**
-         * Lightweight compatibility alias for companion pickers
-         * (e.g. 小手机 image selector): `getGallery({ characterName, limit = 30 })`.
-         * Delegates to getCharacterGallery(name, { limit }) with safe defaults.
+         * Lightweight cursor-paginated gallery API for companion pickers.
          */
-        async getGallery({ characterName = '', name = '', limit = 30, characterId = '' } = {}) {
-            const app = await readyApp();
+        async getGallery({ characterName = '', name = '', limit = 16, offset = 0, characterId = '', excludeSources = [] } = {}) {
             const wanted = String(characterName || name || '').trim();
-            const maxItems = Math.max(1, Math.min(64, Number(limit) || 30));
+            const maxItems = Math.max(1, Math.min(64, Number(limit) || 16));
+            const skipCount = Math.max(0, Number(offset) || 0);
+            const exList = (Array.isArray(excludeSources) ? excludeSources : [excludeSources]).map((s) => String(s || '').trim()).filter(Boolean);
             if (!wanted && !characterId) {
-                // No filter: return the most recent gallery records (limit-capped).
-                const allHistory = await getHistory().catch(() => []);
-                const recs = [...(allHistory || [])]
-                    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
-                    .slice(0, maxItems);
-                const list = [];
-                for (const rec of recs) {
-                    const firstImg = rec.images?.[0] || null;
-                    const blob = firstImg?.thumbBlob || firstImg?.blob || (firstImg ? await resolveImageBlob(firstImg).catch(() => null) : null);
-                    const thumbDataUrl = blob ? await blobToDataUrl(blob).catch(() => '') : '';
-                    list.push({
-                        historyId: String(rec.id || ''),
-                        createdAt: Number(rec.createdAt || 0),
-                        seed: Number(rec.seed ?? -1),
-                        width: Number(rec.gen?.width || 0),
-                        height: Number(rec.gen?.height || 0),
-                        positive: String(rec.positive || ''),
-                        negative: String(rec.negative || ''),
-                        source: String(rec.source || ''),
-                        taskType: String(rec.taskType || ''),
-                        thumbDataUrl,
-                    });
+                const lockKey = `all|${maxItems}|${skipCount}|${exList.join(',')}`;
+                if (_galleryInFlight.has(lockKey)) return _galleryInFlight.get(lockKey);
+                const task = (async () => {
+                    await readyApp();
+                    const recs = await getHistoryPage({
+                        limit: maxItems,
+                        offset: skipCount,
+                        excludeSources: exList,
+                    }).catch(() => []);
+                    const list = [];
+                    for (const rec of recs || []) {
+                        list.push(await formatGalleryRecordLite(rec));
+                    }
+                    return list;
+                })();
+                _galleryInFlight.set(lockKey, task);
+                try {
+                    return await task;
+                } finally {
+                    _galleryInFlight.delete(lockKey);
                 }
-                return list;
             }
+            const app = await readyApp();
             let targetName = wanted;
             if (!targetName && characterId) {
                 const match = (app.characters || []).find((c) => String(c?.id || '') === String(characterId));
@@ -1774,7 +1793,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             if (!targetName) return [];
             const found = findCharacterRecord(app.characters || [], targetName, app.currentStCardKey?.() || '', { cardOnly: false });
             const canonicalName = String(found?.name || targetName);
-            return collectCharacterGalleryRecords(canonicalName, { limit: maxItems });
+            return collectCharacterGalleryRecords(canonicalName, { limit: maxItems, offset: skipCount, excludeSources: exList });
         },
 
         getStyleRules(style = '') {
