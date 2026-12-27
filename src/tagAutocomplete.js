@@ -52,6 +52,78 @@ export function buildTagSearchIndex(tags = [], categories = []) {
 }
 
 /**
+ * Asynchronous time-sliced version of buildTagSearchIndex so 16,000+ tags never
+ * lock the main thread when opening the workbench or switching tabs.
+ */
+export function buildTagSearchIndexChunked(tags = [], categories = [], { chunkSize = 500, budgetMs = 8, shouldAbort = null } = {}) {
+    return new Promise((resolve) => {
+        const list = Array.isArray(tags) ? tags : [];
+        const cats = Array.isArray(categories) ? categories : [];
+        const categoryCounts = new Map();
+        for (let i = 0; i < list.length; i += 1) {
+            const tag = list[i];
+            if (!tag) continue;
+            categoryCounts.set(tag.categoryId, (categoryCounts.get(tag.categoryId) || 0) + 1);
+        }
+        const bulkCategories = new Set();
+        for (let i = 0; i < cats.length; i += 1) {
+            const category = cats[i];
+            if (!category?.id) continue;
+            const count = categoryCounts.get(category.id) || 0;
+            if (BULK_NAME_RE.test(String(category.name || '')) || count > 3000) bulkCategories.add(category.id);
+        }
+        const index = [];
+        let cursor = 0;
+        const scheduleNext = (fn) => {
+            if (typeof requestIdleCallback === 'function') {
+                requestIdleCallback(fn, { timeout: 50 });
+            } else {
+                setTimeout(fn, 0);
+            }
+        };
+        const step = () => {
+            if (typeof shouldAbort === 'function' && shouldAbort()) {
+                resolve(index);
+                return;
+            }
+            const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            while (cursor < list.length) {
+                const end = Math.min(cursor + chunkSize, list.length);
+                for (let i = cursor; i < end; i += 1) {
+                    const tag = list[i];
+                    if (!tag || !tag.en) continue;
+                    const en = String(tag.en);
+                    const zh = String(tag.zh || '');
+                    const enLower = en.toLowerCase();
+                    index.push({
+                        id: tag.id || '',
+                        en,
+                        enLower,
+                        enSpaced: enLower.replace(/_/g, ' '),
+                        zh,
+                        zhLower: zh.toLowerCase(),
+                        isBulkCategory: bulkCategories.has(tag.categoryId),
+                        categoryId: tag.categoryId || '',
+                    });
+                }
+                cursor = end;
+                const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - start;
+                if (elapsed >= budgetMs && cursor < list.length) {
+                    scheduleNext(step);
+                    return;
+                }
+            }
+            resolve(index);
+        };
+        if (list.length <= chunkSize) {
+            step();
+        } else {
+            scheduleNext(step);
+        }
+    });
+}
+
+/**
  * Extracts the current comma-separated segment around the caret and strips a
  * leading weight bracket (e.g. `(`) for matching while keeping it in the text.
  */

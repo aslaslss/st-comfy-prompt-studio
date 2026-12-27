@@ -2301,7 +2301,16 @@ export function getUiState() {
     return getSettings().ui;
 }
 
-export function setUiState(patch) {
+let deferredUiSaveTimer = null;
+
+export function flushDeferredUiSave() {
+    if (!deferredUiSaveTimer) return;
+    clearTimeout(deferredUiSaveTimer);
+    deferredUiSaveTimer = null;
+    saveSettingsSoon();
+}
+
+export function setUiState(patch, { deferSave = false } = {}) {
     const settings = getSettings();
     settings.ui = { ...settings.ui, ...patch };
     if (patch && patch.aiChatCount !== undefined) {
@@ -2309,7 +2318,15 @@ export function setUiState(patch) {
         const active = profiles[settings.activeApiProfileId] || Object.values(profiles)[0] || null;
         if (active) active.recentChatCount = clampNumber(settings.ui.aiChatCount, 1, 30, 6);
     }
-    saveSettingsSoon();
+    if (deferSave) {
+        if (deferredUiSaveTimer) clearTimeout(deferredUiSaveTimer);
+        deferredUiSaveTimer = setTimeout(() => {
+            deferredUiSaveTimer = null;
+            saveSettingsSoon();
+        }, 1600);
+    } else {
+        saveSettingsSoon();
+    }
     return settings.ui;
 }
 

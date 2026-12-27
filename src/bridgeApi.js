@@ -1662,10 +1662,25 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             const targetTab = ['workbench', 'wardrobe', 'settings'].includes(String(tab || ''))
                 ? String(tab)
                 : 'workbench';
-            if (typeof app.open === 'function') {
-                await app.open();
+            let matchedCharacterId = '';
+            let charRec = null;
+            if (characterName) {
+                const cardKey = app.currentStCardKey?.() || '';
+                charRec = findCharacterRecord(app.characters || [], characterName, cardKey, { cardOnly: false });
+                if (charRec) {
+                    matchedCharacterId = charRec.id;
+                    if (targetTab === 'wardrobe' && !openCharacterEditor) {
+                        const prevUi = app.uiState?.() || {};
+                        if (prevUi.activeCharacterId !== charRec.id || prevUi.wardrobeCharsCollapsed) {
+                            setUiState({ activeCharacterId: charRec.id, wardrobeCharsCollapsed: false });
+                            app._wardrobeDirty = true;
+                        }
+                    }
+                }
             }
-            if (typeof app.switchTab === 'function') {
+            if (typeof app.open === 'function') {
+                await app.open(targetTab);
+            } else if (typeof app.switchTab === 'function') {
                 app.switchTab(targetTab);
             }
             if (seed !== null && seed !== undefined && String(seed).trim() !== '') {
@@ -1708,35 +1723,26 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 // `negative` is accepted for API compatibility; companion callers that
                 // need a per-request negative prompt should pass it to `bridge.generate()`.
             }
-            let matchedCharacterId = '';
-            if (characterName) {
-                const cardKey = app.currentStCardKey?.() || '';
-                const charRec = findCharacterRecord(app.characters || [], characterName, cardKey, { cardOnly: false });
-                if (charRec) {
-                    matchedCharacterId = charRec.id;
-                    if (openCharacterEditor && typeof app.openCharacterDialog === 'function') {
-                        app.openCharacterDialog(charRec.id);
-                    } else if (targetTab === 'wardrobe') {
-                        app.saveUi?.({ activeCharacterId: charRec.id, wardrobeCharsCollapsed: false });
-                        app.renderWardrobe?.();
-                    } else if (targetTab === 'workbench') {
-                        const prevIds = Array.isArray(app.pendingClassifyCharacterIds) ? app.pendingClassifyCharacterIds : [];
-                        if (!prevIds.map(String).includes(String(charRec.id))) {
-                            app.pendingClassifyCharacterIds = [...prevIds, charRec.id];
-                        }
-                        if (app.directorSlots && typeof app.directorSlots === 'object' && !(typeof positive === 'string' && positive.trim())) {
-                            const primaryAlias = String(charRec.aliases?.[0] || charRec.name || '').trim();
-                            if (primaryAlias && !String(app.directorSlots.character || '').trim()) {
-                                app.directorSlots.character = `@${primaryAlias}`;
-                                app.directorSlots.characterNames = [charRec.name];
-                                app.directorSlots.primaryCharacterId = charRec.id;
-                                app.syncEditorFromDirectorSlots?.();
-                            }
-                        }
-                        app.renderDirectorBlocks?.();
-                        app.renderDirectorHeaderControls?.();
-                        app.renderQuickWorkbench?.();
+            if (charRec) {
+                if (openCharacterEditor && typeof app.openCharacterDialog === 'function') {
+                    app.openCharacterDialog(charRec.id);
+                } else if (targetTab === 'workbench') {
+                    const prevIds = Array.isArray(app.pendingClassifyCharacterIds) ? app.pendingClassifyCharacterIds : [];
+                    if (!prevIds.map(String).includes(String(charRec.id))) {
+                        app.pendingClassifyCharacterIds = [...prevIds, charRec.id];
                     }
+                    if (app.directorSlots && typeof app.directorSlots === 'object' && !(typeof positive === 'string' && positive.trim())) {
+                        const primaryAlias = String(charRec.aliases?.[0] || charRec.name || '').trim();
+                        if (primaryAlias && !String(app.directorSlots.character || '').trim()) {
+                            app.directorSlots.character = `@${primaryAlias}`;
+                            app.directorSlots.characterNames = [charRec.name];
+                            app.directorSlots.primaryCharacterId = charRec.id;
+                            app.syncEditorFromDirectorSlots?.();
+                        }
+                    }
+                    app.renderDirectorBlocks?.();
+                    app.renderDirectorHeaderControls?.();
+                    app.renderQuickWorkbench?.();
                 }
             }
             return { ok: true, tab: targetTab, characterId: matchedCharacterId };

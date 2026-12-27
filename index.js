@@ -44,6 +44,8 @@ let lazyTriggerHandler = null;
 let lazyAcuBound = false;
 let lazyAcuRetryTimer = null;
 let idleBootHandle = null;
+let idleWarmupTimer = null;
+let idleWarmupIdleId = null;
 
 function getContext() {
     try {
@@ -262,6 +264,41 @@ function bindLazyHostTriggers() {
     }
 }
 
+function scheduleIdleWarmup() {
+    if (!active || idleWarmupTimer || idleWarmupIdleId) return;
+    const runWarmup = async () => {
+        idleWarmupTimer = null;
+        idleWarmupIdleId = null;
+        if (!active) return;
+        try {
+            // 一次启用 392KB style.css 并常驻，避免首次点击打开时的整页样式重算
+            setMainStyleEnabled(true);
+            const app = ensureStudio();
+            if (!app.dataReady) {
+                await app.ensureDataReady();
+            }
+            if (!active || app.destroyed) return;
+            // 预先挂载隐藏态 #cps-root[hidden]（0 渲染、0 弹窗、不加载 16,000+ Tag、不连接 ComfyUI 网络）
+            if (!app.mounted) {
+                app.settings = app.settings || initSettings();
+                app.mount();
+            }
+        } catch {
+            // 静默预热失败不影响后续手动打开
+        }
+    };
+    const trigger = () => {
+        idleWarmupTimer = null;
+        if (!active) return;
+        if (typeof requestIdleCallback === 'function') {
+            idleWarmupIdleId = requestIdleCallback(() => { runWarmup(); }, { timeout: 2000 });
+        } else {
+            runWarmup();
+        }
+    };
+    idleWarmupTimer = setTimeout(trigger, 1400);
+}
+
 function retryEntryPoints() {
     if (!active) return;
     ensureHostLiteStyle();
@@ -275,6 +312,7 @@ function retryEntryPoints() {
             menuRetryTimer = null;
         }
         bindLazyHostTriggers();
+        scheduleIdleWarmup();
         return;
     }
     menuRetries += 1;
@@ -336,6 +374,18 @@ function removeEntryPoints() {
             // ignore
         }
         idleBootHandle = null;
+    }
+    if (idleWarmupTimer) {
+        clearTimeout(idleWarmupTimer);
+        idleWarmupTimer = null;
+    }
+    if (idleWarmupIdleId) {
+        try {
+            if (typeof cancelIdleCallback === 'function') cancelIdleCallback(idleWarmupIdleId);
+        } catch {
+            // ignore
+        }
+        idleWarmupIdleId = null;
     }
     document.getElementById(MENU_CONTAINER_ID)?.remove();
     document.getElementById(SETTINGS_CARD_ID)?.remove();

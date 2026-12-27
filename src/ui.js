@@ -60,6 +60,7 @@ import {
     removeLora,
     getUiState,
     setUiState,
+    flushDeferredUiSave,
     saveDraftText,
     getDraftText,
     replaceSettings,
@@ -209,6 +210,7 @@ import {
 } from './randomRules.js';
 import {
     buildTagSearchIndex,
+    buildTagSearchIndexChunked,
     analyzeCompletion,
     searchTags,
     applyCompletion,
@@ -433,9 +435,13 @@ export class PromptStudioApp {
         this._renderedLibraryQuery = null;
         this._renderedLibraryCategory = null;
         this._sortedTagsCache = null;
+        this._renderedOnce = false;
         this._workbenchDirty = true;
         this._workbenchRendered = false;
         this._wardrobeDirty = true;
+        this._settingsDirty = true;
+        this._headerDirty = true;
+        this._lastActiveTab = '';
         this.outfitClosetLimit = 36;
         this.characters = [];
         this.outfits = [];
@@ -671,10 +677,27 @@ export class PromptStudioApp {
                 const tags = await getTags();
                 this.tags = Array.isArray(tags) ? tags : [];
                 this.tagsLoaded = true;
-                this.rebuildTagIndex();
+                this.tagByIdMap = new Map(this.tags.map((tag) => [String(tag.id), tag]));
+                this._sortedTagsCache = null;
+                this._libraryVersion = (Number(this._libraryVersion) || 0) + 1;
                 if (render && this.isOpen && !this.destroyed) {
-                    this.renderLibrary?.();
+                    this.renderLibrary?.({ force: true });
                 }
+                const buildToken = (this._tagIndexBuildToken = (this._tagIndexBuildToken || 0) + 1);
+                buildTagSearchIndexChunked(this.tags, this.categories || [], {
+                    chunkSize: 500,
+                    budgetMs: 8,
+                    shouldAbort: () => this.destroyed || this._tagIndexBuildToken !== buildToken,
+                }).then((index) => {
+                    if (this.destroyed || this._tagIndexBuildToken !== buildToken) return;
+                    this.tagIndex = index;
+                    try {
+                        this.tagLookup = buildTagLookup(this.tagIndex);
+                    } catch {
+                        this.tagLookup = null;
+                    }
+                    this.renderGlossary?.();
+                }).catch(() => {});
                 return this.tags;
             } catch (error) {
                 console.warn('[CPS] deferred tag library load failed', error);
@@ -687,7 +710,29 @@ export class PromptStudioApp {
 
     async open(tab = '') {
         setMainStyleEnabled(true);
-        await this.boot();
+        const wasHidden = !this.root || Boolean(this.root.hidden);
+        if (!this.booted) {
+            if (!this.mounted && !this.destroyed) {
+                this.settings = this.settings || initSettings();
+                this.mount();
+            }
+            if (this.root && this.root.hidden) {
+                this.ensureTopLayer();
+                this.root.hidden = false;
+                this.isOpen = true;
+                document.documentElement.classList.add('cps-body-lock');
+                document.body.classList.add('cps-body-lock');
+                this.root.querySelector('.cps-shell')?.classList.add('is-open');
+                const preTab = tab || this.uiState().activeTab || 'workbench';
+                const skTarget = preTab === 'settings' ? '#cps-settings-root' : preTab === 'wardrobe' ? '#cps-wardrobe-root' : '#cps-tag-grid';
+                const skEl = this.root.querySelector(skTarget);
+                if (skEl && !skEl.childElementCount) {
+                    skEl.innerHTML = '<div class="cps-inline-empty" data-cps-skeleton="1"><i class="fa-solid fa-spinner fa-spin"></i>正在载入工作台数据…</div>';
+                }
+            }
+            await this.boot();
+            this.root?.querySelectorAll('[data-cps-skeleton]')?.forEach((el) => el.remove());
+        }
         if (this.destroyed || !this.mounted) {
             syncMainStyleState();
             return;
@@ -708,17 +753,53 @@ export class PromptStudioApp {
         // editor owns the full viewport; desktop keeps its saved preference.
         this.mobileSidebarOpen = false;
         this.mobileQuickExpanded = false;
-        const targetTab = tab || this.uiState().activeTab || 'workbench';
-        if (this.root.hidden) {
+        const rawTarget = tab || this.uiState().activeTab || 'workbench';
+        const targetTab = rawTarget === 'settings' ? 'settings' : rawTarget === 'wardrobe' ? 'wardrobe' : 'workbench';
+        if (wasHidden || this.root.hidden) {
             this.root.hidden = false;
             this.isOpen = true;
             document.documentElement.classList.add('cps-body-lock');
             document.body.classList.add('cps-body-lock');
-            this.renderAll();
-            this.switchTab(targetTab, { persist: Boolean(tab) });
-            this.applyTheme();
-            this.applyShellState();
-            this.ensureTopLayer();
+            if (!this._renderedOnce) {
+                this.applyTheme();
+                this.renderHeaderStatus();
+                this.updateChatIllustHeaderToggle?.();
+                this.updateHostIndicators();
+                this._headerDirty = false;
+                this.switchTab(targetTab, { persist: Boolean(tab) });
+                this._renderedOnce = true;
+            } else {
+                if (this._headerDirty) {
+                    this.renderHeaderStatus();
+                    this.updateChatIllustHeaderToggle?.();
+                    this.updateHostIndicators();
+                    this._headerDirty = false;
+                }
+                if (targetTab !== this._lastActiveTab) {
+                    this.switchTab(targetTab, { persist: Boolean(tab) });
+                } else if (targetTab === 'wardrobe') {
+                    const rootEl = this.root?.querySelector('#cps-wardrobe-root');
+                    if (this._wardrobeDirty || !rootEl || !rootEl.childElementCount) {
+                        this.renderWardrobe();
+                    }
+                } else if (targetTab === 'settings') {
+                    const settingsRoot = this.root?.querySelector('#cps-settings-root');
+                    if (this._settingsDirty || !settingsRoot || !settingsRoot.childElementCount) {
+                        this.renderSettings({ preserveScroll: true });
+                    }
+                } else if (this._workbenchDirty || !this._workbenchRendered) {
+                    this.renderSidebar();
+                    this.renderEditor();
+                    this.renderAtHitBar?.();
+                    this.renderQuickParamsBar();
+                    this.renderLibraryControls();
+                    this.renderLibrary({ force: false });
+                    this.renderPreview();
+                    this.updateProgressUI();
+                    this._workbenchDirty = false;
+                    this._workbenchRendered = true;
+                }
+            }
             requestAnimationFrame(() => {
                 if (this.root && (this.root.parentNode !== document.body || document.body.lastElementChild !== this.root)) {
                     document.body.appendChild(this.root);
@@ -730,7 +811,28 @@ export class PromptStudioApp {
                 }
             });
         } else {
-            this.switchTab(targetTab, { persist: Boolean(tab) });
+            if (!this._renderedOnce || this._headerDirty) {
+                this.applyTheme();
+                this.renderHeaderStatus();
+                this.updateChatIllustHeaderToggle?.();
+                this.updateHostIndicators();
+                this._headerDirty = false;
+            }
+            if (targetTab !== this._lastActiveTab || !this._renderedOnce) {
+                this.switchTab(targetTab, { persist: Boolean(tab) });
+                this._renderedOnce = true;
+            } else if (targetTab === 'wardrobe' && this._wardrobeDirty) {
+                this.renderWardrobe();
+            } else if (targetTab === 'settings' && this._settingsDirty) {
+                this.renderSettings({ preserveScroll: true });
+            } else if (targetTab === 'workbench' && this._workbenchDirty) {
+                this.renderSidebar();
+                this.renderEditor();
+                this.renderLibrary({ force: false });
+                this.renderPreview();
+                this.updateProgressUI();
+                this._workbenchDirty = false;
+            }
             if (!this.tagsLoaded && targetTab === 'workbench') {
                 this.ensureTagsLoaded({ render: true });
             }
@@ -781,6 +883,7 @@ export class PromptStudioApp {
             return;
         }
         this.saveDraftDebounced.flush(this.editorText);
+        flushDeferredUiSave();
         for (const modal of [...this.appDialogs]) {
             try {
                 modal.close();
@@ -791,10 +894,6 @@ export class PromptStudioApp {
         this.appDialogs.clear();
         this.closeAutocomplete();
         this.revokePreviewUrls?.();
-        if (Array.isArray(this.wardrobeRenderUrls) && this.wardrobeRenderUrls.length) {
-            this.revokeUrls?.(this.wardrobeRenderUrls);
-            this.wardrobeRenderUrls = [];
-        }
         this.root.hidden = true;
         this.isOpen = false;
         document.documentElement.classList.remove('cps-body-lock');
@@ -870,6 +969,7 @@ export class PromptStudioApp {
         this.root?.remove();
         document.documentElement.classList.remove('cps-body-lock');
         document.body.classList.remove('cps-light-theme', 'cps-body-lock');
+        setMainStyleEnabled(false);
         this.root = null;
         this.mounted = false;
         if (activeApp === this) activeApp = null;
@@ -952,7 +1052,11 @@ export class PromptStudioApp {
         this.applyTheme();
         this.wasMobileViewport = this.isMobileViewport();
         this.applyShellState();
-        this.renderAll();
+        this._renderedOnce = false;
+        this._workbenchDirty = true;
+        this._wardrobeDirty = true;
+        this._settingsDirty = true;
+        this._headerDirty = true;
         this.updateBusyIndicator();
         this.updateHostIndicators();
     }
@@ -1225,13 +1329,20 @@ export class PromptStudioApp {
 
     switchTab(tab, { persist = true } = {}) {
         const target = tab === 'settings' ? 'settings' : tab === 'wardrobe' ? 'wardrobe' : 'workbench';
-        if (persist) setUiState({ activeTab: target });
+        this._lastActiveTab = target;
+        if (persist) setUiState({ activeTab: target }, { deferSave: true });
         // Switching tabs on a phone always lands with the drawer closed.
         if (this.isMobileViewport()) this.mobileSidebarOpen = false;
         this.combobox?.close();
         this.applyShellState();
         if (target === 'settings') {
-            this.renderSettings({ preserveScroll: false });
+            const settingsRoot = this.root?.querySelector('#cps-settings-root');
+            const hasShell = Boolean(settingsRoot?.querySelector('[data-settings-shell="1"]'));
+            if (!hasShell || this._settingsDirty) {
+                this.renderSettings({ preserveScroll: false });
+            } else {
+                this.switchSettingsSubTab?.(this.uiState().settingsTab || 'services');
+            }
         } else if (target === 'wardrobe') {
             // Entering the wardrobe on a phone always starts with the quick
             // workbench collapsed into the slim bottom bar.
@@ -1247,11 +1358,18 @@ export class PromptStudioApp {
                 this.renderQuickAtBar?.();
             }
         } else {
-            this.renderSidebar();
-            if (this._workbenchDirty || !this._workbenchRendered) this.renderEditor();
-            this.renderLibrary({ force: false });
-            this.renderPreview();
-            this.updateProgressUI();
+            if (this._workbenchDirty || !this._workbenchRendered) {
+                this.renderSidebar();
+                this.renderEditor();
+                this.renderAtHitBar?.();
+                this.renderQuickParamsBar();
+                this.renderLibraryControls();
+                this.renderLibrary({ force: false });
+                this.renderPreview();
+                this.updateProgressUI();
+                this._workbenchDirty = false;
+                this._workbenchRendered = true;
+            }
         }
     }
 
@@ -1268,10 +1386,21 @@ export class PromptStudioApp {
         this.renderPreview();
         this.updateProgressUI();
         this.updateChatIllustHeaderToggle?.();
-        if (this.uiState().activeTab === 'settings') {
+        const activeTab = this.uiState().activeTab || 'workbench';
+        this._lastActiveTab = activeTab;
+        this._renderedOnce = true;
+        this._headerDirty = false;
+        this._workbenchDirty = false;
+        this._workbenchRendered = true;
+        if (activeTab === 'settings') {
             this.renderSettings({ preserveScroll: true });
-        } else if (this.uiState().activeTab === 'wardrobe') {
+            this._wardrobeDirty = true;
+        } else if (activeTab === 'wardrobe') {
             this.renderWardrobe();
+            this._settingsDirty = true;
+        } else {
+            this._wardrobeDirty = true;
+            this._settingsDirty = true;
         }
         this.updateHostIndicators();
     }
@@ -1838,7 +1967,9 @@ export class PromptStudioApp {
             const ca = categoryOrder.get(a.categoryId) ?? 999;
             const cb = categoryOrder.get(b.categoryId) ?? 999;
             if (ca !== cb) return ca - cb;
-            return String(a.en || '').localeCompare(String(b.en || ''), 'en');
+            const ea = String(a.en || '').toLowerCase();
+            const eb = String(b.en || '').toLowerCase();
+            return ea < eb ? -1 : ea > eb ? 1 : 0;
         });
         this._sortedTagsCache = { version, tags };
         return tags;
@@ -3700,8 +3831,12 @@ export class PromptStudioApp {
             case 'settings-tab': {
                 const raw = String(el.dataset.tab || 'services');
                 const tab = ['services', 'pipeline', 'automation', 'storage'].includes(raw) ? raw : 'services';
-                setUiState({ settingsTab: tab });
-                this.renderSettings({ preserveScroll: false });
+                setUiState({ settingsTab: tab }, { deferSave: true });
+                if (typeof this.switchSettingsSubTab === 'function') {
+                    this.switchSettingsSubTab(tab);
+                } else {
+                    this.renderSettings({ preserveScroll: false });
+                }
                 return;
             }
             case 'quick-open-settings':

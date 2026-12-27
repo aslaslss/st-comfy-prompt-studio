@@ -143,9 +143,15 @@ export function hasActiveWorkbenchOrOverlay(doc = typeof document !== 'undefined
     return false;
 }
 
+const ACTIVATED_DOCS = new WeakSet();
+
 export function setMainStyleEnabled(enabled, doc = typeof document !== 'undefined' ? document : null) {
     const nodes = findMainStyleNodes(doc);
     const shouldDisable = !enabled;
+    if (doc) {
+        if (enabled) ACTIVATED_DOCS.add(doc);
+        else ACTIVATED_DOCS.delete(doc);
+    }
     for (const node of nodes) {
         try {
             node.disabled = shouldDisable;
@@ -163,6 +169,17 @@ export function setMainStyleEnabled(enabled, doc = typeof document !== 'undefine
 
 export function syncMainStyleState(doc = typeof document !== 'undefined' ? document : null) {
     const active = hasActiveWorkbenchOrOverlay(doc);
-    setMainStyleEnabled(active, doc);
-    return active;
+    if (active) {
+        setMainStyleEnabled(true, doc);
+        return true;
+    }
+    // Keep style.css permanently enabled once the workbench or an overlay has
+    // been opened at least once; disabling/re-enabling the 392KB stylesheet on
+    // every close/reopen triggers a full-page 3,282-rule Recalculate Style.
+    // Explicit disable still happens via setMainStyleEnabled(false) on destroy/onDisable.
+    if (doc && ACTIVATED_DOCS.has(doc)) {
+        return false;
+    }
+    setMainStyleEnabled(false, doc);
+    return false;
 }
