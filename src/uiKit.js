@@ -41,7 +41,8 @@ export function debounce(fn, wait = 300) {
         timer = null;
     };
     wrapped.flush = (...args) => {
-        if (timer) clearTimeout(timer);
+        if (timer === null) return;
+        clearTimeout(timer);
         timer = null;
         fn(...args);
     };

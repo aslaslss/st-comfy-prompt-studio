@@ -392,6 +392,10 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             thumbDataUrl = String(firstImg.diskPath);
         } else if (firstImg?.blob instanceof Blob && firstImg.blob.size <= 65536) {
             thumbDataUrl = await blobToDataUrl(firstImg.blob).catch(() => '');
+        } else if (firstImg) {
+            // Disk-only storage mode: resolve the on-disk blob when no in-memory thumb/blob exists
+            const diskBlob = await resolveImageBlob(firstImg).catch(() => null);
+            if (diskBlob) thumbDataUrl = await blobToDataUrl(diskBlob).catch(() => '');
         }
         return {
             historyId: String(rec?.id || ''),
@@ -1115,6 +1119,14 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                         if (existing) break;
                     }
                 }
+                if (existing) {
+                    try {
+                        // Zero-overwrite: always merge against the freshest persisted record
+                        // (app.characters may be stale if the record was updated directly in DB).
+                        const fresh = (await getCharacters()).find((c) => c && String(c.id) === String(existing.id));
+                        if (fresh) existing = fresh;
+                    } catch (_) {}
+                }
                 const now = Date.now();
 
                 if (existing) {
@@ -1672,7 +1684,11 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     if (targetTab === 'wardrobe' && !openCharacterEditor) {
                         const prevUi = app.uiState?.() || {};
                         if (prevUi.activeCharacterId !== charRec.id || prevUi.wardrobeCharsCollapsed) {
-                            setUiState({ activeCharacterId: charRec.id, wardrobeCharsCollapsed: false });
+                            if (typeof app.saveUi === 'function') {
+                                app.saveUi?.({ activeCharacterId: charRec.id, wardrobeCharsCollapsed: false });
+                            } else {
+                                setUiState({ activeCharacterId: charRec.id, wardrobeCharsCollapsed: false });
+                            }
                             app._wardrobeDirty = true;
                         }
                     }
@@ -1680,8 +1696,14 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             }
             if (typeof app.open === 'function') {
                 await app.open(targetTab);
-            } else if (typeof app.switchTab === 'function') {
+            }
+            if (app._lastActiveTab !== targetTab && typeof app.switchTab === 'function') {
                 app.switchTab(targetTab);
+            }
+            if (targetTab === 'wardrobe' && !openCharacterEditor && typeof app.renderWardrobe === 'function' && app._wardrobeDirty) {
+                // app.open(targetTab) already switches tab and renders wardrobe once when needed;
+                // only render here if still dirty (already-open no-op path or mock host).
+                app.renderWardrobe();
             }
             if (seed !== null && seed !== undefined && String(seed).trim() !== '') {
                 const parsedSeed = Math.floor(Number(seed));

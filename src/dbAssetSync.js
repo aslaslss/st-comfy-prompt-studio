@@ -15,6 +15,11 @@ import {
     getCharacters,
     saveCharacter,
     deleteCharacter,
+    getOutfits,
+    saveOutfit,
+    getScenePresets,
+    saveScenePreset,
+    normalizeScenePreset,
 } from './db.js';
 import {
     getSTContext,
@@ -532,6 +537,35 @@ export const dbAssetSyncMethods = {
         });
     },
 
+    dbSyncStatusBadgeText() {
+        const dbApi = getShujukuApi(globalThis);
+        return dbApi
+            ? (this.dbSyncHasDirectAppearanceCol
+                ? '已连接数据库 · 已检测到人物主表「外貌提示词」列（0 AI 直通）'
+                : (this.dbSyncHasDrawAssetTable
+                    ? '已连接数据库 · 兼容旧版「绘图资产表」（0 AI 直通）'
+                    : '已连接数据库 · 第三方中文模板模式（0 AI 中文骨架兜底）'))
+            : '未检测到数据库插件（可先下载或安装龙血玄黄·数据库）';
+    },
+
+    refreshDbSyncStatusLine() {
+        const line = typeof document !== 'undefined' ? document.getElementById('cps-dbsync-status-line') : null;
+        if (!line) return false;
+        const pendingCount = this.getDbSyncPendingZhCharacters().length;
+        line.textContent = '';
+        line.appendChild(document.createTextNode(this.dbSyncStatusBadgeText() + ' · 待转译中文外貌角色：'));
+        const b = document.createElement('b');
+        b.textContent = String(pendingCount);
+        line.appendChild(b);
+        line.appendChild(document.createTextNode(' 人'));
+        const btn = typeof document !== 'undefined' ? document.querySelector('[data-action="dbsync-translate-pending"]') : null;
+        if (btn) {
+            btn.disabled = Boolean(this.dbSyncBusy) || !pendingCount;
+            btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>手动生成待转译外貌词（' + pendingCount + ' 人）';
+        }
+        return true;
+    },
+
     getDbSyncRuntimeStatus() {
         const cfg = getDbSyncSettings();
         const pendingZhCount = this.getDbSyncPendingZhCharacters().length;
@@ -597,6 +631,8 @@ export const dbAssetSyncMethods = {
             const recognizedCharacters = extracted.directCharacters.length + extracted.zhSkeletonCharacters.length;
 
             let chars = [];
+            let outfits = [];
+            let scenes = [];
             const nowIso = new Date().toISOString();
             const nowMs = Date.now();
 
@@ -630,6 +666,8 @@ export const dbAssetSyncMethods = {
                     chars = deduped.characters;
                     stats.duplicatesMerged += deduped.toDeleteIds.length;
                 }
+                outfits = await getOutfits();
+                scenes = await getScenePresets();
 
 
             // 1) 0-AI Direct Characters (from 绘图资产表 & English 绘图提示词 columns)
@@ -781,8 +819,120 @@ export const dbAssetSyncMethods = {
                 }
             }
 
+            // 3) 0-AI Direct Outfits (Thin Table Current State + Permanent Comfy Outfit History)
+            if (cfg.syncOutfits) {
+                const prefs = getExtractPrefs();
+                for (const item of extracted.directOutfits) {
+                    const ownerChar = item.characterName ? findCharByName(chars, item.characterName, cardKey) : null;
+                    const category = classifyOutfitPart(`${item.name} ${item.prompt}`);
+                    const mappedStyleTheme = mapThemeTagToOutfitStyleTheme(item.themeTag);
+                    const ownerKey = normNameKey(ownerChar?.name || item.characterName || '');
+                    // First look up by (name + ownerCharacter) so historical outfits are permanently preserved and reused cleanly.
+                    let existing = outfits.find((o) => {
+                        const sameName = normNameKey(o?.name) === normNameKey(item.name);
+                        if (!sameName) return false;
+                        if (!ownerKey) return true;
+                        const oOwner = normNameKey(o?.sourceCharacterName || '');
+                        return !oOwner || oOwner === ownerKey || (ownerChar?.id && o?.sourceCharacterId === ownerChar.id);
+                    }) || null;
+                    if (!existing && !ownerKey) {
+                        existing = findByNameOrAlias(outfits, item.name);
+                    }
+                    if (!existing) {
+                        const scopedOutfits = ownerKey
+                            ? outfits.filter((o) => {
+                                const oOwner = normNameKey(o?.sourceCharacterName || '');
+                                return !oOwner || oOwner === ownerKey || (ownerChar?.id && o?.sourceCharacterId === ownerChar.id);
+                            })
+                            : outfits;
+                        const dupCheck = evaluatePresetDuplicate('outfit', { name: item.name, prompt: item.prompt, category }, scopedOutfits, {
+                            switches: prefs?.dedupSwitches || DEFAULT_DEDUP_SWITCHES,
+                            dedupConfig: prefs?.dedupConfig || null,
+                        });
+                        if (dupCheck?.isDuplicate && dupCheck.matchedId) {
+                            existing = outfits.find((o) => String(o.id) === String(dupCheck.matchedId)) || null;
+                        }
+                    }
+                    let outfitId = existing?.id || '';
+                    if (!existing) {
+                        const created = normalizeOutfit({
+                            id: makeId('outfit'),
+                            name: item.name,
+                            aliases: enforceBilingualAliases([item.name], item.name),
+                            category,
+                            styleTheme: mappedStyleTheme || undefined,
+                            style: resolvedStyle,
+                            prompt: item.prompt,
+                            sourceType: 'shujuku',
+                            sourceName: item.sourceTable || '绘图资产表',
+                            sourceCharacterId: ownerChar?.id || '',
+                            sourceCharacterName: ownerChar?.name || item.characterName || '',
+                            createdAt: nowIso,
+                            updatedAt: nowIso,
+                        });
+                        await saveOutfit(created);
+                        outfits.push(created);
+                        outfitId = created.id;
+                        stats.outfitsCreated += 1;
+                    } else if (mappedStyleTheme && (!existing.styleTheme || existing.styleTheme === 'modern') && existing.styleTheme !== mappedStyleTheme) {
+                        const patched = normalizeOutfit({
+                            ...existing,
+                            styleTheme: mappedStyleTheme,
+                            updatedAt: nowIso,
+                        });
+                        await saveOutfit(patched);
+                        const oIdx = outfits.findIndex((o) => o.id === patched.id);
+                        if (oIdx >= 0) outfits[oIdx] = patched;
+                    }
+                    if (ownerChar && outfitId) {
+                        const recIds = Array.isArray(ownerChar.recommendedOutfitIds) ? [...ownerChar.recommendedOutfitIds] : [];
+                        const addedRec = !recIds.includes(outfitId);
+                        if (addedRec) recIds.push(outfitId);
+                        const currentChanged = String(ownerChar.currentOutfitId || '') !== String(outfitId);
+                        if (addedRec || currentChanged) {
+                            const linked = normalizeCharacter({
+                                ...ownerChar,
+                                recommendedOutfitIds: recIds,
+                                currentOutfitId: outfitId,
+                                updatedAt: nowIso,
+                            });
+                            await saveCharacter(linked);
+                            const idx = chars.findIndex((c) => c.id === linked.id);
+                            if (idx >= 0) chars[idx] = linked;
+                        }
+                    }
+                }
+            }
+
+            // 4) 0-AI Direct Scenes (when enabled)
+            if (cfg.syncScenes) {
+                for (const item of extracted.directScenes) {
+                    const existing = findByNameOrAlias(scenes, item.name);
+                    if (!existing) {
+                        const category = inferSceneCategory({ name: item.name, prompt: item.prompt });
+                        const created = normalizeScenePreset({
+                            id: makeId('scene'),
+                            name: item.name,
+                            aliases: enforceBilingualAliases([item.name], item.name),
+                            category,
+                            style: resolvedStyle,
+                            prompt: item.prompt,
+                            scene: item.prompt,
+                            sourceName: item.sourceTable || '绘图资产表',
+                            createdAt: nowMs,
+                            updatedAt: nowMs,
+                        });
+                        await saveScenePreset(created);
+                        scenes.push(created);
+                        stats.scenesCreated += 1;
+                    }
+                }
+            }
+
             // Update in-memory character list in place without re-reading full IndexedDB
             this.characters = chars;
+            this.outfits = outfits;
+            this.scenePresets = scenes;
             });
 
             // 5) Optional AI Translation for pending Chinese skeleton characters
@@ -1040,13 +1190,7 @@ export const dbAssetSyncMethods = {
         const styleOptions = DBSYNC_STYLE_OPTIONS.map((item) => (
             `<option value="${htmlValue(item.id)}" ${cfg.style === item.id ? 'selected' : ''}>${htmlValue(item.label)}</option>`
         )).join('');
-        const statusBadge = dbApi
-            ? (this.dbSyncHasDirectAppearanceCol
-                ? '已连接数据库 · 已检测到人物主表「外貌提示词」列（0 AI 直通）'
-                : (this.dbSyncHasDrawAssetTable
-                    ? '已连接数据库 · 兼容旧版「绘图资产表」（0 AI 直通）'
-                    : '已连接数据库 · 第三方中文模板模式（0 AI 中文骨架兜底）'))
-            : '未检测到数据库插件（可先下载或安装龙血玄黄·数据库）';
+        const statusBadge = this.dbSyncStatusBadgeText();
 
         return this.settingsSection(
             'db-asset-sync',

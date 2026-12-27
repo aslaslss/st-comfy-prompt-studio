@@ -81,21 +81,31 @@ import {
     normalizeUrlOrEmpty,
 } from './helpers.js';
 
-const SETTINGS_TAB_IDS = ['services', 'pipeline', 'automation', 'storage'];
+const DEFAULT_OPEN_SETTINGS_SECTIONS = new Set(['connection', 'profile', 'models']);
+const LEGACY_TAB_TO_SECTION = {
+    services: 'connection',
+    pipeline: 'profile',
+    automation: 'dynamic-state',
+    storage: 'storage',
+};
+const SETTINGS_ANCHORS = [
+    { id: 'connection', icon: 'fa-plug', label: 'ComfyUI 连接' },
+    { id: 'profile', icon: 'fa-sliders', label: '配置档案' },
+    { id: 'models', icon: 'fa-cubes', label: '模型与采样' },
+    { id: 'ai', icon: 'fa-robot', label: 'AI 翻译路由' },
+    { id: 'workflow', icon: 'fa-diagram-project', label: '工作流' },
+    { id: 'dynamic-state', icon: 'fa-wand-magic-sparkles', label: '剧情与规则' },
+    { id: 'storage', icon: 'fa-database', label: '数据与备份' },
+];
 
 export const settingsMethods = {
-    _ensureSettingsPaneState() {
-        if (!this._settingsPaneRendered) {
-            this._settingsPaneRendered = { services: false, pipeline: false, automation: false, storage: false };
+    _isSettingsSectionCollapsed(id) {
+        const saved = this.uiState?.()?.collapsedSections;
+        if (saved && typeof saved === 'object' && Object.prototype.hasOwnProperty.call(saved, id)) {
+            return Boolean(saved[id]);
         }
-        if (!this._settingsPaneDirty) {
-            this._settingsPaneDirty = { services: true, pipeline: true, automation: true, storage: true };
-        }
-    },
-
-    _markAllSettingsPanesDirty() {
-        this._ensureSettingsPaneState();
-        for (const id of SETTINGS_TAB_IDS) this._settingsPaneDirty[id] = true;
+        if (this.collapsedSections && this.collapsedSections.has(id)) return true;
+        return !DEFAULT_OPEN_SETTINGS_SECTIONS.has(id);
     },
 
     _getCachedWorkflowText(workflow) {
@@ -110,37 +120,52 @@ export const settingsMethods = {
         return text;
     },
 
-    switchSettingsSubTab(tab) {
+    jumpToSettingsSection(sectionId) {
         const root = this.root?.querySelector('#cps-settings-root');
         if (!root) return;
-        const target = SETTINGS_TAB_IDS.includes(String(tab || '')) ? String(tab) : 'services';
-        const hasShell = Boolean(root.querySelector('[data-settings-shell="1"]'));
-        if (!hasShell) {
+        const target = String(sectionId || 'connection');
+        if (!root.querySelector('[data-settings-shell="1"]')) {
             this.renderSettings({ preserveScroll: false });
-            return;
         }
-        this._ensureSettingsPaneState();
-        root.querySelectorAll('.cps-settings-tab[data-tab]').forEach((btn) => {
-            const active = btn.dataset.tab === target;
-            btn.classList.toggle('is-active', active);
-            btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        const sectionEl = root.querySelector(`.cps-settings-section[data-section="${target}"]`);
+        if (!sectionEl) return;
+        if (sectionEl.classList.contains('is-collapsed')) {
+            sectionEl.classList.remove('is-collapsed');
+            this.collapsedSections?.delete(target);
+            const icon = sectionEl.querySelector('[data-action="toggle-settings-section"] i');
+            if (icon) icon.className = 'fa-solid fa-chevron-up';
+            const prevMap = (this.uiState().collapsedSections && typeof this.uiState().collapsedSections === 'object')
+                ? this.uiState().collapsedSections
+                : {};
+            setUiState({ collapsedSections: { ...prevMap, [target]: false } }, { deferSave: true });
+        }
+        root.querySelectorAll('.cps-settings-jump-btn[data-jump]').forEach((btn) => {
+            btn.classList.toggle('is-active', btn.dataset.jump === target);
         });
-        for (const id of SETTINGS_TAB_IDS) {
-            const pane = root.querySelector(`.cps-settings-pane[data-settings-pane="${id}"]`);
-            if (pane) pane.hidden = id !== target;
-        }
-        if (!this._settingsPaneRendered[target] || this._settingsPaneDirty[target]) {
-            this._renderSettingsSubPane(target, { preserveScroll: false });
-        }
+        const doScroll = () => {
+            try {
+                if (sectionEl.isConnected) sectionEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+            } catch {
+                // ignore in headless/non-scrolling environments
+            }
+        };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(doScroll);
+        else doScroll();
+    },
+
+    switchSettingsSubTab(tab) {
+        const mapped = LEGACY_TAB_TO_SECTION[String(tab || '')] || String(tab || 'connection');
+        this.jumpToSettingsSection(mapped);
     },
 
     renderSettings({ preserveScroll = true } = {}) {
         const root = this.root?.querySelector('#cps-settings-root');
         if (!root) return;
         this._settingsDirty = false;
-        this._ensureSettingsPaneState();
         this.ensureDbSyncApiSubscription?.();
         this.combobox?.close();
+        const previousScroll = preserveScroll ? root.scrollTop : 0;
+        const previousWorkflow = this.workflowDirty ? root.querySelector('#cps-workflow-json')?.value : null;
         this.settings = getSettings();
         const profile = this.currentProfile();
         if (!profile) {
@@ -150,69 +175,8 @@ export const settingsMethods = {
                     <b>没有可用的配置档案</b>
                     <p>重新载入酒馆页面，或在设置初始化后新建一个配置档案。</p>
                 </div>`;
-            this._settingsPaneRendered = { services: false, pipeline: false, automation: false, storage: false };
             return;
         }
-        const rawTab = String(this.uiState().settingsTab || 'services');
-        const activeTab = SETTINGS_TAB_IDS.includes(rawTab) ? rawTab : 'services';
-        const tabDefs = [
-            { id: 'services', icon: 'fa-plug', full: '连接与 API', short: '连接API' },
-            { id: 'pipeline', icon: 'fa-sliders', full: '出图与档案', short: '出图档案' },
-            { id: 'automation', icon: 'fa-wand-magic-sparkles', full: '剧情与规则', short: '剧情规则' },
-            { id: 'storage', icon: 'fa-database', full: '数据与备份', short: '数据备份' },
-        ];
-        if (!root.querySelector('[data-settings-shell="1"]')) {
-            const tabsBarHtml = `
-                <div class="cps-settings-tabs-sticky">
-                    <nav class="cps-settings-tabs" role="tablist" aria-label="出图设置分类">
-                        ${tabDefs.map((t) => `<button type="button" role="tab" class="cps-settings-tab ${activeTab === t.id ? 'is-active' : ''}" data-action="settings-tab" data-tab="${t.id}" aria-selected="${activeTab === t.id ? 'true' : 'false'}"><i class="fa-solid ${t.icon}" aria-hidden="true"></i><span class="cps-st-full">${t.full}</span><span class="cps-st-short">${t.short}</span></button>`).join('')}
-                    </nav>
-                </div>`;
-            root.innerHTML = `
-                <div data-settings-shell="1">
-                    <div class="cps-settings-head">
-                        <div>
-                            <b>出图设置</b>
-                            <span class="cps-meta" id="cps-settings-head-meta">当前档案：${htmlValue(profile.name)} · 所有改动自动保存在酒馆设置中</span>
-                        </div>
-                        <span class="cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}" id="cps-settings-status-line">${htmlValue(this.connectionStatusShort())}</span>
-                    </div>
-                    ${tabsBarHtml}
-                    ${SETTINGS_TAB_IDS.map((id) => `<div class="cps-settings-pane" data-settings-pane="${id}"${id === activeTab ? '' : ' hidden'}></div>`).join('')}
-                </div>`;
-            this._settingsPaneRendered = { services: false, pipeline: false, automation: false, storage: false };
-        } else {
-            const metaEl = root.querySelector('#cps-settings-head-meta');
-            if (metaEl) metaEl.textContent = `当前档案：${profile.name} · 所有改动自动保存在酒馆设置中`;
-            const statusEl = root.querySelector('#cps-settings-status-line');
-            if (statusEl) {
-                statusEl.className = `cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}`;
-                statusEl.textContent = this.connectionStatusShort();
-            }
-            root.querySelectorAll('.cps-settings-tab[data-tab]').forEach((btn) => {
-                const active = btn.dataset.tab === activeTab;
-                btn.classList.toggle('is-active', active);
-                btn.setAttribute('aria-selected', active ? 'true' : 'false');
-            });
-            for (const id of SETTINGS_TAB_IDS) {
-                const pane = root.querySelector(`.cps-settings-pane[data-settings-pane="${id}"]`);
-                if (pane) pane.hidden = id !== activeTab;
-            }
-        }
-        this._markAllSettingsPanesDirty();
-        this._renderSettingsSubPane(activeTab, { preserveScroll });
-    },
-
-    _renderSettingsSubPane(activeTab, { preserveScroll = true } = {}) {
-        const root = this.root?.querySelector('#cps-settings-root');
-        if (!root) return;
-        const paneEl = root.querySelector(`.cps-settings-pane[data-settings-pane="${activeTab}"]`);
-        if (!paneEl) return;
-        const previousScroll = preserveScroll ? root.scrollTop : 0;
-        const previousWorkflow = (activeTab === 'pipeline' && this.workflowDirty) ? paneEl.querySelector('#cps-workflow-json')?.value : null;
-        this.settings = getSettings();
-        const profile = this.currentProfile();
-        if (!profile) return;
         const workflow = this.currentWorkflow();
         const fixed = this.currentFixed();
         const caps = this.capabilities();
@@ -221,11 +185,14 @@ export const settingsMethods = {
         const fixedList = Object.values(getFixedPresets());
         const sizes = getSizePresets();
         const tr = this.settings.translation;
-        const servicesPaneHtml = activeTab !== 'services' ? '' : `
+        const anchorsHtml = `
+            <nav class="cps-settings-anchors" aria-label="出图设置快速定位">
+                ${SETTINGS_ANCHORS.map((a, idx) => `<button type="button" class="cps-settings-jump-btn${idx === 0 ? ' is-active' : ''}" data-action="settings-jump" data-jump="${a.id}"><i class="fa-solid ${a.icon}" aria-hidden="true"></i><span>${a.label}</span></button>`).join('')}
+            </nav>`;
+        const servicesPaneHtml = `
             <div class="cps-global-services-note"><i class="fa-solid fa-globe"></i>以下连接与 AI 路由为全档案共用；切换配置档案不会改变这里的 ComfyUI 地址与全局 AI 服务。</div>
-            ${this.connectionSectionHtml()}
-            ${this.aiSettingsSectionHtml(tr)}`;
-        const pipelinePaneHtml = activeTab !== 'pipeline' ? '' : `
+            ${this.connectionSectionHtml()}`;
+        const pipelinePaneHtml = `
             ${this.profileSectionHtml(profile, profileList, workflow, fixed)}
             <div class="cps-profile-group-note"><i class="fa-solid fa-layer-group"></i><span>以下模块随当前档案独立切换与保存</span></div>
             ${this.settingsSection('models', '模型与采样覆盖', '这些是与工作流占位符对应的一套生成方案；切换档案会整套切换。', `
@@ -418,14 +385,15 @@ export const settingsMethods = {
                 </div>
                 <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}
             ${this.worldWorkspacesSectionHtml(profileList, workflowList, fixedList)}`;
-        const automationPaneHtml = activeTab !== 'automation' ? '' : `
+        const aiPaneHtml = this.aiSettingsSectionHtml(tr);
+        const automationPaneHtml = `
             ${this.dynamicStateSettingsSectionHtml()}
             ${this.rpFloatWindowSettingsSectionHtml()}
             ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
             ${this.autoStorySyncSettingsSectionHtml ? this.autoStorySyncSettingsSectionHtml() : ''}
             ${this.dbSyncSettingsSectionHtml ? this.dbSyncSettingsSectionHtml() : ''}
             ${this.engineRulesSectionHtml()}`;
-        const storagePaneHtml = activeTab !== 'storage' ? '' : `
+        const storagePaneHtml = `
             ${this.storagePolicyV25SectionHtml()}
             ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
                 <div class="cps-storage-summary">
@@ -466,38 +434,45 @@ export const settingsMethods = {
                     <p>导出的全量 JSON 可跨浏览器恢复；设置中的翻译 API Key 也会包含在备份里，请妥善保管。卸载扩展不会自动删除 IndexedDB，除非在扩展管理器里执行「Clean extension data」。</p>
                 </div>
                 <div class="cps-meta" style="margin-top:10px;opacity:.75;font-size:12px;">ComfyUI 全能提示词工作台 · v2.5.0 · 零构建原生 ESM</div>`)}`;
-        paneEl.innerHTML = `${servicesPaneHtml}${pipelinePaneHtml}${automationPaneHtml}${storagePaneHtml}`;
-        this._ensureSettingsPaneState();
-        this._settingsPaneRendered[activeTab] = true;
-        this._settingsPaneDirty[activeTab] = false;
+        root.innerHTML = `
+            <div data-settings-shell="1">
+                <div class="cps-settings-head">
+                    <div>
+                        <b>出图设置</b>
+                        <span class="cps-meta" id="cps-settings-head-meta">当前档案：${htmlValue(profile.name)} · 所有改动自动保存在酒馆设置中</span>
+                    </div>
+                    <span class="cps-status ${this.connectionError ? 'cps-status-error' : (this.cacheIsFresh() ? 'cps-status-done' : '')}" id="cps-settings-status-line">${htmlValue(this.connectionStatusShort())}</span>
+                </div>
+                ${anchorsHtml}
+                <div class="cps-settings-sections-stack" id="cps-settings-sections-stack">
+                    ${servicesPaneHtml}
+                    ${pipelinePaneHtml}
+                    ${aiPaneHtml}
+                    ${automationPaneHtml}
+                    ${storagePaneHtml}
+                </div>
+            </div>`;
+        const stackEl = root.querySelector('#cps-settings-sections-stack') || root;
         if (previousWorkflow !== null && previousWorkflow !== undefined) {
-            const textarea = paneEl.querySelector('#cps-workflow-json');
+            const textarea = stackEl.querySelector('#cps-workflow-json');
             if (textarea) {
                 textarea.value = previousWorkflow;
                 this.workflowDirty = true;
             }
         }
         root.scrollTop = previousScroll;
-        if (activeTab === 'pipeline') {
-            this.updateWorkflowValidationUI();
-            this.updateFixedTriggerBadge();
-            this.updateAspectNote();
-            this.updateSeedHint();
-        }
-        if (activeTab === 'services') {
-            this.updateConnectionStatusUI();
-            this.updateTranslationFieldsVisibility();
-            this.bindAiRoutingPanelEvents(paneEl);
-        }
-        if (activeTab === 'storage') {
-            this.updateStorageCountsUI();
-            this.bindStorageMaintenanceEvents(paneEl);
-            this.refreshStoragePersistenceUI();
-        }
-        if (activeTab === 'automation') {
-            this.bindEngineRulesEvents(paneEl);
-        }
-        this.bindV25SettingsEvents(paneEl);
+        this.updateConnectionStatusUI();
+        this.updateTranslationFieldsVisibility();
+        this.updateWorkflowValidationUI();
+        this.updateFixedTriggerBadge();
+        this.updateAspectNote();
+        this.updateSeedHint();
+        this.updateStorageCountsUI();
+        this.bindAiRoutingPanelEvents(stackEl);
+        this.bindStorageMaintenanceEvents(stackEl);
+        this.bindEngineRulesEvents(stackEl);
+        this.bindV25SettingsEvents(stackEl);
+        this.refreshStoragePersistenceUI();
     },
 
     worldWorkspacesSectionHtml(profileList = []) {
@@ -1102,7 +1077,7 @@ export const settingsMethods = {
     },
 
     settingsSection(id, title, description, bodyHtml) {
-        const collapsed = this.collapsedSections.has(id);
+        const collapsed = this._isSettingsSectionCollapsed(id);
         return `
             <section class="cps-settings-section ${collapsed ? 'is-collapsed' : ''}" data-section="${htmlValue(id)}">
                 <div class="cps-settings-section-head">

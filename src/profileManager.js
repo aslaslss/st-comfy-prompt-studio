@@ -978,6 +978,7 @@ function buildDefaultSettings() {
             wardrobeAssetsCollapsed: false,
             wardrobeQuickCollapsed: false,
             slotHeights: {},
+            collapsedSections: {},
             outfitSourceTab: 'closet',
             activeCharacterId: '',
             characterGenderFilter: 'all',
@@ -1198,6 +1199,15 @@ function ensureActiveReferences(settings) {
     return settings;
 }
 
+function normalizeCollapsedSections(input) {
+    const src = isPlainObject(input) ? input : {};
+    const out = {};
+    for (const [k, v] of Object.entries(src)) {
+        if (typeof k === 'string' && k) out[k] = v === true;
+    }
+    return out;
+}
+
 export function initSettings({ force = false } = {}) {
     const ctx = getStoreContext();
     const defaults = buildDefaultSettings();
@@ -1272,6 +1282,7 @@ export function initSettings({ force = false } = {}) {
         merged.ui.lockLastSeed = merged.ui.seedMode === 'lock_last';
         merged.ui.fixedSeed = normalizeFixedSeed(current?.ui?.fixedSeed ?? merged.ui.fixedSeed);
         merged.ui.seedBookmarks = normalizeSeedBookmarks(current?.ui?.seedBookmarks ?? merged.ui.seedBookmarks);
+        merged.ui.collapsedSections = normalizeCollapsedSections(current?.ui?.collapsedSections ?? merged.ui.collapsedSections);
     }
     const settings = ensureActiveReferences(merged);
     settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
@@ -2312,7 +2323,18 @@ export function flushDeferredUiSave() {
 
 export function setUiState(patch, { deferSave = false } = {}) {
     const settings = getSettings();
-    settings.ui = { ...settings.ui, ...patch };
+    const prevUi = settings.ui || {};
+    let changed = false;
+    if (patch && typeof patch === 'object') {
+        for (const [k, v] of Object.entries(patch)) {
+            if (prevUi[k] !== v) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (!changed) return prevUi;
+    settings.ui = { ...prevUi, ...patch };
     if (patch && patch.aiChatCount !== undefined) {
         const profiles = isPlainObject(settings.apiProfiles) ? settings.apiProfiles : {};
         const active = profiles[settings.activeApiProfileId] || Object.values(profiles)[0] || null;

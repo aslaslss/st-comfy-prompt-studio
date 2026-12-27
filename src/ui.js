@@ -720,8 +720,6 @@ export class PromptStudioApp {
                 this.ensureTopLayer();
                 this.root.hidden = false;
                 this.isOpen = true;
-                document.documentElement.classList.add('cps-body-lock');
-                document.body.classList.add('cps-body-lock');
                 this.root.querySelector('.cps-shell')?.classList.add('is-open');
                 const preTab = tab || this.uiState().activeTab || 'workbench';
                 const skTarget = preTab === 'settings' ? '#cps-settings-root' : preTab === 'wardrobe' ? '#cps-wardrobe-root' : '#cps-tag-grid';
@@ -758,10 +756,9 @@ export class PromptStudioApp {
         if (wasHidden || this.root.hidden) {
             this.root.hidden = false;
             this.isOpen = true;
-            document.documentElement.classList.add('cps-body-lock');
-            document.body.classList.add('cps-body-lock');
+            // Always re-sync theme class/icon on open (covers external theme switches while closed)
+            this.applyTheme();
             if (!this._renderedOnce) {
-                this.applyTheme();
                 this.renderHeaderStatus();
                 this.updateChatIllustHeaderToggle?.();
                 this.updateHostIndicators();
@@ -837,6 +834,7 @@ export class PromptStudioApp {
                 this.ensureTagsLoaded({ render: true });
             }
         }
+        if (targetTab === 'wardrobe') this.maybeScheduleDbSyncForCurrentCard?.();
     }
 
     /**
@@ -882,8 +880,11 @@ export class PromptStudioApp {
             syncMainStyleState();
             return;
         }
-        this.saveDraftDebounced.flush(this.editorText);
-        flushDeferredUiSave();
+        this.root.hidden = true;
+        this.isOpen = false;
+        if (!force) {
+            this.root.querySelector('.cps-shell')?.classList.remove('is-open');
+        }
         for (const modal of [...this.appDialogs]) {
             try {
                 modal.close();
@@ -894,14 +895,12 @@ export class PromptStudioApp {
         this.appDialogs.clear();
         this.closeAutocomplete();
         this.revokePreviewUrls?.();
-        this.root.hidden = true;
-        this.isOpen = false;
-        document.documentElement.classList.remove('cps-body-lock');
-        document.body.classList.remove('cps-body-lock');
-        if (!force) {
-            this.root.querySelector('.cps-shell')?.classList.remove('is-open');
-        }
         syncMainStyleState();
+        const pendingDraft = this.editorText;
+        setTimeout(() => {
+            try { this.saveDraftDebounced.flush(pendingDraft); } catch { /* ignore */ }
+            try { flushDeferredUiSave(); } catch { /* ignore */ }
+        }, 0);
     }
 
     async requestClose() {
@@ -967,8 +966,7 @@ export class PromptStudioApp {
         this.ac.el?.remove();
         this.ac.el = null;
         this.root?.remove();
-        document.documentElement.classList.remove('cps-body-lock');
-        document.body.classList.remove('cps-light-theme', 'cps-body-lock');
+        document.body.classList.remove('cps-light-theme');
         setMainStyleEnabled(false);
         this.root = null;
         this.mounted = false;
@@ -1335,13 +1333,12 @@ export class PromptStudioApp {
         if (this.isMobileViewport()) this.mobileSidebarOpen = false;
         this.combobox?.close();
         this.applyShellState();
+        if (target === 'wardrobe') this.maybeScheduleDbSyncForCurrentCard?.();
         if (target === 'settings') {
             const settingsRoot = this.root?.querySelector('#cps-settings-root');
             const hasShell = Boolean(settingsRoot?.querySelector('[data-settings-shell="1"]'));
             if (!hasShell || this._settingsDirty) {
                 this.renderSettings({ preserveScroll: false });
-            } else {
-                this.switchSettingsSubTab?.(this.uiState().settingsTab || 'services');
             }
         } else if (target === 'wardrobe') {
             // Entering the wardrobe on a phone always starts with the quick
@@ -3104,15 +3101,19 @@ export class PromptStudioApp {
             case 'toggle-settings-section': {
                 const section = el.dataset.section;
                 if (!section) return;
-                if (this.collapsedSections.has(section)) this.collapsedSections.delete(section);
-                else this.collapsedSections.add(section);
                 const sectionEl = el.closest('.cps-settings-section');
-                sectionEl?.classList.toggle('is-collapsed', this.collapsedSections.has(section));
+                const nextCollapsed = sectionEl ? !sectionEl.classList.contains('is-collapsed') : !this.collapsedSections.has(section);
+                if (nextCollapsed) this.collapsedSections.add(section);
+                else this.collapsedSections.delete(section);
+                sectionEl?.classList.toggle('is-collapsed', nextCollapsed);
                 const icon = el.querySelector('i');
-                if (icon) icon.className = `fa-solid fa-chevron-${this.collapsedSections.has(section) ? 'down' : 'up'}`;
-                if (section === 'global-services') {
-                    this.saveUi({ globalServiceCollapsed: this.collapsedSections.has(section) });
-                }
+                if (icon) icon.className = `fa-solid fa-chevron-${nextCollapsed ? 'down' : 'up'}`;
+                const prevMap = (this.uiState().collapsedSections && typeof this.uiState().collapsedSections === 'object')
+                    ? this.uiState().collapsedSections
+                    : {};
+                const patch = { collapsedSections: { ...prevMap, [section]: nextCollapsed } };
+                if (section === 'global-services') patch.globalServiceCollapsed = nextCollapsed;
+                setUiState(patch, { deferSave: true });
                 return;
             }
             case 'editor-mode': {
@@ -3828,20 +3829,20 @@ export class PromptStudioApp {
                 await this.switchTab('workbench');
                 return;
             }
+            case 'settings-jump': {
+                const targetSection = String(el.dataset.jump || 'connection');
+                this.jumpToSettingsSection?.(targetSection);
+                return;
+            }
             case 'settings-tab': {
                 const raw = String(el.dataset.tab || 'services');
-                const tab = ['services', 'pipeline', 'automation', 'storage'].includes(raw) ? raw : 'services';
-                setUiState({ settingsTab: tab }, { deferSave: true });
-                if (typeof this.switchSettingsSubTab === 'function') {
-                    this.switchSettingsSubTab(tab);
-                } else {
-                    this.renderSettings({ preserveScroll: false });
-                }
+                this.switchSettingsSubTab?.(raw);
                 return;
             }
             case 'quick-open-settings':
-                setUiState({ settingsTab: 'pipeline' });
-                return this.switchTab('settings');
+                this.switchTab('settings');
+                this.jumpToSettingsSection?.('profile');
+                return;
             case 'quick-generate':
             case 'quick-regenerate':
                 return this.generate({ mode: 'quick' });

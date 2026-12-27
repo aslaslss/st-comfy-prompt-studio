@@ -1308,6 +1308,7 @@ export const wardrobeMethods = {
         const rootEl = this.root.querySelector('#cps-wardrobe-root');
         if (!rootEl) return;
         this.ensureDbSyncApiSubscription?.();
+        this.refreshDbSyncStatusLine?.();
         this.wardrobeRenderUrls = [];
         const ui = this.uiState();
         const legacyTab = ['outfits', 'poses', 'scenes', 'fullCombos'].includes(ui.wardrobeTab) ? ui.wardrobeTab : '';
