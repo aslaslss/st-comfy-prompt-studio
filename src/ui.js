@@ -533,6 +533,56 @@ export class PromptStudioApp {
     /* Boot and lifecycle                                                  */
     /* ------------------------------------------------------------------ */
 
+    async ensureDataReady() {
+        if (this.dataReady || this.booted) return this;
+        if (this._dataReadyPromise) return this._dataReadyPromise;
+        this._dataReadyPromise = (async () => {
+            this.settings = this.settings || initSettings();
+            const bootRules = getEngineRules();
+            setDefaultThumbnailOptions({ maxWidth: bootRules.thumbMaxWidth, quality: bootRules.thumbQuality });
+            this.activeStCard = getActiveStCardInfo();
+            try {
+                const [characters, outfits, outfitCombos, posePresets, fullCombos, scenePresets] = await Promise.all([
+                    getCharacters(),
+                    getOutfits(),
+                    getOutfitCombos(),
+                    getPosePresets(),
+                    getFullCombos(),
+                    getScenePresets(),
+                ]);
+                this.characters = characters;
+                this.outfits = outfits;
+                this.outfitCombos = outfitCombos;
+                this.posePresets = posePresets;
+                this.fullCombos = fullCombos;
+                this.scenePresets = scenePresets;
+                this.invalidateAtIndex?.();
+                this.dataReady = true;
+            } catch (error) {
+                console.error('[CPS] Lightweight IndexedDB data init failed', error);
+            }
+            return this;
+        })().catch((error) => {
+            this._dataReadyPromise = null;
+            throw error;
+        });
+        return this._dataReadyPromise;
+    }
+
+    async ensureGenReady() {
+        await this.ensureDataReady();
+        if (!this.queue) {
+            this.queue = new TaskQueue({
+                concurrency: this.settings?.connection?.concurrency || 2,
+                onChange: (stats) => this.onQueueChange(stats),
+            });
+        }
+        if (!this.client) {
+            this.ensureClient({ silent: true });
+        }
+        return this;
+    }
+
     async boot() {
         if (this.booted) return this;
         if (this.bootPromise) return this.bootPromise;
@@ -546,27 +596,37 @@ export class PromptStudioApp {
                 // Deliberately no default tag library or example workflow. The
                 // user imports their own data; only empty stores are opened.
                 await migrateLegacyActionScenePresets().catch(() => {});
-                const [categories, presets, characters, outfits, outfitCombos, posePresets, fullCombos, scenePresets] = await Promise.all([
-                    getCategories(),
-                    getPromptPresets(),
-                    getCharacters(),
-                    getOutfits(),
-                    getOutfitCombos(),
-                    getPosePresets(),
-                    getFullCombos(),
-                    getScenePresets(),
-                ]);
-                this.categories = categories;
+                if (this.dataReady) {
+                    const [categories, presets] = await Promise.all([
+                        getCategories(),
+                        getPromptPresets(),
+                    ]);
+                    this.categories = categories;
+                    this.presets = presets;
+                } else {
+                    const [categories, presets, characters, outfits, outfitCombos, posePresets, fullCombos, scenePresets] = await Promise.all([
+                        getCategories(),
+                        getPromptPresets(),
+                        getCharacters(),
+                        getOutfits(),
+                        getOutfitCombos(),
+                        getPosePresets(),
+                        getFullCombos(),
+                        getScenePresets(),
+                    ]);
+                    this.categories = categories;
+                    this.presets = presets;
+                    this.characters = characters;
+                    this.outfits = outfits;
+                    this.outfitCombos = outfitCombos;
+                    this.posePresets = posePresets;
+                    this.fullCombos = fullCombos;
+                    this.scenePresets = scenePresets;
+                    this.dataReady = true;
+                }
                 this.tags = [];
                 this.tagsLoaded = false;
                 this._tagsLoadPromise = null;
-                this.presets = presets;
-                this.characters = characters;
-                this.outfits = outfits;
-                this.outfitCombos = outfitCombos;
-                this.posePresets = posePresets;
-                this.fullCombos = fullCombos;
-                this.scenePresets = scenePresets;
                 this.invalidateAtIndex?.();
             } catch (error) {
                 dbError = error;
@@ -575,10 +635,12 @@ export class PromptStudioApp {
             this.editorText = getDraftText();
             this.editorTags = parsePrompt(this.editorText);
             this.activePresetId = this.presets.find((preset) => preset.text === this.editorText)?.id || '';
-            this.queue = new TaskQueue({
-                concurrency: this.settings.connection?.concurrency || 2,
-                onChange: (stats) => this.onQueueChange(stats),
-            });
+            if (!this.queue) {
+                this.queue = new TaskQueue({
+                    concurrency: this.settings.connection?.concurrency || 2,
+                    onChange: (stats) => this.onQueueChange(stats),
+                });
+            }
             this.ensureClient({ silent: true });
             this.mount();
             this.booted = true;
@@ -6294,8 +6356,12 @@ export class PromptStudioApp {
     }
 
     async generate(options = {}) {
-        await this.boot();
         const silentExternal = Boolean(options.silentExternal);
+        if (silentExternal) {
+            await this.ensureGenReady();
+        } else {
+            await this.boot();
+        }
         const skipConfirm = Boolean(options.skipConfirm || silentExternal);
         const mode = options.mode || 'standard';
         const isOutfitOnly = mode === 'outfit-only';

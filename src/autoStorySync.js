@@ -157,8 +157,12 @@ export const autoStorySyncMethods = {
 
         this.autoStorySyncBusy = true;
         try {
-            const characters = await getCharacters().catch(() => this.characters || []);
-            const outfits = await getOutfits().catch(() => this.outfits || []);
+            const characters = (Array.isArray(this.characters) && (this.characters.length > 0 || this.booted || this.dataReady))
+                ? this.characters
+                : await getCharacters().catch(() => this.characters || []);
+            const outfits = (Array.isArray(this.outfits) && (this.outfits.length > 0 || this.booted || this.dataReady))
+                ? this.outfits
+                : await getOutfits().catch(() => this.outfits || []);
             const types = [];
             if (settings.autoAddCharacters) types.push('character');
             if (settings.autoAddOutfits) types.push('outfit');

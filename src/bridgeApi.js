@@ -302,6 +302,19 @@ function hasCoverBlob(rec) {
     return Boolean(rec && (rec.coverBlob || rec.coverThumbBlob || rec.previewBlob || rec.previewThumbBlob));
 }
 
+function upsertInMemoryRecord(list, record) {
+    const arr = Array.isArray(list) ? list : [];
+    if (!record || !record.id) return arr;
+    const idStr = String(record.id);
+    const idx = arr.findIndex((item) => String(item?.id || '') === idStr);
+    if (idx >= 0) {
+        arr[idx] = record;
+    } else {
+        arr.push(record);
+    }
+    return arr;
+}
+
 function safeRefreshWardrobe(app, detail) {
     try {
         app.invalidateAtIndex?.();
@@ -325,6 +338,19 @@ function safeRefreshWardrobe(app, detail) {
 /* -------------------------------------------------------------------------- */
 
 export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
+    async function ensureDataReady() {
+        const app = (typeof ensureApp === 'function' ? ensureApp() : null)
+            || (typeof getApp === 'function' ? getApp() : null);
+        if (!app) throw new Error('ComfyPromptStudio instance is unavailable.');
+        if (app.booted || app.dataReady) return app;
+        if (typeof app.ensureDataReady === 'function') {
+            await app.ensureDataReady();
+        } else if (typeof app.boot === 'function') {
+            await app.boot();
+        }
+        return app;
+    }
+
     async function readyApp() {
         const app = (typeof ensureApp === 'function' ? ensureApp() : null)
             || (typeof getApp === 'function' ? getApp() : null);
@@ -445,6 +471,8 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         };
         return {
             ready: Boolean(app?.booted),
+            booted: Boolean(app?.booted),
+            dataReady: Boolean(app?.dataReady || app?.booted),
             apiVersion: BRIDGE_API_VERSION,
             version,
             configured,
@@ -492,7 +520,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
     }
 
     function buildAtCatalog(app, { cardOnly = false, kinds = null } = {}) {
-        if (!app?.booted) return [];
+        if (!app?.booted && !app?.dataReady) return [];
         const cardKey = app.currentStCardKey?.() || '';
         const kindFilter = Array.isArray(kinds) && kinds.length ? new Set(kinds.map(String)) : null;
         const entries = typeof app.getAtEntries === 'function' ? app.getAtEntries() : [];
@@ -551,7 +579,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         const lockKey = `char:${String(name || '').trim().toLowerCase()}|${maxItems}|${skipCount}|${exList.join(',')}`;
         if (_galleryInFlight.has(lockKey)) return _galleryInFlight.get(lockKey);
         const task = (async () => {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const cardKey = app.currentStCardKey?.() || '';
             const charRec = findCharacterRecord(app.characters || [], name, cardKey, { cardOnly: false });
             if (!charRec) return [];
@@ -561,11 +589,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 characterId: charRec.id,
                 excludeSources: exList,
             }).catch(() => []);
-            const items = [];
-            for (const rec of matched || []) {
-                items.push(await formatGalleryRecordLite(rec));
-            }
-            return items;
+            return Promise.all((matched || []).map((rec) => formatGalleryRecordLite(rec)));
         })();
         _galleryInFlight.set(lockKey, task);
         try {
@@ -585,8 +609,13 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             return buildStatusSnapshot(peekApp());
         },
 
+        async ensureDataReady() {
+            const app = await ensureDataReady();
+            return { ok: true, dataReady: Boolean(app?.dataReady || app?.booted), booted: Boolean(app?.booted) };
+        },
+
         async getStatusAsync() {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             return buildStatusSnapshot(app);
         },
 
@@ -606,7 +635,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         },
 
         async getProfiles() {
-            await readyApp();
             return Object.values(getProfiles()).map((p) => ({
                 id: p.id,
                 name: p.name,
@@ -666,7 +694,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         },
 
         async getSeedState() {
-            await readyApp();
             const ui = getSettings()?.ui || {};
             const seedMode = normalizeSeedMode(ui.seedMode, Boolean(ui.lockLastSeed));
             const fixedSeed = String(ui.fixedSeed ?? '').trim();
@@ -677,7 +704,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         },
 
         async setSeedState({ seedMode, fixedSeed, mode, seed } = {}) {
-            const app = await readyApp();
+            const app = peekApp();
             const ui = getSettings()?.ui || {};
             const patch = {};
             const effectiveMode = seedMode !== undefined ? seedMode : mode;
@@ -703,13 +730,15 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 }
             }
             if (Object.keys(patch).length > 0) {
-                if (typeof app.saveUi === 'function') {
+                if (app?.booted && typeof app.saveUi === 'function') {
                     app.saveUi(patch);
                 } else {
                     setUiState(patch);
                 }
-                app.updateQuickDockSeedButton?.();
-                app.renderQuickWorkbench?.();
+                if (app?.booted) {
+                    app.updateQuickDockSeedButton?.();
+                    app.renderQuickWorkbench?.();
+                }
             }
             const nextUi = getSettings()?.ui || ui;
             return {
@@ -723,7 +752,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         },
 
         async getApiProfiles({ includeSecrets = false } = {}) {
-            await readyApp();
             const settings = getSettings() || {};
             const profilesMap = getApiProfiles() || {};
             const active = getActiveApiProfile();
@@ -745,7 +773,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         },
 
         async getAssetSummary({ cardOnly = false } = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const cardKey = app.currentStCardKey?.() || '';
             const CAP = 120;
             const filterByCard = (items) => {
@@ -796,17 +824,17 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
 
         getAtCatalog({ cardOnly = false, kinds = null } = {}) {
             const app = peekApp();
-            if (!app?.booted) return [];
+            if (!app?.booted && !app?.dataReady) return [];
             return buildAtCatalog(app, { cardOnly, kinds });
         },
 
         async getAtCatalogAsync({ cardOnly = false, kinds = null } = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             return buildAtCatalog(app, { cardOnly, kinds });
         },
 
         async expandAtText(text, { tempOverrides = {} } = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const raw = String(text ?? '');
             if (typeof app.resolveEditorPromptWithAt !== 'function') {
                 return {
@@ -836,7 +864,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
 
         async generate(request = {}) {
             try {
-                const app = await readyApp();
+                const app = await ensureDataReady();
                 const characterIds = resolveCharacterIdsByNames(app, request.characterNames || []);
                 const extraPresetRefs = [];
                 const seenRef = new Set();
@@ -927,7 +955,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         },
 
         async getHistoryImageDataUrl(historyId) {
-            await readyApp();
             const id = String(historyId || '').trim();
             if (!id) return null;
             const rec = await getHistoryById(id).catch(() => null);
@@ -951,7 +978,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             width = 0,
             height = 0,
         } = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const finalBlob = blob instanceof Blob ? blob : dataUrlToBlob(dataUrl);
             if (!finalBlob) {
                 return { ok: false, error: '无效的图片数据（需要 blob 或 dataUrl）。', historyId: '', characterIds: [], matchedPresetRefs: [], autoFilledAliases: [] };
@@ -1057,7 +1084,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         /* 5. Incremental Asset Upserts (Zero-Overwrite + Dedup + Card Binding) */
 
         async upsertCharacter(input = {}, options = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const name = String(input.name || '').trim();
             if (!name) throw new Error('角色名称不能为空。');
             const cardKey = app.currentStCardKey?.() || '';
@@ -1076,7 +1103,9 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 : '';
 
             const result = await runWithCharacterWriteLock(app, async () => {
-                const chars = await getCharacters();
+                const chars = Array.isArray(app.characters)
+                    ? app.characters
+                    : (app.characters = await getCharacters());
                 let existing = findCharacterRecord(chars, name, cardKey, { cardOnly: false });
                 if (!existing) {
                     for (const alias of incomingAliases) {
@@ -1152,6 +1181,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                         updatedAt: now,
                     });
                     await saveCharacter(updated);
+                    app.characters = upsertInMemoryRecord(app.characters, updated);
                     return { ok: true, action: 'updated', id: updated.id, character: updated };
                 }
 
@@ -1188,16 +1218,16 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     updatedAt: now,
                 });
                 await saveCharacter(created);
+                app.characters = upsertInMemoryRecord(app.characters, created);
                 return { ok: true, action: 'created', id: created.id, character: created };
             });
 
-            await app.reloadWardrobeData?.().catch(() => {});
             safeRefreshWardrobe(app, { kind: 'character', id: result.id, action: result.action });
             return result;
         },
 
         async upsertOutfit(input = {}, options = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const name = String(input.name || '').trim();
             const prompt = String(input.prompt || '').trim();
             if (!name) throw new Error('服装名称不能为空。');
@@ -1216,7 +1246,10 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 : null;
 
             if (input.outfitCombo === true) {
-                const [combos, chars] = await Promise.all([getOutfitCombos(), getCharacters()]);
+                const [combos, chars] = await Promise.all([
+                    Array.isArray(app.outfitCombos) ? Promise.resolve(app.outfitCombos) : getOutfitCombos().then((v) => { app.outfitCombos = v; return v; }),
+                    Array.isArray(app.characters) ? Promise.resolve(app.characters) : getCharacters().then((v) => { app.characters = v; return v; }),
+                ]);
                 const ownerChar = input.characterName
                     ? findCharacterRecord(chars, input.characterName, cardKey, { cardOnly: false })
                     : null;
@@ -1262,12 +1295,17 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     });
                     await saveOutfitCombo(savedCombo);
                 }
-                await app.reloadComboPresets?.().catch(() => {});
+                if (action !== 'matched') {
+                    app.outfitCombos = upsertInMemoryRecord(app.outfitCombos, savedCombo);
+                }
                 safeRefreshWardrobe(app, { kind: 'outfit_combo', id: savedCombo.id, action });
                 return { ok: true, action, id: savedCombo.id, outfitCombo: savedCombo, outfit: savedCombo, characterId: ownerChar?.id || '' };
             }
 
-            const [outfits, chars] = await Promise.all([getOutfits(), getCharacters()]);
+            const [outfits, chars] = await Promise.all([
+                Array.isArray(app.outfits) ? Promise.resolve(app.outfits) : getOutfits().then((v) => { app.outfits = v; return v; }),
+                Array.isArray(app.characters) ? Promise.resolve(app.characters) : getCharacters().then((v) => { app.characters = v; return v; }),
+            ]);
             const ownerChar = input.characterName
                 ? findCharacterRecord(chars, input.characterName, cardKey, { cardOnly: false })
                 : null;
@@ -1331,31 +1369,37 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 });
                 await saveOutfit(savedOutfit);
             }
+            if (action !== 'matched') {
+                app.outfits = upsertInMemoryRecord(app.outfits, savedOutfit);
+            }
 
             // Link outfit to owner character's recommendedOutfitIds without overwriting any other field.
             if (ownerChar && savedOutfit?.id) {
                 const recIds = Array.isArray(ownerChar.recommendedOutfitIds) ? [...ownerChar.recommendedOutfitIds] : [];
                 if (!recIds.includes(savedOutfit.id)) {
                     recIds.push(savedOutfit.id);
-                    await saveCharacter({
+                    const updatedOwner = {
                         ...ownerChar,
                         recommendedOutfitIds: recIds,
                         updatedAt: now,
-                    });
+                    };
+                    await saveCharacter(updatedOwner);
+                    app.characters = upsertInMemoryRecord(app.characters, updatedOwner);
                 }
             }
 
-            await app.reloadWardrobeData?.().catch(() => {});
             safeRefreshWardrobe(app, { kind: 'outfit', id: savedOutfit.id, action });
             return { ok: true, action, id: savedOutfit.id, outfit: savedOutfit, characterId: ownerChar?.id || '' };
         },
 
         async upsertScene(input = {}, options = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const name = String(input.name || '').trim();
             const prompt = String(input.prompt || '').trim();
             if (!name) throw new Error('场景名称不能为空。');
-            const scenes = await getScenePresets();
+            const scenes = Array.isArray(app.scenePresets)
+                ? app.scenePresets
+                : (app.scenePresets = await getScenePresets());
             const incomingAliases = Array.isArray(input.aliases) ? input.aliases : [];
             const existing = findPresetByNameOrAlias(scenes, name, incomingAliases);
             const category = String(input.category || '').trim()
@@ -1389,7 +1433,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     updatedAt: now,
                 });
                 await saveScenePreset(updated);
-                await app.reloadComboPresets?.().catch(() => {});
+                app.scenePresets = upsertInMemoryRecord(app.scenePresets, updated);
                 safeRefreshWardrobe(app, { kind: 'scene', id: updated.id, action: 'updated' });
                 return { ok: true, action: 'updated', id: updated.id, scene: updated };
             }
@@ -1409,17 +1453,19 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 updatedAt: now,
             });
             await saveScenePreset(created);
-            await app.reloadComboPresets?.().catch(() => {});
+            app.scenePresets = upsertInMemoryRecord(app.scenePresets, created);
             safeRefreshWardrobe(app, { kind: 'scene', id: created.id, action: 'created' });
             return { ok: true, action: 'created', id: created.id, scene: created };
         },
 
         async upsertPose(input = {}, options = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const name = String(input.name || '').trim();
             const prompt = String(input.prompt || '').trim();
             if (!name) throw new Error('动作名称不能为空。');
-            const poses = await getPosePresets();
+            const poses = Array.isArray(app.posePresets)
+                ? app.posePresets
+                : (app.posePresets = await getPosePresets());
             const incomingAliases = Array.isArray(input.aliases) ? input.aliases : [];
             const existing = findPresetByNameOrAlias(poses, name, incomingAliases);
             const resolved = resolveBridgePoseCategoryAndScope({
@@ -1463,7 +1509,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     updatedAt: now,
                 });
                 await savePosePreset(updated);
-                await app.reloadComboPresets?.().catch(() => {});
+                app.posePresets = upsertInMemoryRecord(app.posePresets, updated);
                 safeRefreshWardrobe(app, { kind: 'pose', id: updated.id, action: 'updated' });
                 return { ok: true, action: 'updated', id: updated.id, pose: updated };
             }
@@ -1483,15 +1529,26 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 updatedAt: now,
             });
             await savePosePreset(created);
-            await app.reloadComboPresets?.().catch(() => {});
+            app.posePresets = upsertInMemoryRecord(app.posePresets, created);
             safeRefreshWardrobe(app, { kind: 'pose', id: created.id, action: 'created' });
             return { ok: true, action: 'created', id: created.id, pose: created };
         },
 
         async getCharacterByName(name, { cardOnly = true, includeCover = false } = {}) {
-            const app = await readyApp();
+            const app = await ensureDataReady();
             const cardKey = app.currentStCardKey?.() || '';
-            const [chars, outfits] = await Promise.all([getCharacters(), getOutfits()]);
+            let chars = Array.isArray(app.characters) ? app.characters : null;
+            let outfits = Array.isArray(app.outfits) ? app.outfits : null;
+            if (!chars || !outfits) {
+                const [dbChars, dbOutfits] = await Promise.all([
+                    chars ? Promise.resolve(chars) : getCharacters(),
+                    outfits ? Promise.resolve(outfits) : getOutfits(),
+                ]);
+                chars = Array.isArray(dbChars) ? dbChars : [];
+                outfits = Array.isArray(dbOutfits) ? dbOutfits : [];
+                app.characters = chars;
+                app.outfits = outfits;
+            }
             const rec = findCharacterRecord(chars, name, cardKey, { cardOnly });
             if (!rec) return null;
             const currentOutfitRec = rec.currentOutfitId
@@ -1533,21 +1590,23 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         /* 6. Feature Toggles (Conflict Prevention) */
 
         async setFeatureToggle(key, enabled) {
-            const app = await readyApp();
+            const app = peekApp();
             const flag = Boolean(enabled);
             if (key === 'chatIllustration') {
                 saveChatIllustrationSettings({ enabled: flag });
-                app.updateChatIllustHeaderToggle?.();
-                if (flag) app.remountAllChatIllustrations?.();
-                else app.clearAllChatIllustrationDom?.();
-                if (app.mounted && !app.root?.hidden && app.uiState?.().activeTab === 'settings') {
-                    app.renderSettings?.({ preserveScroll: true });
+                if (app?.booted) {
+                    app.updateChatIllustHeaderToggle?.();
+                    if (flag) app.remountAllChatIllustrations?.();
+                    else app.clearAllChatIllustrationDom?.();
+                    if (app.mounted && !app.root?.hidden && app.uiState?.().activeTab === 'settings') {
+                        app.renderSettings?.({ preserveScroll: true });
+                    }
                 }
                 return { ok: true, key, enabled: flag };
             }
             if (key === 'autoStorySync') {
                 saveAutoStorySyncSettings({ enabled: flag });
-                if (app.mounted && !app.root?.hidden) {
+                if (app?.booted && app.mounted && !app.root?.hidden) {
                     const tab = app.uiState?.().activeTab;
                     if (tab === 'wardrobe') app.renderWardrobe?.();
                     else if (tab === 'settings') app.renderSettings?.({ preserveScroll: true });
@@ -1556,17 +1615,21 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             }
             if (key === 'dbSync') {
                 saveDbSyncSettings({ enabled: flag });
-                if (flag) app.ensureDbSyncApiSubscription?.();
-                if (app.mounted && !app.root?.hidden && app.uiState?.().activeTab === 'settings') {
-                    app.renderSettings?.({ preserveScroll: true });
+                if (app?.booted) {
+                    if (flag) app.ensureDbSyncApiSubscription?.();
+                    if (app.mounted && !app.root?.hidden && app.uiState?.().activeTab === 'settings') {
+                        app.renderSettings?.({ preserveScroll: true });
+                    }
                 }
                 return { ok: true, key, enabled: flag };
             }
             if (key === 'dynamicStateOverlay' || key === 'dynamicOverlay' || key === 'dynamic_state') {
                 saveDynamicStateSettings({ enabled: flag });
-                app.renderRpFloatWindow?.();
-                if (app.mounted && !app.root?.hidden && app.uiState?.().activeTab === 'settings') {
-                    app.renderSettings?.({ preserveScroll: true });
+                if (app?.booted) {
+                    app.renderRpFloatWindow?.();
+                    if (app.mounted && !app.root?.hidden && app.uiState?.().activeTab === 'settings') {
+                        app.renderSettings?.({ preserveScroll: true });
+                    }
                 }
                 return { ok: true, key: 'dynamicStateOverlay', enabled: flag };
             }
@@ -1680,13 +1743,13 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
         },
 
         async getPresetsByKindAsync(kind, opts = {}) {
-            await readyApp();
+            await ensureDataReady();
             return this.getPresetsByKind(kind, opts);
         },
 
         getPresetsByKind(kind, { characterName = '', cardOnly = false } = {}) {
             const app = peekApp();
-            if (!app?.booted) return [];
+            if (!app?.booted && !app?.dataReady) return [];
             const k = String(kind || '').trim();
             const cardKey = app.currentStCardKey?.() || '';
             const formatBasic = (item, itemKind, promptField = 'prompt') => ({
@@ -1765,17 +1828,12 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 const lockKey = `all|${maxItems}|${skipCount}|${exList.join(',')}`;
                 if (_galleryInFlight.has(lockKey)) return _galleryInFlight.get(lockKey);
                 const task = (async () => {
-                    await readyApp();
                     const recs = await getHistoryPage({
                         limit: maxItems,
                         offset: skipCount,
                         excludeSources: exList,
                     }).catch(() => []);
-                    const list = [];
-                    for (const rec of recs || []) {
-                        list.push(await formatGalleryRecordLite(rec));
-                    }
-                    return list;
+                    return Promise.all((recs || []).map((rec) => formatGalleryRecordLite(rec)));
                 })();
                 _galleryInFlight.set(lockKey, task);
                 try {
@@ -1784,7 +1842,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     _galleryInFlight.delete(lockKey);
                 }
             }
-            const app = await readyApp();
+            const app = await ensureDataReady();
             let targetName = wanted;
             if (!targetName && characterId) {
                 const match = (app.characters || []).find((c) => String(c?.id || '') === String(characterId));

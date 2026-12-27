@@ -616,7 +616,9 @@ export const dbAssetSyncMethods = {
             };
 
             await runWithCharacterWriteLock(this, async () => {
-                chars = await getCharacters();
+                chars = (!manual && Array.isArray(this.characters) && (this.characters.length > 0 || this.booted || this.dataReady))
+                    ? [...this.characters]
+                    : await getCharacters();
                 const deduped = dedupeSameCardCharacters(chars);
                 if (deduped.toDeleteIds.length > 0) {
                     for (const master of deduped.toSave) {
@@ -779,8 +781,8 @@ export const dbAssetSyncMethods = {
                 }
             }
 
-            // Refresh in-memory character list before optional AI translation
-            await this.reloadWardrobeData?.().catch(() => {});
+            // Update in-memory character list in place without re-reading full IndexedDB
+            this.characters = chars;
             });
 
             // 5) Optional AI Translation for pending Chinese skeleton characters
@@ -812,7 +814,9 @@ export const dbAssetSyncMethods = {
                     const parsed = parseExtractionResponse(rawReply, { style: resolvedStyle, types: ['character'] });
                     const parsedChars = Array.isArray(parsed?.characters) ? parsed.characters : [];
                     await runWithCharacterWriteLock(this, async () => {
-                        chars = await getCharacters();
+                        chars = (Array.isArray(this.characters) && (this.characters.length > 0 || this.booted || this.dataReady))
+                            ? [...this.characters]
+                            : await getCharacters();
                         for (const pChar of parsedChars) {
                             const engAppearance = String(pChar?.appearance || '').trim();
                             if (!engAppearance) continue;
@@ -833,9 +837,11 @@ export const dbAssetSyncMethods = {
                                 updatedAt: new Date().toISOString(),
                             });
                             await saveCharacter(updated);
+                            const cIdx = chars.findIndex((c) => c.id === updated.id);
+                            if (cIdx >= 0) chars[cIdx] = updated;
                             stats.translated += 1;
                         }
-                        await this.reloadWardrobeData?.().catch(() => {});
+                        this.characters = chars;
                     });
                 }
             }
@@ -953,7 +959,9 @@ export const dbAssetSyncMethods = {
             const api = getShujukuApi(win);
             if (!api) return { ok: false, reason: 'no-db-api' };
 
-            const chars = await getCharacters();
+            const chars = (Array.isArray(this.characters) && (this.characters.length > 0 || this.booted || this.dataReady))
+                ? this.characters
+                : await getCharacters();
             const cardKey = this.currentStCardKey?.() || '';
             const rec = findCharByName(chars, cleanName, cardKey);
             const promptText = String(rec?.appearance || '').trim();

@@ -1737,7 +1737,7 @@ to{opacity:1;transform:scale(1)}}
 .cps-pack-row,.cps-extract-check-row,.cps-random-rule-row{content-visibility:auto;contain:layout style paint;contain-intrinsic-size:auto 44px}
 .cps-tag-card{content-visibility:auto;contain:layout style paint;contain-intrinsic-size:auto 66px}
 .cps-character-card,.cps-outfit-card,.cps-history-card{content-visibility:auto;contain:layout style paint;contain-intrinsic-size:auto 240px}
-@media (max-width:768px), (hover:none) and (pointer:coarse){.cps-overlay,.cps-shell,.cps-header,.cps-actionbar,.cps-dialog,.cps-dialog-overlay,.cps-modal-overlay,.cps-toast,.cps-ac-popup,.cps-dir-popover{}
+@media (max-width:768px), (hover:none) and (pointer:coarse){
 .cps-overlay{padding:0;background:rgba(4,7,14,0.72)}
 .cps-overlay.cps-theme-light{background:rgba(15,23,42,0.36)}
 .cps-shell,.cps-dialog{background:var(--cps-bg);box-shadow:var(--cps-shadow-float)}
@@ -3104,7 +3104,7 @@ body.cps-light-theme .cps-aa-panel{background:var(--cps-bg);box-shadow:none}
 .cps-gallery-card,.cps-character-card,.cps-outfit-card,.cps-preset-visual-card,.cps-history-card,.cps-tag-card{content-visibility:auto;contain-intrinsic-size:auto 150px;contain:layout style paint;box-shadow:none}}
 @media (max-width:360px){#cps-root .cps-workbench-scroll{padding:3px!important}}
 @supports (-webkit-touch-callout:none){@media (max-width:768px){#cps-root input:focus,#cps-root textarea:focus,#cps-root select:focus{font-size:16px!important}}}
-@media (max-width:768px), (hover:none) and (pointer:coarse) and (max-width:1024px){#cps-root,#cps-root *,.cps-scrim,.cps-shell,.cps-header,.cps-actionbar,.cps-settings-tabs-sticky,.cps-settings-tabs,.cps-rp-float,.cps-rp-float-ball,.cps-rp-float-card,.cps-v25-modal-overlay,.cps-sheet-scrim,.cps-dialog-overlay,.cps-lightbox-overlay{}
+@media (max-width:768px), (hover:none) and (pointer:coarse) and (max-width:1024px){
 .cps-settings-tabs-sticky{background:#121724!important;background-color:#121724!important;border-bottom:1px solid var(--cps-line-soft,rgba(255,255,255,0.1))}
 #cps-root.cps-theme-light .cps-settings-tabs-sticky,.cps-overlay.cps-theme-light .cps-settings-tabs-sticky{background:#eef2f8!important;background-color:#eef2f8!important}
 .cps-rp-float-ball{background:rgba(24,29,42,0.94)!important;box-shadow:var(--cps-shadow-float)}
