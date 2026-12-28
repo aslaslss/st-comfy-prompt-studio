@@ -382,6 +382,7 @@ import { chatIllustrationMethods } from './chatIllustration.js';
 import { aiAssistantMethods } from './ui/aiAssistant.js';
 import { autoStorySyncMethods } from './autoStorySync.js';
 import { dbAssetSyncMethods } from './dbAssetSync.js';
+import { promptHubModalMethods } from './ui/promptHubModal.js';
 import { DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT } from './defaultData.js';
 
 let activeApp = null;
@@ -7450,6 +7451,7 @@ Object.assign(
     aiAssistantMethods,
     autoStorySyncMethods,
     dbAssetSyncMethods,
+    promptHubModalMethods,
     {
         renderRpFloatWindow() { return renderRpFloatWindow(this); },
         openInpaintModal(imageItem) { return openInpaintModal(this, imageItem); },

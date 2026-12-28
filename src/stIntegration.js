@@ -834,7 +834,7 @@ function extractReasoningFromCandidate(candidate) {
     return extractGeminiParts(candidate.content?.parts).reasoning;
 }
 
-function buildChatMessages({ systemPrompt = '', userPrompt = '', prefillMessages = null } = {}) {
+function buildChatMessages({ systemPrompt = '', userPrompt = '', prefillMessages = null, images = null } = {}) {
     const messages = [];
     const system = String(systemPrompt ?? '').trim();
     if (system) messages.push({ role: 'system', content: system });
@@ -847,7 +847,9 @@ function buildChatMessages({ systemPrompt = '', userPrompt = '', prefillMessages
             messages.push({ role, content });
         }
     }
-    messages.push({ role: 'user', content: String(userPrompt ?? '') });
+    const imgs = Array.isArray(images) ? images.filter((u) => typeof u === 'string' && u.trim()) : [];
+    if (imgs.length) messages.push({ role: 'user', content: [{ type: 'text', text: String(userPrompt ?? '') }, ...imgs.map((url) => ({ type: 'image_url', image_url: { url } }))] });
+    else messages.push({ role: 'user', content: String(userPrompt ?? '') });
     return messages;
 }
 
@@ -1094,6 +1096,7 @@ async function callSecondaryApi({
     thinkingMode = null,
     prefillMessages = null,
     strictMaxTokens = false,
+    images = null,
 } = {}) {
     if (signal?.aborted) {
         throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
@@ -1124,7 +1127,7 @@ async function callSecondaryApi({
     const requestedMax = resolveMaxTokens(maxTokens ?? cfg.maxTokens, 2048);
     const cfgMax = resolveMaxTokens(cfg.maxTokens, 2048);
     const effectiveMaxTokens = strictMaxTokens ? requestedMax : Math.max(requestedMax, cfgMax);
-    const messages = buildChatMessages({ systemPrompt, userPrompt, prefillMessages });
+    const messages = buildChatMessages({ systemPrompt, userPrompt, prefillMessages, images });
     const baseBody = {
         model,
         stream: effectiveStream,
@@ -1612,6 +1615,7 @@ export async function requestAiCompletion({
     thinkingMode = null,
     prefillMessages = null,
     strictMaxTokens = false,
+    images = null,
 } = {}) {
     if (signal?.aborted) {
         throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
@@ -1647,7 +1651,11 @@ export async function requestAiCompletion({
                 thinkingMode,
                 prefillMessages,
                 strictMaxTokens,
+                images,
             });
+        }
+        if (Array.isArray(images) && images.length) {
+            throw new IntegrationError('识图多模态功能需要走副 API 视觉模型，请在「设置 → AI 路由」中将该功能路由到副 API。', { code: 'vlm-needs-api' });
         }
         const result = await generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
         if (signal?.aborted) {

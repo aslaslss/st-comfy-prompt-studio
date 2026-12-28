@@ -17,6 +17,7 @@ import {
     removeSeedBookmark,
     makeId,
 } from '../profileManager.js';
+import { getSettings } from '../profileManager.js';
 import {
     saveCharacter,
     saveOutfit,
@@ -1391,7 +1392,7 @@ export const directorMethods = {
             toast('编辑区为空，无需拆槽。', 'info');
             return;
         }
-        const prompts = buildDirectorSplitPrompts({ text, style: this.directorStyle() });
+        const prompts = buildDirectorSplitPrompts({ text, style: this.directorStyle(), systemPromptOverride: getSettings()?.customPrompts?.['director:split'] || '' });
         const raw = await this.withBusy('AI 精准拆槽', () => requestAiCompletion({
             systemPrompt: prompts.systemPrompt,
             userPrompt: prompts.userPrompt,

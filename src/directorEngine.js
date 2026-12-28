@@ -1,3 +1,4 @@
+import { COMFY_PROMPT_DEFAULTS } from './promptDefaults.js';
 /**
  * Pure-logic engine for the Director Console ("导演排戏操作台").
  * Zero DOM or storage dependencies so it can be unit-tested cleanly.
@@ -437,16 +438,10 @@ export function buildDirectorStyleConvertPrompts({ text = '', targetStyle = 'mos
     };
 }
 
-export function buildDirectorSplitPrompts({ text = '', style = 'moss' } = {}) {
+export function buildDirectorSplitPrompts({ text = '', style = 'moss', systemPromptOverride = '' } = {}) {
+    const systemPrompt = String(systemPromptOverride || '').trim() || COMFY_PROMPT_DEFAULTS['director:split'];
     return {
-        systemPrompt: [
-            'Split the given image prompt into exactly 3 clean parts as strict JSON:',
-            '{"character":"...","outfit":"...","scene":"..."}',
-            '- character: physical appearance, hair, eyes, face, body only (NO clothing, NO wearing).',
-            '- outfit: clothing, footwear, accessories only (pure garment description, NO "wearing", NO "dressed in", NO person nouns).',
-            '- scene: pose, expression, action, framing, lighting, background, atmosphere.',
-            'Return ONLY valid JSON without markdown code fences or extra text.',
-        ].join('\n'),
+        systemPrompt,
         userPrompt: `Style: ${normalizeDirectorStyle(style, 'moss')}\nPrompt:\n${text}`,
     };
 }

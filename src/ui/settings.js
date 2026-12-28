@@ -392,6 +392,7 @@ export const settingsMethods = {
             ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
             ${this.autoStorySyncSettingsSectionHtml ? this.autoStorySyncSettingsSectionHtml() : ''}
             ${this.dbSyncSettingsSectionHtml ? this.dbSyncSettingsSectionHtml() : ''}
+            ${this.promptHubSettingsSectionHtml ? this.promptHubSettingsSectionHtml() : ''}
             ${this.engineRulesSectionHtml()}`;
         const storagePaneHtml = `
             ${this.storagePolicyV25SectionHtml()}
@@ -463,6 +464,7 @@ export const settingsMethods = {
         root.scrollTop = previousScroll;
         this.updateConnectionStatusUI();
         this.updateTranslationFieldsVisibility();
+        this.refreshPromptHubCardSummaries?.();
         this.updateWorkflowValidationUI();
         this.updateFixedTriggerBadge();
         this.updateAspectNote();

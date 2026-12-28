@@ -1,3 +1,4 @@
+import { COMFY_PROMPT_DEFAULTS } from './promptDefaults.js';
 /**
  * Comfy Prompt Studio v2.5.0 Feature Modules
  *
@@ -718,8 +719,12 @@ export function openVlmImageBuilderModal(app) {
                         </label>
                     </div>
                     <label class="cps-field">
-                        <span>外貌提示词（人衣分离）</span>
+                        <span>外貌提示词（头面/五官/发质）</span>
                         <textarea rows="3" class="cps-textarea" data-vlm="appearance"></textarea>
+                    </label>
+                    <label class="cps-field">
+                        <span>身材提示词（身高/体型/三围）</span>
+                        <textarea rows="2" class="cps-textarea" data-vlm="body" placeholder="纯身材比例英文短语，不含头面与服装"></textarea>
                     </label>
                     <div class="cps-vlm-grid2">
                         <label class="cps-field">
@@ -806,21 +811,15 @@ export function openVlmImageBuilderModal(app) {
             statusEl.textContent = '正在调用多模态副 API 识别角色外貌与服装…';
             try {
                 const style = typeof app.directorStyle === 'function' ? app.directorStyle() : 'moss';
-                const sysPrompt = 'You are an expert visual prompt extractor for image generation. Output strictly valid JSON with keys: characterName (Chinese), worldTheme (modern|ancient|fantasy|scifi|campus|fanwork|other), raceCategory (east_asian|western|mixed_exotic|kemonomimi|monster_girl|fantasy_race|mecha_cyber|other), appearance (English visual prompt, person appearance ONLY without clothing), outfitName (Chinese), outfitStyleTheme (modern|ancient|campus|fantasy|formal|swim_home|nsfw), outfitPrompt (English clothing ONLY without person/pronouns).';
-                const userMessages = [
-                    { role: 'system', content: sysPrompt },
-                    {
-                        role: 'user',
-                        content: [
-                            { type: 'text', text: `请将这张参考图拆解为「人物外貌」与「服装穿搭」两段英文提示词（风格：${style}），严格只返回 JSON。` },
-                            { type: 'image_url', image_url: { url: currentDataUrl } },
-                        ],
-                    },
-                ];
+                const sysPrompt = String(getSettings?.()?.customPrompts?.['vlm:imageBuilder'] || '').trim() || COMFY_PROMPT_DEFAULTS['vlm:imageBuilder'];
                 const res = await requestAiCompletion({
-                    messages: userMessages,
-                    taskType: 'extract',
-                    expectJson: true,
+                    systemPrompt: sysPrompt,
+                    userPrompt: `请将这张参考图拆解为「人物外貌 appearance」「身材 body」与「服装穿搭」三段英文提示词（风格：${style}），严格只返回 JSON。`,
+                    featureKey: 'extract',
+                    images: [currentDataUrl],
+                    stream: false,
+                    temperature: 0.2,
+                    maxTokens: 1600,
                 });
                 const rawText = String(res?.text || res || '').trim();
                 const match = rawText.match(/\{[\s\S]*\}/);
@@ -829,6 +828,7 @@ export function openVlmImageBuilderModal(app) {
                 modal.querySelector('[data-vlm="world-theme"]').value = parsed.worldTheme || 'modern';
                 modal.querySelector('[data-vlm="race"]').value = parsed.raceCategory || 'east_asian';
                 modal.querySelector('[data-vlm="appearance"]').value = parsed.appearance || '';
+                modal.querySelector('[data-vlm="body"]').value = parsed.body || '';
                 modal.querySelector('[data-vlm="outfit-name"]').value = parsed.outfitName || '识图穿搭';
                 modal.querySelector('[data-vlm="outfit-theme"]').value = parsed.outfitStyleTheme || 'modern';
                 modal.querySelector('[data-vlm="outfit-prompt"]').value = parsed.outfitPrompt || '';
@@ -883,6 +883,7 @@ export function openVlmImageBuilderModal(app) {
                     raceCategory: modal.querySelector('[data-vlm="race"]').value || 'east_asian',
                     style,
                     appearance: String(modal.querySelector('[data-vlm="appearance"]').value || '').trim(),
+                    body: String(modal.querySelector('[data-vlm="body"]').value || '').trim(),
                     sourceType: 'vlm',
                     sourceName: 'VLM 以图建角',
                     recommendedOutfitIds: savedOutfitId ? [savedOutfitId] : [],

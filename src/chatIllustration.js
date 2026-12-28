@@ -14,6 +14,7 @@
  */
 import {
     getChatIllustrationSettings,
+    getSettings,
     saveChatIllustrationSettings,
     getCustomKeywords,
     makeId,
@@ -30,7 +31,7 @@ import {
 import { extractJsonObject } from './extractPrompts.js';
 import { composeDirectorPrompt, applySoloShield } from './directorEngine.js';
 import { collectAtEntries, expandAtKeywords, enforceBilingualAliases } from './atKeywordEngine.js';
-import { normalizeCharacter, outfitPromptText } from './wardrobe.js';
+import { normalizeCharacter, outfitPromptText, composeCharacterVisualPrompt, isFaceCloseupPromptText } from './wardrobe.js';
 import { saveCharacter, getHistoryById } from './db.js';
 import { bindUnifiedImageGestures, openUnifiedLightbox } from './imageActions.js';
 import { toast, openModal } from './uiKit.js';
@@ -149,13 +150,15 @@ export function assembleStoryboardItemPrompt(item, {
 
     const matchedCharIds = new Set();
     const appearanceParts = [];
+    const includeBody = !isFaceCloseupPromptText(String(item?.scenePrompt || ''));
 
     // 1. Resolve explicit matchedCharacterIds directly from DB (authoritative appearance).
     for (const cid of item.matchedCharacterIds || []) {
         const char = charById.get(String(cid));
         if (char) {
             matchedCharIds.add(char.id);
-            if (char.appearance) appearanceParts.push(char.appearance);
+            const visual = composeCharacterVisualPrompt(char, { includeBody });
+            if (visual) appearanceParts.push(visual);
         }
     }
 
@@ -167,7 +170,8 @@ export function assembleStoryboardItemPrompt(item, {
             if (!matchedCharIds.has(cid)) {
                 matchedCharIds.add(cid);
                 const char = charById.get(cid);
-                if (char?.appearance) appearanceParts.push(char.appearance);
+                const visual = composeCharacterVisualPrompt(char, { includeBody });
+                if (visual) appearanceParts.push(visual);
             }
         }
     }
@@ -552,8 +556,11 @@ export const chatIllustrationMethods = {
             message: formatIndexedParagraphs(msg.mes),
             recent_chat: excerpt || '(none)',
         };
-        const systemPrompt = renderStoryboardTemplate(cfg.systemPrompt || DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, vars);
-        const userPrompt = renderStoryboardTemplate(cfg.userPrompt || DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT, vars);
+        const customPrompts = getSettings?.()?.customPrompts || {};
+        const sysBase = String(customPrompts['chatIllustration:system'] || '').trim() || cfg.systemPrompt || DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT;
+        const userBase = String(customPrompts['chatIllustration:user'] || '').trim() || cfg.userPrompt || DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT;
+        const systemPrompt = renderStoryboardTemplate(sysBase, vars);
+        const userPrompt = renderStoryboardTemplate(userBase, vars);
 
         const raw = await requestAiCompletion({
             systemPrompt,
@@ -603,7 +610,7 @@ export const chatIllustrationMethods = {
             if (cfg.autoAddNewChar) {
                 for (const entry of items) {
                     for (const nc of entry.item.newCharacters || []) {
-                        if (!nc?.name || !nc?.appearance) continue;
+                        if (!nc?.name || (!nc?.appearance && !nc?.body)) continue;
                         const exists = (this.characters || []).some((c) => c.name.toLowerCase() === String(nc.name).trim().toLowerCase());
                         if (!exists) {
                             const activeCard = this.activeStCard || {};
@@ -611,7 +618,8 @@ export const chatIllustrationMethods = {
                                 name: nc.name,
                                 aliases: enforceBilingualAliases([], nc.name),
                                 gender: nc.gender || 'other',
-                                appearance: nc.appearance,
+                                appearance: nc.appearance || '',
+                                body: String(nc.body || '').trim(),
                                 style: this.directorStyle?.() || 'moss',
                                 sourceType: 'story',
                                 boundCardKey: this.currentStCardKey?.() || '',

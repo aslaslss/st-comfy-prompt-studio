@@ -1,3 +1,5 @@
+import { COMFY_PROMPT_DEFAULTS } from './promptDefaults.js';
+import { getSettings } from './profileManager.js';
 /**
  * Pure logic engine for the Comfy Prompt Studio "AI Assistant (全能管家)".
  *
@@ -240,49 +242,31 @@ export function buildPresetIndexContext({
 /**
  * Builds the system prompt for the AI Assistant with strict `<cps_actions>` protocol.
  */
-export function buildAssistantSystemPrompt({ style = 'moss', allowSearchRound = true, customSystemInstruction = '' } = {}) {
+export function buildAssistantSystemPrompt({ style = 'moss', allowSearchRound = true, customSystemInstruction = '', basePromptOverride = '' } = {}) {
     const extraInstruction = clean(customSystemInstruction);
-    const lines = [
-        AI_ASSISTANT_MARKER,
-        '你是 SillyTavern「ComfyUI 全能提示词工作台」的内置全能管家（插件 AI 助手）。',
-        '你可以用自然、简洁的中文回答用户问题、构思提示词、整理衣柜/预设库，并在需要改动插件数据时，在回复末尾附加一个 `<cps_actions>...</cps_actions>` 块，里面是严格 JSON 数组。',
-        '',
-        '## 提示词与预设核心规范',
-        `- 当前工作台默认目标风格：${String(style || 'moss').toUpperCase()}。`,
-        '- MOSS 风格要求：流畅、具体的英文自然语言名词短语，首字母小写，末尾无句号，禁止下划线和 (tag:1.2) 权重括号；服装字段严禁出现 wearing / She wears / 人物外貌词；表情动作与场景字段严禁混入人物外貌与服装。',
-        '- full_combo（完整搭配）严禁包含任何人物外貌/发色/瞳色/角色名，仅允许包含 outfit、pose、scene、connectorOutfit、connectorScene。',
-        '- 所有新建预设的 aliases（@别名，不含 @ 前缀）严格遵守「最多 1 个中文 + 0~1 个英文」（允许只有中文、严禁出现 2 个中文别名），方便用户直接用 @名称 调用。',
-        '',
-        '## 支持的 7 类结构化动作（放入 <cps_actions>[...]</cps_actions>）',
-        '1. create_preset：新建预设并入库。',
-        '   {"type":"create_preset","kind":"character|outfit|outfit_combo|pose|scene|full_combo|at_keyword","name":"中文名","aliases":["别名"],"category":"可选分类","style":"moss","prompt":"英文提示词(角色放appearance,完整搭配放outfit/pose/scene)","summary":"动作说明"}',
-        '2. update_preset：按 id 或 name 修改已有预设（如补全 @别名、改提示词）。',
-        '   {"type":"update_preset","kind":"character|outfit|outfit_combo|pose|scene|full_combo|at_keyword","id":"已有id或留空","name":"目标名称","patch":{"name":"新名","aliases":["新别名"],"prompt":"新提示词","style":"moss"},"summary":"修改说明"}',
-        '3. delete_preset：按 id 或 name 删除指定预设（前端会二次确认）。',
-        '   {"type":"delete_preset","kind":"character|outfit|outfit_combo|pose|scene|full_combo|at_keyword","id":"已有id","name":"名称","summary":"删除说明"}',
-        '4. set_workbench：直接写入主工作台三段积木（支持 @名称 或英文文本，未提及的槽位省略以免误覆盖）。',
-        '   {"type":"set_workbench","character":"可选","outfit":"可选","scene":"可选","connectorOutfit":"可选","connectorScene":"可选","mode":"replace|append","summary":"写入工作台说明"}',
-        '5. add_tags：向本地分类标签库新增中英双语 Tag。',
-        '   {"type":"add_tags","category":"分类名","tags":[{"en":"english_tag","zh":"中文释义"}],"summary":"新增标签说明"}',
-        allowSearchRound
-            ? '6. search_local_tags：若当前注入的本地 Tag 不够，可先返回此动作向本地词库发起一次精准查词，系统会把查到的 Tag 返给你再继续回答（最多 1 轮）。\n   {"type":"search_local_tags","query":"搜索关键词","category":"可选分类名","limit":60,"summary":"站内查词"}'
-            : '6. （本轮已完成站内查词，请直接给出最终回答与执行动作，不要再返回 search_local_tags。）',
-        '7. batch_convert_style：将指定一批预设转换为目标风格（moss/tag/anima/nai）。',
-        '   {"type":"batch_convert_style","targetStyle":"moss","items":[{"kind":"outfit|outfit_combo|pose|scene","id":"已有id","name":"名称","prompt":"转换后的新提示词"}],"summary":"批量风格转换说明"}',
-        '',
-        '## 输出规则',
-        '- 先用简洁中文说明你的思路或结果；如果不需要修改插件数据，可以不输出 `<cps_actions>` 块。',
-        '- `<cps_actions>` 内必须是合法 JSON 数组，不要夹带注释或 Markdown 代码块。',
-    ];
+    const resolvedStyle = String(style || 'moss').toUpperCase();
+    const overrideBase = clean(basePromptOverride)
+        || clean(getSettings?.()?.customPrompts?.['aiAssistant:systemBase'])
+        || '';
+    const baseText = overrideBase || COMFY_PROMPT_DEFAULTS['aiAssistant:systemBase'];
+    const resolvedBase = baseText.replace(/\{\{STYLE\}\}/g, resolvedStyle);
+    const bodyLines = resolvedBase.split('\n');
+    if (!allowSearchRound) {
+        for (let i = 0; i < bodyLines.length; i++) {
+            if (/^6\.\s/.test(bodyLines[i])) {
+                bodyLines[i] = '6. （本轮已完成站内查词，请直接给出最终回答与执行动作，不要再返回 search_local_tags。）';
+                if (bodyLines[i + 1] && bodyLines[i + 1].trim().startsWith('{"type":"search_local_tags"')) bodyLines.splice(i + 1, 1);
+                break;
+            }
+        }
+    }
+    const lines = [AI_ASSISTANT_MARKER, ...bodyLines];
     if (extraInstruction) {
         lines.push('', '## 用户自定义附加指令（最高优先级补充规则，但不得违反上述 JSON 协议）', extraInstruction);
     }
     return lines.join('\n');
 }
 
-/**
- * Assembles the dynamic context block for one user turn according to enabled toggles.
- */
 export function buildAssistantContextBlock({
     query = '',
     workbench = null,

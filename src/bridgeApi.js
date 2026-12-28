@@ -36,6 +36,7 @@ import {
 } from './profileManager.js';
 import { TASK_PRIORITY } from './comfyApi.js';
 import { getCurrentChatKey } from './chatScope.js';
+import { cleanExternalComfyPrompt, isExternalStatusbarOrPhoneSource } from './promptCleaner.js';
 import {
     getCharacters,
     saveCharacter,
@@ -912,7 +913,11 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                             : (/auto|background/.test(typeLower) ? TASK_PRIORITY.P3 : TASK_PRIORITY.P1)));
                 const genOptions = {
                     mode: request.mode === 'outfit-only' ? 'outfit-only' : 'standard',
-                    overridePositive: typeof request.positive === 'string' ? request.positive : '',
+                    overridePositive: (typeof request.positive === 'string'
+                        ? (isExternalStatusbarOrPhoneSource(request.source)
+                            ? (cleanExternalComfyPrompt(request.positive, { style: app.directorStyle?.() || 'moss' }) || request.positive)
+                            : request.positive)
+                        : ''),
                     overrideNegative: typeof request.negative === 'string' && request.negative.trim() ? request.negative : undefined,
                     mergeNegative: true,
                     overrideWidth: request.width,
@@ -1768,6 +1773,12 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
 
         /* 7. Companion UI Integration, Presets By Kind, Gallery, Style Rules & DB Sync */
 
+        async openPromptHub(options = {}) {
+            const app = await ensureDataReady();
+            const { openPromptHubModal } = await import('./ui/promptHubModal.js');
+            const inst = openPromptHubModal(app, options || {});
+            return { ok: Boolean(inst), opened: Boolean(inst) };
+        },
         async openInWorkbench({
             tab = 'workbench',
             characterName = '',

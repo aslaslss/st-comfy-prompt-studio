@@ -922,6 +922,7 @@ function buildDefaultSettings() {
     );
     return {
         schemaVersion: SETTINGS_SCHEMA_VERSION,
+        customPrompts: {},
         connection: {
             apiUrl: 'http://127.0.0.1:8188',
             timeoutSec: clampNumber(DEFAULT_PROFILE?.comfyApi?.timeoutSec, 30, 7200, 1800),

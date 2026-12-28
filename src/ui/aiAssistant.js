@@ -132,7 +132,7 @@ function summarizeAction(action) {
     if (type === 'update_preset') {
         const patch = mergeActionPatch(action);
         const target = action.name || patch.name || action.alias || action.id || '未指定';
-        const preview = patch.prompt || patch.appearance || patch.outfit || patch.scene || patch.replacement || '';
+        const preview = patch.prompt || patch.appearance || patch.body || patch.outfit || patch.scene || patch.replacement || '';
         return {
             title: `更新${kindLabel}：${target}`,
             detail: preview ? String(preview).slice(0, 140) : '将覆盖现有预设字段',
@@ -1020,14 +1020,16 @@ export const aiAssistantMethods = {
                 aliases = Array.from(new Set(aliases)).slice(0, 4);
                 let saved = null;
                 if (kind === 'character') {
+                    const body = String(d.body || '').trim();
                     const appearance = String(d.appearance || d.prompt || '').trim();
-                    if (!appearance && !String(d.summary || '').trim()) throw new Error('新建角色缺少提示词（appearance / prompt）');
+                    if (!appearance && !body && !String(d.summary || '').trim()) throw new Error('新建角色缺少提示词（appearance / body / prompt）');
                     const activeCard = prefs.autoBindCard !== false ? (this.activeStCard || getActiveStCardInfo()) : null;
                     saved = await saveCharacter(normalizeCharacter({
                         id: makeWardrobeId('char'),
                         name: d.name || '未命名角色',
                         gender: d.gender || 'female',
                         appearance,
+                        body,
                         summary: d.summary || '',
                         aliases,
                         boundCardKey: activeCard?.cardKey || '',
@@ -1135,7 +1137,8 @@ export const aiAssistantMethods = {
                 const merged = { ...existing, ...patch, id: existing.id };
                 if (kind === 'character') {
                     const appearance = String(patch.appearance ?? patch.prompt ?? existing.appearance ?? '').trim();
-                    await saveCharacter(normalizeCharacter({ ...merged, appearance }));
+                    const body = String(patch.body ?? existing.body ?? '').trim();
+                    await saveCharacter(normalizeCharacter({ ...merged, appearance, body }));
                 } else if (kind === 'outfit') {
                     const p = String(patch.prompt ?? existing.prompt ?? '').trim();
                     await saveOutfit(normalizeOutfit({ ...merged, prompt: p }));
