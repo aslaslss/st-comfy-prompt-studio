@@ -191,6 +191,7 @@ function isMobileViewport() {
  */
 export function openWorkflowVisualizer(workflowInput, { title = '工作流可视化', onApply = null, onNotify = null, capabilities = null } = {}) {
     activeVisualizer?.close();
+    document.querySelectorAll('.cps-viz-overlay').forEach((el) => { try { el.remove(); } catch { /* ignore */ } });
     const notify = typeof onNotify === 'function' ? onNotify : () => {};
     const validation = validateWorkflowJson(workflowInput);
     if (!validation.ok) {

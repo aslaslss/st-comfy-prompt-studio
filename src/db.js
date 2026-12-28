@@ -30,6 +30,7 @@ import {
     PARTICIPANT_SCOPE_IDS,
 } from './wardrobe.js';
 import { normalizeTagUsageLedger } from './dedupEngine.js';
+import { getCurrentCardAndChat } from './chatScope.js';
 import { enforceBilingualAliases } from './atKeywordEngine.js';
 import { inferPoseActorScope, inferPoseCategory, inferPoseParticipantScope } from './extractPrompts.js';
 
@@ -519,8 +520,11 @@ async function pruneHistoryTo(limit = HISTORY_SOFT_LIMIT) {
  * @returns {Promise<{record: object, imagesDropped: boolean}>}
  */
 export async function addHistory(record) {
+    const cc = getCurrentCardAndChat();
     const normalized = {
         ...record,
+        sourceCardKey: String(record?.sourceCardKey !== undefined ? record.sourceCardKey : (cc.cardKey || '')),
+        sourceChatKey: String(record?.sourceChatKey !== undefined ? record.sourceChatKey : (cc.chatKey || '')),
         characterIds: Array.isArray(record?.characterIds) ? record.characterIds.map(String).filter(Boolean) : [],
         outfitIds: Array.isArray(record?.outfitIds) ? record.outfitIds.map(String).filter(Boolean) : [],
     };
@@ -554,7 +558,7 @@ export async function getHistory() {
  * records are collected, avoiding full-store `getAll()` Blob scans.
  */
 export async function getHistoryPage({ limit = 16, offset = 0, characterId = '', excludeSources = [] } = {}) {
-    const maxItems = Math.max(1, Math.min(64, Number(limit) || 16));
+    const maxItems = Math.max(1, Math.min(5000, Number(limit) || 16));
     const skipCount = Math.max(0, Number(offset) || 0);
     const charIdStr = String(characterId || '').trim();
     const excluded = new Set(

@@ -15,6 +15,8 @@ import {
     getCharacters,
     saveCharacter,
     deleteCharacter,
+    getHistory,
+    deleteHistory,
     getOutfits,
     saveOutfit,
     getScenePresets,
@@ -35,6 +37,7 @@ import {
     DRAW_ASSET_TABLE_RE,
     NAME_HEADER_RE,
     IMAGE_PROMPT_HEADER_RE,
+    BODY_PROMPT_HEADER_RE,
     ASSET_TYPE_HEADER_RE,
     ASSET_OWNER_HEADER_RE,
     ASSET_NOTE_HEADER_RE,
@@ -58,7 +61,10 @@ import {
     normalizeCharacter,
     normalizeOutfit,
     classifyOutfitPart,
+    characterBoundCardKey,
 } from './wardrobe.js';
+import { getCurrentChatKey, getCurrentCardAndChat, computeDbTableSignature } from './chatScope.js';
+import { deleteImageFromSillyTavernDisk } from './diskStorage.js';
 import { enforceBilingualAliases } from './atKeywordEngine.js';
 import {
     getDbSyncSettings,
@@ -206,7 +212,10 @@ export function dedupeSameCardCharacters(characters = []) {
         const cardKey = String(rec.boundCardKey || '').trim();
         const nameKey = String(rec.name || '').trim().toLowerCase();
         if (!cardKey || !nameKey) continue;
-        const groupKey = `${cardKey}::${nameKey}`;
+        const chatScopeKey = (String(rec.sourceType || '') === 'shujuku' && String(rec.sourceChatKey || '').trim())
+            ? `${cardKey}::${String(rec.sourceChatKey).trim()}::${nameKey}`
+            : `${cardKey}::${nameKey}`;
+        const groupKey = chatScopeKey;
         if (!groups.has(groupKey)) groups.set(groupKey, []);
         groups.get(groupKey).push(rec);
     }
@@ -338,6 +347,33 @@ export function mergeDbZhAppearance(existing, zhRefCombined, fallbackAppearance 
     };
 }
 
+/**
+ * Parses AI translation response into [{ name, appearance, body }] (dual-column contract).
+ * Tolerates legacy AI responses that only return `appearance` (missing `body` -> '').
+ */
+export function parseDualCharacterReply(rawReply, style = 'moss') {
+    let list = [];
+    try {
+        const parsed = parseExtractionResponse(rawReply, { style, types: ['character'] });
+        if (Array.isArray(parsed?.characters) && parsed.characters.length) list = parsed.characters;
+    } catch (_) { /* fallback below */ }
+    if (!list.length) {
+        try {
+            const txt = String(rawReply || '').replace(/```[a-zA-Z]*\s*/g, '').replace(/```/g, '');
+            const arrMatch = txt.match(/\[[\s\S]*\]/);
+            if (arrMatch) {
+                const arr = JSON.parse(arrMatch[0]);
+                if (Array.isArray(arr)) list = arr.filter((x) => x && typeof x === 'object');
+            }
+        } catch (_) { /* ignore */ }
+    }
+    return (list || []).map((c) => ({
+        name: String(c?.name || '').trim(),
+        appearance: String(c?.appearance || '').trim(),
+        body: String(c?.body || c?.bodyPrompt || c?.body_prompt || '').trim(),
+    })).filter((c) => c.name || c.appearance || c.body);
+}
+
 function collectNameKeys(rec) {
     const keys = new Set();
     const n = normNameKey(rec?.name);
@@ -349,20 +385,27 @@ function collectNameKeys(rec) {
     return keys;
 }
 
-function findCharByName(list, name, cardKey) {
+function findCharByName(list, name, cardKey, currentChatKey = '') {
     const needle = normNameKey(name);
     if (!needle) return null;
     const isTagChar = (c) => String(c?.sourceType || '') === 'tag';
+    // When currentChatKey is provided, shujuku characters may ONLY match the exact same chat scope
+    // (never hijack/reuse a previous chat's shujuku record, its coverBlob, or its id).
+    const chatScopeOk = (c) => {
+        if (!currentChatKey) return true;
+        if (String(c?.sourceType || '') !== 'shujuku') return true;
+        return String(c?.sourceChatKey || '') === currentChatKey;
+    };
     if (cardKey) {
-        const hit = list.find((c) => c?.boundCardKey === cardKey && collectNameKeys(c).has(needle));
+        const hit = list.find((c) => c?.boundCardKey === cardKey && chatScopeOk(c) && collectNameKeys(c).has(needle));
         if (hit) return hit;
     }
     // 2) Unbound non-Tag characters first, then unbound global Tag characters, then other cards.
-    const unboundNonTag = list.find((c) => !c?.boundCardKey && !isTagChar(c) && collectNameKeys(c).has(needle));
+    const unboundNonTag = list.find((c) => !c?.boundCardKey && !isTagChar(c) && chatScopeOk(c) && collectNameKeys(c).has(needle));
     if (unboundNonTag) return unboundNonTag;
-    const unboundTag = list.find((c) => !c?.boundCardKey && isTagChar(c) && collectNameKeys(c).has(needle));
+    const unboundTag = list.find((c) => !c?.boundCardKey && isTagChar(c) && chatScopeOk(c) && collectNameKeys(c).has(needle));
     if (unboundTag) return unboundTag;
-    return list.find((c) => collectNameKeys(c).has(needle)) || null;
+    return list.find((c) => chatScopeOk(c) && collectNameKeys(c).has(needle)) || null;
 }
 
 function findByNameOrAlias(list, name) {
@@ -380,6 +423,8 @@ function dispatchDbSyncEvent(name, detail) {
         // Never fail sync on event dispatch.
     }
 }
+
+function optionsOverwriteBodyForExisting() { return false; }
 
 export const dbAssetSyncMethods = {
     initDbAssetSync() {
@@ -408,6 +453,7 @@ export const dbAssetSyncMethods = {
                 const appReadyEvt = eventTypes.APP_READY || 'app_ready';
                 const onChatChanged = () => {
                     this.ensureDbSyncApiSubscription();
+                    this.handleDbChatContextChange?.();
                     this.scheduleDbAssetSync();
                 };
                 const onAppReady = () => {
@@ -416,6 +462,9 @@ export const dbAssetSyncMethods = {
                 };
                 eventSource.on(chatEvt, onChatChanged);
                 this._dbSyncChatListeners.push([chatEvt, onChatChanged]);
+                if (chatEvt !== 'chat_id_changed') {
+                    try { eventSource.on('chat_id_changed', onChatChanged); this._dbSyncChatListeners.push(['chat_id_changed', onChatChanged]); } catch (_) {}
+                }
                 eventSource.on(appReadyEvt, onAppReady);
                 this._dbSyncChatListeners.push([appReadyEvt, onAppReady]);
             }
@@ -612,6 +661,8 @@ export const dbAssetSyncMethods = {
         const cardKey = this.currentStCardKey?.() || activeCard.cardKey || '';
         const cardName = String(activeCard.cardName || '').trim();
         const scopeKey = this.currentDbSyncScopeKey();
+        const chatKeyForChars = getCurrentChatKey(cardKey) || scopeKey;
+        const prevScopeKey = this._dbSyncLastScopeKey || '';
         const targetFilter = Array.isArray(targetNames) && targetNames.length
             ? new Set(targetNames.map(normNameKey).filter(Boolean))
             : null;
@@ -625,6 +676,7 @@ export const dbAssetSyncMethods = {
             }
 
             const extracted = extractDirectDatabaseAssets(tables);
+            const tableSignature = computeDbTableSignature(tables);
             this.dbSyncHasDirectAppearanceCol = Boolean(extracted.hasDirectAppearanceCol);
             this.dbSyncHasDrawAssetTable = Boolean(extracted.hasDrawAssetTable);
             const characterTableCount = (tables || []).filter((t) => isCharacterInfoTable(t)).length;
@@ -649,6 +701,7 @@ export const dbAssetSyncMethods = {
                 scenesCreated: 0,
                 translated: 0,
                 llmCalls: 0,
+                dbRemoved: 0,
             };
 
             await runWithCharacterWriteLock(this, async () => {
@@ -673,8 +726,10 @@ export const dbAssetSyncMethods = {
             // 1) 0-AI Direct Characters (from 绘图资产表 & English 绘图提示词 columns)
             for (const item of extracted.directCharacters) {
                 if (targetFilter && !targetFilter.has(normNameKey(item.name))) continue;
+                const bodyPrompt = String(item.body || '').trim();
+                const dbZhBodyItem = String(item.dbZhBody || item.nsfwBody || '').trim();
                 const zhRefCombined = [item.zhAppearance, item.nsfwBody].filter(Boolean).join('；');
-                const existing = findCharByName(chars, item.name, cardKey);
+                const existing = findCharByName(chars, item.name, cardKey, chatKeyForChars);
                 if (existing) {
                     const protectTag = existing.sourceType === 'tag' && !existing.boundCardKey;
                     const mergedZh = mergeDbZhAppearance(existing, zhRefCombined, protectTag ? '' : item.appearance);
@@ -687,7 +742,14 @@ export const dbAssetSyncMethods = {
                     const nextSummary = protectTag ? existing.summary : (String(existing.summary || '').trim() || item.summary || '');
                     const nextBoundCardKey = protectTag ? '' : (existing.boundCardKey || cardKey);
                     const nextBoundCardName = protectTag ? '' : (existing.boundCardName || (nextBoundCardKey ? cardName : ''));
+                    const nextBody = existing.body && existing.sourceType !== 'shujuku' && !optionsOverwriteBodyForExisting(bodyPrompt)
+                        ? existing.body
+                        : (bodyPrompt || existing.body || '');
+                    const isShujukuExisting = existing.sourceType === 'shujuku';
                     const changed = nextAppearance !== existing.appearance
+                        || nextBody !== (existing.body || '')
+                        || dbZhBodyItem !== String(existing.dbZhBody || '')
+                        || (isShujukuExisting && (existing.sourceChatKey !== chatKeyForChars || existing.dbTableSignature !== tableSignature))
                         || nextGender !== existing.gender
                         || nextSummary !== existing.summary
                         || nextBoundCardKey !== existing.boundCardKey
@@ -700,9 +762,12 @@ export const dbAssetSyncMethods = {
                             ...existing,
                             gender: nextGender,
                             appearance: nextAppearance,
+                            body: nextBody,
                             pendingZhAppearance: mergedZh.pendingZhAppearance,
                             pendingZhClothing: existing.pendingZhClothing || item.zhClothing || '',
                             dbZhAppearance: mergedZh.dbZhAppearance,
+                            dbZhBody: dbZhBodyItem || existing.dbZhBody || '',
+                            ...(isShujukuExisting ? { sourceChatKey: chatKeyForChars, dbTableSignature: tableSignature } : {}),
                             summary: nextSummary,
                             sourceType: protectTag ? 'tag' : existing.sourceType,
                             sourceName: protectTag ? existing.sourceName : existing.sourceName,
@@ -730,9 +795,13 @@ export const dbAssetSyncMethods = {
                         gender: item.gender || 'other',
                         style: resolvedStyle,
                         appearance: item.appearance,
+                        body: bodyPrompt,
                         pendingZhAppearance: '',
                         pendingZhClothing: item.zhClothing || '',
                         dbZhAppearance: zhRefCombined,
+                        dbZhBody: dbZhBodyItem,
+                        sourceChatKey: chatKeyForChars,
+                        dbTableSignature: tableSignature,
                         summary: item.summary || '',
                         sourceType: 'shujuku',
                         sourceName: item.sourceTable || '绘图资产表',
@@ -751,7 +820,7 @@ export const dbAssetSyncMethods = {
             for (const sk of extracted.zhSkeletonCharacters) {
                 if (targetFilter && !targetFilter.has(normNameKey(sk.name))) continue;
                 const zhAppCombined = [sk.zhAppearance, sk.nsfwBody].filter(Boolean).join('；');
-                const existing = findCharByName(chars, sk.name, cardKey);
+                const existing = findCharByName(chars, sk.name, cardKey, chatKeyForChars);
                 if (existing) {
                     const protectTag = existing.sourceType === 'tag' && !existing.boundCardKey;
                     const mergedZh = mergeDbZhAppearance(existing, zhAppCombined, '');
@@ -778,6 +847,8 @@ export const dbAssetSyncMethods = {
                             pendingZhAppearance: nextPendingZh,
                             pendingZhClothing: nextPendingCloth,
                             dbZhAppearance: nextDbZh,
+                            dbZhBody: sk.dbZhBody || sk.nsfwBody || existing.dbZhBody || '',
+                            ...(existing.sourceType === 'shujuku' ? { sourceChatKey: chatKeyForChars, dbTableSignature: tableSignature } : {}),
                             sourceType: protectTag ? 'tag' : existing.sourceType,
                             sourceName: existing.sourceName,
                             boundCardKey: protectTag ? '' : existing.boundCardKey,
@@ -805,6 +876,9 @@ export const dbAssetSyncMethods = {
                         pendingZhAppearance: zhAppCombined,
                         pendingZhClothing: sk.zhClothing || '',
                         dbZhAppearance: zhAppCombined,
+                        dbZhBody: sk.dbZhBody || sk.nsfwBody || '',
+                        sourceChatKey: chatKeyForChars,
+                        dbTableSignature: tableSignature,
                         summary: sk.summary || '',
                         sourceType: 'shujuku',
                         sourceName: sk.sourceTable || '数据库',
@@ -819,11 +893,66 @@ export const dbAssetSyncMethods = {
                 }
             }
 
+            // 2.5) Strict alignment: current-chat `shujuku` characters must match current chat's DB tables.
+            // Never remove when tables or character tables were not read (protects against transient empty reads).
+            if (!targetFilter && tables.length > 0 && characterTableCount > 0) {
+                const directByKey = new Map(extracted.directCharacters.map((it) => [normNameKey(it.name), it]));
+                const skByKey = new Map(extracted.zhSkeletonCharacters.map((it) => [normNameKey(it.name), it]));
+                const toRemoveIds = new Set();
+                for (const c of [...chars]) {
+                    if (!c || c.sourceType !== 'shujuku') continue;
+                    const cChat = String(c.sourceChatKey || '');
+                    if (cChat && cChat !== chatKeyForChars) continue; // belongs to another chat scope
+                    const cCard = characterBoundCardKey(c) || String(c.boundCardKey || '');
+                    if (cCard && cardKey && cCard !== cardKey) continue; // other card
+                    const nk = normNameKey(c.name);
+                    if (!directByKey.has(nk) && !skByKey.has(nk)) {
+                        await deleteCharacter(c.id);
+                        toRemoveIds.add(c.id);
+                        stats.dbRemoved += 1;
+                        continue;
+                    }
+                    const dItem = directByKey.get(nk);
+                    const skItem = skByKey.get(nk);
+                    const patch = {
+                        sourceChatKey: chatKeyForChars,
+                        dbTableSignature: tableSignature,
+                    };
+                    if (dItem) {
+                        if (dItem.appearance && !c.appearanceLocked) patch.appearance = dItem.appearance;
+                        if (dItem.body && !c.bodyLocked) patch.body = dItem.body;
+                        if (dItem.zhAppearance) patch.dbZhAppearance = dItem.zhAppearance;
+                        if (dItem.dbZhBody || dItem.nsfwBody) patch.dbZhBody = dItem.dbZhBody || dItem.nsfwBody;
+                    } else if (skItem) {
+                        const zhSk = [skItem.zhAppearance, skItem.nsfwBody].filter(Boolean).join('；');
+                        if (zhSk) {
+                            patch.dbZhAppearance = zhSk;
+                            if (!String(c.appearance || '').trim()) patch.pendingZhAppearance = zhSk;
+                        }
+                        if (skItem.dbZhBody || skItem.nsfwBody) patch.dbZhBody = skItem.dbZhBody || skItem.nsfwBody;
+                    }
+                    const updatedC = normalizeCharacter({ ...c, ...patch, updatedAt: nowIso });
+                    await saveCharacter(updatedC);
+                    const ci = chars.findIndex((x) => x.id === c.id);
+                    if (ci >= 0) chars[ci] = updatedC;
+                }
+                if (toRemoveIds.size) {
+                    chars = chars.filter((c) => !toRemoveIds.has(c.id));
+                    const activeId = this.uiState?.().activeCharacterId;
+                    if (activeId && toRemoveIds.has(activeId)) {
+                        const nextVisible = chars.find((c) => c.sourceType !== 'shujuku' || !c.sourceChatKey || c.sourceChatKey === chatKeyForChars);
+                        this.saveUi?.({ activeCharacterId: nextVisible ? nextVisible.id : '' });
+                    }
+                    this._wardrobeDirty = true;
+                    this.refreshHistoryCache?.().catch(() => {});
+                }
+            }
+
             // 3) 0-AI Direct Outfits (Thin Table Current State + Permanent Comfy Outfit History)
             if (cfg.syncOutfits) {
                 const prefs = getExtractPrefs();
                 for (const item of extracted.directOutfits) {
-                    const ownerChar = item.characterName ? findCharByName(chars, item.characterName, cardKey) : null;
+                    const ownerChar = item.characterName ? findCharByName(chars, item.characterName, cardKey, chatKeyForChars) : null;
                     const category = classifyOutfitPart(`${item.name} ${item.prompt}`);
                     const mappedStyleTheme = mapThemeTagToOutfitStyleTheme(item.themeTag);
                     const ownerKey = normNameKey(ownerChar?.name || item.characterName || '');
@@ -944,7 +1073,7 @@ export const dbAssetSyncMethods = {
                     const rowsText = pendingList.map((c, idx) => (
                         `${idx + 1}. 姓名：${c.name}\n性别：${c.gender || '未知'}\n中文外貌与身材：${c.pendingZhAppearance}\n简介：${c.summary || '无'}`
                     )).join('\n\n');
-                    const userPrompt = `请将以下角色的中文外貌与身材描述转换为英文绘图外貌提示词（只提取客观视觉外貌，严禁混入服装，严格按系统 JSON Schema 输出 characters 数组）：\n\n${rowsText}`;
+                    const userPrompt = `请将以下角色的中文外貌与身材描述严格拆分为英文双字段输出（appearance：纯头面五官、发质与肤质含 5 维脸部骨相约 30~50 词；body：纯身高体型与胸腰臀比例约 15~30 词；严禁互相混写与服装词，严格按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n${rowsText}`;
                     stats.llmCalls += 1;
                     const routeCfg = resolveFeatureAiRoute('extractWardrobe').config;
                     const rawReply = typeof llmOverride === 'function'
@@ -961,22 +1090,25 @@ export const dbAssetSyncMethods = {
                             quietName: 'Comfy Prompt Studio DB Sync',
                             hooks: this.aiHooks?.(),
                         });
-                    const parsed = parseExtractionResponse(rawReply, { style: resolvedStyle, types: ['character'] });
-                    const parsedChars = Array.isArray(parsed?.characters) ? parsed.characters : [];
+                    const parsedChars = parseDualCharacterReply(rawReply, resolvedStyle);
+                    const translatedNames = [];
                     await runWithCharacterWriteLock(this, async () => {
                         chars = (Array.isArray(this.characters) && (this.characters.length > 0 || this.booted || this.dataReady))
                             ? [...this.characters]
                             : await getCharacters();
                         for (const pChar of parsedChars) {
                             const engAppearance = String(pChar?.appearance || '').trim();
-                            if (!engAppearance) continue;
-                            const match = findCharByName(chars, pChar.name, cardKey);
-                            if (!match || String(match.appearance || '').trim()) continue;
+                            const engBody = String(pChar?.body || '').trim();
+                            if (!engAppearance && !engBody) continue;
+                            const match = findCharByName(chars, pChar.name, cardKey, chatKeyForChars);
+                            if (!match) continue;
+                            if (String(match.appearance || '').trim() && !engBody) continue;
                             const updated = normalizeCharacter({
                                 ...match,
                                 style: resolvedStyle,
-                                appearance: engAppearance,
-                                pendingZhAppearance: '',
+                                appearance: engAppearance || match.appearance || '',
+                                body: engBody || match.body || '',
+                                pendingZhAppearance: engAppearance ? '' : (match.pendingZhAppearance || ''),
                                 // Zero-overwrite guarantee on LoRAs, covers, outfits, aliases
                                 aliases: match.aliases,
                                 boundLoras: match.boundLoras,
@@ -990,9 +1122,14 @@ export const dbAssetSyncMethods = {
                             const cIdx = chars.findIndex((c) => c.id === updated.id);
                             if (cIdx >= 0) chars[cIdx] = updated;
                             stats.translated += 1;
+                            translatedNames.push(updated.name);
                         }
                         this.characters = chars;
                     });
+                    // Write translated dual columns back to DB character tables (non-blocking)
+                    for (const tName of translatedNames) {
+                        await this.writeBackCharacterToDatabase?.(tName).catch(() => {});
+                    }
                 }
             }
 
@@ -1044,6 +1181,8 @@ export const dbAssetSyncMethods = {
             // open()/wardrobe visit should retry automatically.
             if (tables.length > 0) {
                 this._dbSyncLastScopeKey = scopeKey;
+                if (!(this._dbSyncScopeSignatures instanceof Map)) this._dbSyncScopeSignatures = new Map();
+                this._dbSyncScopeSignatures.set(scopeKey, tableSignature);
             }
             return {
                 ok: true,
@@ -1064,7 +1203,7 @@ export const dbAssetSyncMethods = {
     /**
      * Translates one character's `pendingZhAppearance` into English appearance prompt.
      */
-    async translatePendingCharacterAppearance(charIdOrName, { llmOverride = null } = {}) {
+    async translatePendingCharacterAppearance(charIdOrName, { llmOverride = null, returnDetails = false } = {}) {
         const list = Array.isArray(this.characters) ? this.characters : await getCharacters();
         const needle = String(charIdOrName || '').trim();
         const target = list.find((c) => c.id === needle || normNameKey(c.name) === normNameKey(needle));
@@ -1075,7 +1214,7 @@ export const dbAssetSyncMethods = {
         }
         const style = this.resolveDbSyncStyle();
         const systemPrompt = buildExtractSystemPrompt({ style, types: ['character'] });
-        const userPrompt = `请将以下角色的中文外貌与身材描述转换为英文绘图外貌提示词（严禁混入服装，严格按系统 JSON Schema 输出 characters 数组）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${zhSource}\n简介：${target.summary || '无'}`;
+        const userPrompt = `请将以下角色的中文描述严格拆分为英文双字段（appearance 纯头面 5 维脸部骨相与肤质，body 纯身材体型比例；严禁混写与服装词，按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${zhSource}\n简介：${target.summary || '无'}`;
         const routeCfg = resolveFeatureAiRoute('extractWardrobe').config;
         const rawReply = typeof llmOverride === 'function'
             ? await llmOverride({ systemPrompt, userPrompt, style, target })
@@ -1091,10 +1230,12 @@ export const dbAssetSyncMethods = {
                 quietName: 'Comfy Prompt Studio DB Sync',
                 hooks: this.aiHooks?.(),
             });
-        const parsed = parseExtractionResponse(rawReply, { style, types: ['character'] });
-        const eng = String(parsed?.characters?.[0]?.appearance || '').trim();
-        if (!eng) throw new Error('AI 未返回有效的外貌提示词。');
-        return eng;
+        const parsedChars = parseDualCharacterReply(rawReply, style);
+        const hit = parsedChars.find((x) => x.name === target.name) || parsedChars[0] || null;
+        const eng = String(hit?.appearance || '').trim();
+        const body = String(hit?.body || '').trim();
+        if (!eng && !body) throw new Error('AI 未返回有效的外貌或身材提示词。');
+        return returnDetails ? { name: target.name, appearance: eng, body } : (eng || body);
     },
 
     /**
@@ -1113,9 +1254,12 @@ export const dbAssetSyncMethods = {
                 ? this.characters
                 : await getCharacters();
             const cardKey = this.currentStCardKey?.() || '';
-            const rec = findCharByName(chars, cleanName, cardKey);
-            const promptText = String(rec?.appearance || '').trim();
-            if (!rec || !promptText) return { ok: false, reason: 'no-appearance' };
+            const currentChatKey = getCurrentChatKey(cardKey) || '';
+            const rec = findCharByName(chars, cleanName, cardKey, currentChatKey);
+            const appText = String(rec?.appearance || '').trim();
+            const bodyText = String(rec?.body || '').trim();
+            const mergedSingle = [appText, bodyText].filter(Boolean).join(', ');
+            if (!rec || (!appText && !bodyText)) return { ok: false, reason: 'no-appearance' };
 
             const loaded = await loadShujukuTables({ win });
             if (!loaded.ok || !loaded.tables.length) return { ok: false, reason: 'no-tables' };
@@ -1126,18 +1270,38 @@ export const dbAssetSyncMethods = {
                 const headers = Array.isArray(charTable.headers) ? charTable.headers : [];
                 const nameIdx = headers.findIndex((h) => NAME_HEADER_RE.test(String(h || '')));
                 const promptIdx = headers.findIndex((h) => IMAGE_PROMPT_HEADER_RE.test(String(h || '')));
-                if (nameIdx < 0 || promptIdx < 0) continue;
+                const bodyIdx = headers.findIndex((h) => BODY_PROMPT_HEADER_RE.test(String(h || '')));
+                if (nameIdx < 0 || (promptIdx < 0 && bodyIdx < 0)) continue;
                 const existingIdx = (charTable.rows || []).findIndex(
                     (row) => normNameKey(String(row?.[nameIdx] || '').trim()) === normNameKey(cleanName),
                 );
                 if (existingIdx < 0) continue;
                 const tableName = charTable.name || charTable.id;
+                if (bodyIdx >= 0) {
+                    // Dual-column table: write appearance_prompt and body_prompt strictly separately.
+                    // Prefer positional api.updateCell(tableName, rowIndex, colName, value); fallback to
+                    // single-object api.updateRow({ tableName, rowIndex, data }) signature only when needed.
+                    if (typeof api.updateCell === 'function') {
+                        if (promptIdx >= 0) await api.updateCell(tableName, existingIdx + 1, headers[promptIdx], appText);
+                        await api.updateCell(tableName, existingIdx + 1, headers[bodyIdx], bodyText);
+                        return { ok: true, action: 'updated', tableId: charTable.id, tableName, dual: true };
+                    }
+                    if (typeof api.updateRow === 'function') {
+                        const patch = { [headers[bodyIdx]]: bodyText };
+                        if (promptIdx >= 0) patch[headers[promptIdx]] = appText;
+                        await api.updateRow({ tableName, rowIndex: existingIdx + 1, data: patch });
+                        return { ok: true, action: 'updated', tableId: charTable.id, tableName, dual: true };
+                    }
+                    return { ok: false, reason: 'write-api-unavailable' };
+                }
+                if (promptIdx < 0) continue;
+                // Single 外貌提示词 column table (e.g. 主角信息表): safely merge appearance + body
                 if (typeof api.updateCell === 'function') {
-                    await api.updateCell(tableName, existingIdx + 1, headers[promptIdx], promptText);
+                    await api.updateCell(tableName, existingIdx + 1, headers[promptIdx], mergedSingle || appText);
                     return { ok: true, action: 'updated', tableId: charTable.id, tableName };
                 }
                 if (typeof api.updateRow === 'function') {
-                    await api.updateRow(tableName, existingIdx + 1, { [headers[promptIdx]]: promptText });
+                    await api.updateRow({ tableName, rowIndex: existingIdx + 1, data: { [headers[promptIdx]]: mergedSingle || appText } });
                     return { ok: true, action: 'updated', tableId: charTable.id, tableName };
                 }
                 return { ok: false, reason: 'write-api-unavailable' };
@@ -1177,6 +1341,86 @@ export const dbAssetSyncMethods = {
                 return null;
         }
     },
+
+    /**
+     * Called on CHAT_CHANGED / chat_id_changed: resets debounce locks and triggers strict chat-scoped realignment.
+     */
+    handleDbChatContextChange(previousChatKeyOverride = '') {
+        if (!(this._dbChatKeySeen instanceof Map)) this._dbChatKeySeen = new Map();
+        if (!(this._autoPurgedTransitions instanceof Set)) this._autoPurgedTransitions = new Set();
+        const cc = getCurrentCardAndChat();
+        const cardKey = cc.cardKey || this.currentStCardKey?.() || '';
+        const currentChatKey = cc.chatKey || getCurrentChatKey(cardKey);
+        const prevChatKey = previousChatKeyOverride || this._dbChatKeySeen.get(cardKey) || '';
+        if (cardKey) this._dbChatKeySeen.set(cardKey, currentChatKey);
+        // Reset debounce lock / last scope lock so next sync does a fresh full read of current tables
+        if (this._dbSyncLastScopeKey && this._dbSyncLastScopeKey !== currentChatKey) {
+            this._dbSyncLastScopeKey = '';
+        }
+        this._wardrobeDirty = true;
+        if (prevChatKey && currentChatKey && prevChatKey !== currentChatKey && prevChatKey.split('::')[0] === cardKey) {
+            this.purgeOldChatDbAssetsForNewChat(prevChatKey, currentChatKey).catch(() => {});
+        }
+    },
+
+    /**
+     * Physical cleanup for `autoPurgeOldChatDbAssets` (省空间模式):
+     * Permanently removes old-chat `shujuku` characters and old-chat `history` images for the same cardKey
+     * (never touches manual/Tag characters or other cards' data).
+     */
+    async purgeOldChatDbAssetsForNewChat(previousChatKey = '', currentChatKey = '', { force = false } = {}) {
+        const cfg = getDbSyncSettings();
+        if (!force && !cfg.autoPurgeOldChatDbAssets) return { ok: false, skipped: true, purgedCharacters: 0, purgedImages: 0 };
+        const cc = getCurrentCardAndChat();
+        const curChatKey = currentChatKey || cc.chatKey || '';
+        const cardKey = curChatKey ? curChatKey.split('::')[0] : (cc.cardKey || this.currentStCardKey?.() || '');
+        if (!cardKey || !curChatKey) return { ok: false, skipped: true, purgedCharacters: 0, purgedImages: 0 };
+        if (previousChatKey && previousChatKey === curChatKey) return { ok: false, skipped: true, purgedCharacters: 0, purgedImages: 0 };
+        if (!(this._autoPurgedTransitions instanceof Set)) this._autoPurgedTransitions = new Set();
+        const transKey = `${previousChatKey || '*'}->${curChatKey}`;
+        if (this._autoPurgedTransitions.has(transKey)) return { ok: true, deduped: true, purgedCharacters: 0, purgedImages: 0 };
+        this._autoPurgedTransitions.add(transKey);
+
+        const chars = await getCharacters().catch(() => []);
+        let purgedCharacters = 0;
+        for (const c of chars || []) {
+            if (!c || c.sourceType !== 'shujuku') continue;
+            const cCard = characterBoundCardKey(c) || String(c.boundCardKey || '');
+            if (cCard !== cardKey) continue; // never touch other card
+            if (String(c.sourceChatKey || '') === curChatKey) continue;
+            await deleteCharacter(c.id).catch(() => {});
+            purgedCharacters += 1;
+        }
+
+        const hist = await getHistory().catch(() => []);
+        let purgedImages = 0;
+        const diskPaths = new Set();
+        const deletedIds = new Set();
+        for (const r of hist || []) {
+            const rChat = String(r?.sourceChatKey || '');
+            if (!rChat || rChat === curChatKey) continue;
+            const rCard = String(r?.sourceCardKey || '') || rChat.split('::')[0];
+            if (rCard !== cardKey) continue;
+            for (const im of (r.images || [])) {
+                if (im?.diskPath) diskPaths.add(String(im.diskPath));
+            }
+            await deleteHistory(String(r.id)).catch(() => {});
+            deletedIds.add(String(r.id));
+            purgedImages += 1;
+        }
+        for (const dp of diskPaths) {
+            await deleteImageFromSillyTavernDisk(dp).catch(() => {});
+        }
+        await this.reloadWardrobeData?.().catch(() => {});
+        await this.refreshHistoryCache?.().catch(() => {});
+        this._wardrobeDirty = true;
+        if (this.mounted && !this.root?.hidden && this.uiState?.().activeTab === 'wardrobe') this.renderWardrobe?.();
+        if (purgedCharacters > 0 || purgedImages > 0) {
+            try { toast(`省空间模式：已自动清理同卡旧对话的数据库角色 ${purgedCharacters} 个与历史图片 ${purgedImages} 张。`, 'info'); } catch (_) {}
+        }
+        return { ok: true, purgedCharacters, purgedImages };
+    },
+
 
     dbSyncSettingsSectionHtml() {
         const cfg = getDbSyncSettings();
@@ -1224,6 +1468,16 @@ export const dbAssetSyncMethods = {
                 <div class="cps-trigger-copy">
                     <b>第三方无英文列模板自动后台转译（消耗 AI，默认关闭）</b>
                     <span class="cps-meta">关闭时仅建中文骨架卡，可随时在下方或角色编辑弹窗手动一键生成英文外貌词。</span>
+                </div>
+            </div>
+            <div class="cps-trigger-row">
+                <label class="cps-switch">
+                    <input type="checkbox" id="cps-dbsync-auto-purge" data-dbsync-bind="autoPurgeOldChatDbAssets" ${cfg.autoPurgeOldChatDbAssets ? 'checked' : ''}>
+                    <span class="cps-switch-track"></span>
+                </label>
+                <div class="cps-trigger-copy">
+                    <b>开启新对话时自动删除同角色卡旧对话的数据库角色与图片（省空间模式）</b>
+                    <span class="cps-meta">关闭时按对话隔离互不干扰、切回旧存档仍可看图；开启后每次在该角色卡开启新对话，将自动永久清理同卡旧对话的 shujuku 角色与历史图片（手工/Tag 角色与其他卡不受影响）。</span>
                 </div>
             </div>
             <div class="cps-settings-grid cps-settings-grid-3">

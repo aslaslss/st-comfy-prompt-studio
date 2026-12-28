@@ -613,9 +613,13 @@ export function normalizeCharacter(raw = {}) {
         raceCategory: normalizeCharacterRace(source.raceCategory || source.race_category || '', inferCharacterRace(source)),
         style: normalizeCharacterStyle(source.style),
         appearance: String(source.appearance || '').trim(),
+        body: String(source.body || source.bodyPrompt || '').trim(),
         pendingZhAppearance: String(source.pendingZhAppearance || '').trim(),
         pendingZhClothing: String(source.pendingZhClothing || '').trim(),
         dbZhAppearance: String(source.dbZhAppearance || '').trim(),
+        dbZhBody: String(source.dbZhBody || '').trim(),
+        sourceChatKey: String(source.sourceChatKey || '').trim(),
+        dbTableSignature: String(source.dbTableSignature || '').trim(),
         summary: String(source.summary || '').trim(),
         sourceType: normalizeCharacterSourceType(source.sourceType),
         sourceName: String(source.sourceName || '').trim(),
@@ -644,6 +648,34 @@ export function normalizeCharacter(raw = {}) {
         createdAt: source.createdAt || now,
         updatedAt: source.updatedAt || now,
     };
+}
+
+/**
+ * Unified visual prompt for a character: combines pure-face `appearance` and pure-body `body`
+ * (when includeBody is true), trimming and removing duplicate comma-separated fragments.
+ */
+export function composeCharacterVisualPrompt(char, { includeBody = true } = {}) {
+    if (!char || typeof char !== 'object') return '';
+    const app = String(char.appearance || '').trim();
+    const body = includeBody ? String(char.body || '').trim() : '';
+    const parts = [];
+    const seen = new Set();
+    for (const piece of [app, body]) {
+        if (!piece) continue;
+        for (const seg of piece.split(',')) {
+            const s = seg.trim();
+            if (!s) continue;
+            const k = s.toLowerCase();
+            if (seen.has(k)) continue;
+            seen.add(k);
+            parts.push(s);
+        }
+    }
+    return parts.join(', ');
+}
+
+export function isFaceCloseupPromptText(text = '') {
+    return /(extreme close[- ]?up|close[- ]?up on face|face closeup|facial close[- ]?up|headshot|face only|portrait of (?:a|an|the) face)/i.test(String(text || ''));
 }
 
 export function normalizeOutfit(raw = {}) {
@@ -837,7 +869,7 @@ export function recommendedOutfitsFor(character, outfits) {
  * `cardKey`: `'all'` or empty skips card filtering; `'__unbound__'` matches
  * characters with an empty `boundCardKey`; otherwise exact `boundCardKey`.
  */
-export function filterCharacters(characters, { gender = 'all', style = 'all', raceCategory = 'all', worldTheme = 'all', hideNonhuman = false, query = '', cardKey = '', currentCardKey = '', sourceFilter = 'all' } = {}) {
+export function filterCharacters(characters, { gender = 'all', style = 'all', raceCategory = 'all', worldTheme = 'all', hideNonhuman = false, query = '', cardKey = '', currentCardKey = '', sourceFilter = 'all', currentChatKey = '' } = {}) {
     const needle = String(query || '').trim().toLowerCase();
     const scope = String(cardKey || '').trim();
     const curKey = normalizeStCardKey(currentCardKey || (scope && scope !== 'all' && scope !== '__unbound__' ? scope : ''));
@@ -862,8 +894,12 @@ export function filterCharacters(characters, { gender = 'all', style = 'all', ra
                 return false;
             }
         }
+        const stType = String(character.sourceType || 'manual').toLowerCase();
+        if (stType === 'shujuku' && currentChatKey) {
+            if (String(character.sourceChatKey || '') !== currentChatKey) return false;
+        }
         if (srcFilter && srcFilter !== 'all') {
-            const st = String(character.sourceType || 'manual').toLowerCase();
+            const st = stType;
             if (srcFilter === 'current') {
                 if (!curKey || characterBoundCardKey(character) !== curKey) return false;
             } else if (srcFilter === 'tag') {
@@ -959,6 +995,9 @@ export function mergeCharacterWithExisting(existing, incoming, mode = 'append', 
             coverThumbBlob: base.coverThumbBlob || patch.coverThumbBlob,
             coverHistoryId: base.coverHistoryId || patch.coverHistoryId,
             dbZhAppearance: base.dbZhAppearance || patch.dbZhAppearance,
+            body: patch.body || base.body || '',
+            dbZhBody: base.dbZhBody || patch.dbZhBody || '',
+            sourceChatKey: base.sourceChatKey || patch.sourceChatKey || '',
             // Extraction never clears an existing card binding unless the
             // incoming payload explicitly carries a new binding.
             boundCardKey: patch.boundCardKey || base.boundCardKey,

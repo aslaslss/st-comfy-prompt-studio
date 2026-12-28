@@ -55,6 +55,7 @@ import {
     generateStoryPrompt,
 } from '../stIntegration.js';
 import {
+    composeCharacterVisualPrompt,
     OUTFIT_PARTS,
     normalizeCharacter,
     normalizeOutfit,
@@ -3339,6 +3340,7 @@ export const directorMethods = {
             } else {
                 this.closeDirectorPopover();
             }
+            document.querySelectorAll('.cps-dir-popover, .cps-sheet-wrap').forEach((el) => { if (el !== this.directorPopoverEl) el.remove(); });
             const active = document.activeElement;
             if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && typeof active.blur === 'function') {
                 try { active.blur(); } catch { /* ignore */ }
@@ -3691,7 +3693,7 @@ export const directorMethods = {
                 // 这样删掉 @角色名 就能同步撤销归类，而不是留下一段无法追踪的纯外貌文本。
                 const useAt = typeof this.useWardrobeAtWrite === 'function' ? this.useWardrobeAtWrite() : false;
                 const charToken = (c) => {
-                    const base = String(c.appearance || '').trim();
+                    const base = composeCharacterVisualPrompt(c);
                     if (!base) return '';
                     return useAt ? (this.presetAtToken?.(c, base) || base) : base;
                 };

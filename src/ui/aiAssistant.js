@@ -245,6 +245,7 @@ export const aiAssistantMethods = {
     mountAiAssistantDrawer() {
         const state = this.ensureAiAssistantState();
         if (state.drawerEl && document.body.contains(state.drawerEl)) return state.drawerEl;
+        document.querySelectorAll('.cps-aa-overlay').forEach((el) => { if (el !== state.drawerEl) el.remove(); });
         const wrap = document.createElement('div');
         wrap.id = 'cps-ai-assistant-drawer';
         wrap.className = 'cps-aa-overlay';

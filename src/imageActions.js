@@ -34,6 +34,7 @@ import { toast, openModal, copyText, formatDateTime, createImageThumbnail } from
 import { htmlValue } from './ui/helpers.js';
 
 const LONG_PRESS_MS = 450;
+let activeUnifiedLightboxClose = null;
 
 /**
  * Attaches unified click / long-press / contextmenu handlers via delegation on a container.
@@ -75,6 +76,16 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
         }
     };
 
+    const onDeletePress = (event) => {
+        const delBtn = event.target?.closest?.('[data-cps-img-delete]');
+        if (!delBtn || !container.contains(delBtn)) return;
+        event.stopPropagation();
+        clearTimer();
+        longPressed = false;
+    };
+    container.addEventListener('pointerdown', onDeletePress, true);
+    container.addEventListener('touchstart', onDeletePress, { capture: true, passive: true });
+
     container.addEventListener('pointerdown', (event) => {
         if (event.button && event.button !== 0) return;
         const target = event.target?.closest?.(getSelector());
@@ -113,7 +124,8 @@ export function bindUnifiedImageGestures(container, handlers = {}) {
         if (delBtn) {
             event.preventDefault();
             event.stopPropagation();
-            getHandlers().onDelete?.(delBtn, event);
+            const cardEl = delBtn.closest(getSelector()) || delBtn;
+            getHandlers().onDelete?.(cardEl, event, delBtn);
             return;
         }
         const target = event.target?.closest?.(getSelector());
@@ -137,6 +149,10 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
     const list = (items || []).filter((item) => item && item.url);
     if (!list.length) return null;
     setMainStyleEnabled(true);
+    // Singleton guard: close previous lightbox (unbinds keydown & revokes URLs via onClose) and remove any stray overlays
+    try { activeUnifiedLightboxClose?.(); } catch { /* ignore */ }
+    activeUnifiedLightboxClose = null;
+    document.querySelectorAll('.cps-lightbox-overlay').forEach((el) => { try { el.remove(); } catch { /* ignore */ } });
     let index = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
     let zoomed = false;
     let disabledXRay = new Set();
@@ -170,8 +186,8 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
                     ${onSaveToPhone ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="save-phone"><i class="fa-solid fa-mobile-screen-button"></i>📱 存进小手机</button>` : ''}
                     ${onSetCover ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="cover-char"><i class="fa-solid fa-user"></i>设为人物封面</button>` : ''}
                     ${onSetCover ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="cover-outfit"><i class="fa-solid fa-shirt"></i>设为服装封面</button>` : ''}
-                    <button type="button" class="cps-icon-btn" data-lb="close" title="关闭 (Esc)" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
                 </div>
+                <button type="button" class="cps-icon-btn cps-lightbox-close" data-lb="close" title="关闭 (Esc)" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div class="cps-lightbox-stage ${zoomed ? 'is-zoomed' : ''}">
                 ${list.length > 1 ? `<button type="button" class="cps-lightbox-nav is-prev" data-lb="prev" aria-label="上一张"><i class="fa-solid fa-chevron-left"></i></button>` : ''}
@@ -196,6 +212,7 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
         closed = true;
         document.removeEventListener('keydown', onKeyDown);
         overlay.remove();
+        if (activeUnifiedLightboxClose === close) activeUnifiedLightboxClose = null;
         onClose?.();
         syncMainStyleState();
     };
@@ -286,6 +303,7 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
     });
 
     document.addEventListener('keydown', onKeyDown);
+    activeUnifiedLightboxClose = close;
     document.body.appendChild(overlay);
     render();
     return { close };

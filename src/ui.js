@@ -377,6 +377,7 @@ import { settingsMethods } from './ui/settings.js';
 import { directorMethods } from './ui/director.js';
 import { applySoloShield, classifyTagSlotByCategory } from './directorEngine.js';
 import { imageActionMethods, bindUnifiedImageGestures } from './imageActions.js';
+import { getCurrentChatKey as resolveCurrentChatKey } from './chatScope.js';
 import { chatIllustrationMethods } from './chatIllustration.js';
 import { aiAssistantMethods } from './ui/aiAssistant.js';
 import { autoStorySyncMethods } from './autoStorySync.js';
@@ -1069,6 +1070,10 @@ export class PromptStudioApp {
 
     currentStCardKey() {
         return this.activeStCard?.cardKey || getActiveStCardInfo()?.cardKey || '';
+    }
+
+    getCurrentChatKey() {
+        return resolveCurrentChatKey(this.currentStCardKey() || undefined);
     }
 
     uiState() {
@@ -2367,11 +2372,12 @@ export class PromptStudioApp {
                     onChanged: () => this.afterHistoryMutated?.(),
                 });
             },
-            onDelete: () => {
+            onDelete: (cardEl, _ev, delBtn) => {
                 const liveRes = this.previewResult || fallbackRes;
                 const liveRec = liveRes?.record || record;
+                const hid = delBtn?.dataset?.historyId || cardEl?.dataset?.historyId || liveRec.id;
                 this.instantDeleteImageFlow({
-                    historyId: liveRec.id,
+                    historyId: hid || liveRec.id,
                     record: liveRec,
                     onChanged: () => {
                         this.previewResult = null;
@@ -3624,6 +3630,10 @@ export class PromptStudioApp {
                 return this.clearCharactersFlow();
             case 'character-write-appearance':
                 return this.writeCharacterAppearance(el.dataset.id || '', el.dataset.mode === 'replace' ? 'replace' : 'append');
+            case 'char-gallery-chat-scope':
+                return this.setCharacterGalleryChatScope(el.dataset.value || 'current');
+            case 'char-gallery-clear-current-chat':
+                return this.clearCurrentChatGalleryFlow(el.dataset.id || '');
             case 'character-style-convert':
                 return this.openStyleConvertDialog(el.dataset.id || '');
             case 'character-write-recommended':

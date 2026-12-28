@@ -21,6 +21,8 @@ import {
     saveOutfit,
     deleteOutfit,
     getHistoryPage,
+    getHistory,
+    deleteHistory,
     addHistory,
     getOutfitCombos,
     saveOutfitCombo,
@@ -47,6 +49,8 @@ import {
     getActiveStCardInfo,
     requestAiCompletion,
 } from '../stIntegration.js';
+import { getCurrentChatKey } from '../chatScope.js';
+import { deleteImageFromSillyTavernDisk } from '../diskStorage.js';
 import {
     bindUnifiedImageGestures,
 } from '../imageActions.js';
@@ -161,6 +165,7 @@ import {
     normalizeOutfitStyle,
     normalizeCharacterSourceType,
     normalizeCharacter,
+    composeCharacterVisualPrompt,
     normalizeOutfit,
     normalizeAliases,
     normalizeBoundLora,
@@ -223,6 +228,25 @@ export const wardrobeMethods = {
         const info = nextInfo || getActiveStCardInfo();
         this.activeStCard = info;
         const changed = String(prev.cardKey || '') !== String(info.cardKey || '');
+        const nowChatKey = getCurrentChatKey(info.cardKey || undefined);
+        const prevChatKey = this._lastUiChatKey !== undefined ? this._lastUiChatKey : getCurrentChatKey(prev.cardKey || undefined);
+        const chatChanged = prevChatKey !== nowChatKey && Boolean(nowChatKey || prevChatKey);
+        this._lastUiChatKey = nowChatKey;
+        if (chatChanged) {
+            this._wardrobeDirty = true;
+            if (this._dbSyncDebounceTimer) { clearTimeout(this._dbSyncDebounceTimer); this._dbSyncDebounceTimer = null; }
+            this._dbSyncLastScopeKey = '';
+            this.handleDbChatContextChange?.(prevChatKey || undefined);
+            const ui0 = this.uiState();
+            const active0 = this.activeCharacter(ui0.activeCharacterId);
+            if (active0 && active0.sourceType === 'shujuku' && String(active0.sourceChatKey || '') !== nowChatKey) {
+                const firstInChat = (this.characters || []).find((c) => c.sourceType !== 'shujuku' || String(c.sourceChatKey || '') === nowChatKey);
+                setUiState({ activeCharacterId: firstInChat ? firstInChat.id : '' });
+            }
+            this.refreshHistoryCache?.().catch(() => {});
+            this.historyModal?._cpsRefreshHistory?.();
+            if (this.root && !this.root.hidden && this.uiState().activeTab === 'wardrobe') this.renderWardrobe();
+        }
         if (changed) {
             this._wardrobeDirty = true;
             const nextWsKey = String(info.cardKey || info.cardName || '');
@@ -262,8 +286,13 @@ export const wardrobeMethods = {
         const currentKey = String(info.cardKey || '');
         const requested = ui.characterCardScope === 'all' ? 'all' : 'current';
         const scope = requested === 'current' && currentKey ? 'current' : 'all';
+        const currentChatKey = getCurrentChatKey(currentKey || undefined) || '';
         const currentCount = currentKey
-            ? this.characters.filter((character) => characterBoundCardKey(character) === currentKey).length
+            ? this.characters.filter((character) => {
+                if (characterBoundCardKey(character) !== currentKey) return false;
+                if (currentChatKey && character.sourceType === 'shujuku' && character.sourceChatKey !== currentChatKey) return false;
+                return true;
+            }).length
             : 0;
         return {
             info,
@@ -304,7 +333,7 @@ export const wardrobeMethods = {
     },
 
     async reloadWardrobeData() {
-        let [characters, outfits, history] = await Promise.all([getCharacters(), getOutfits(), getHistoryPage({ limit: 48, offset: 0 }).catch(() => [])]);
+        let [characters, outfits, history] = await Promise.all([getCharacters(), getOutfits(), getHistoryPage({ limit: 2000, offset: 0 }).catch(() => [])]);
         if (!this.dbSyncBusy && !this._charWriteLockActive && dedupeSameCardCharacters(characters).toDeleteIds.length > 0) {
             characters = await runWithCharacterWriteLock(this, async () => {
                 const latest = await getCharacters();
@@ -447,7 +476,8 @@ export const wardrobeMethods = {
             ? (character.boundLoras || []).map((lora) => lora.triggerWords).filter(Boolean).join(', ')
             : '';
         const moss = normalizeCharacterStyle(character.style, 'tag') === 'moss';
-        const appearance = moss ? normalizeMossAppearanceText(character.appearance) : String(character.appearance || '').trim();
+        const combinedVisual = composeCharacterVisualPrompt(character);
+        const appearance = moss ? normalizeMossAppearanceText(combinedVisual) : combinedVisual;
         const text = [appearance, trigger].filter(Boolean).join(', ');
         if (moss) this.writeMossPlainPrompt(text, mode, `「${character.name}」外貌`);
         else this.writeWardrobePrompt(text, mode, `「${character.name}」外貌`);
@@ -778,7 +808,7 @@ export const wardrobeMethods = {
             : '<span class="cps-meta">衣柜里还没有服装预设，可以先保存角色，稍后再到「服装预设」里新建或提取。</span>';
         const modal = this.openAppDialog({
             title: existing ? `编辑角色 · ${existing.name}` : '新建角色预设',
-            subtitle: '外貌字段只写五官、发型、瞳色、年龄感、身高体型、肤色等身体特征；服装请放到服装预设。',
+            subtitle: '外貌框只写头面五官/发质/肤质，身材框只写身高体型比例；服装请放到服装预设。',
             body: `
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <label class="cps-field"><span>角色名</span><input id="cps-char-name" class="cps-input" type="text" value="${existing ? htmlValue(draft.name) : ''}" placeholder="例如 顾采薇"></label>
@@ -790,7 +820,8 @@ export const wardrobeMethods = {
                     <label class="cps-field"><span>来源名称（可选）</span><input id="cps-char-source-name" class="cps-input" type="text" value="${htmlValue(draft.sourceName)}" placeholder="例如 世界书：雨夜学园 / 手动"></label>
                     <label class="cps-field cps-field-wide"><span>@触发别名（逗号分隔，支持英文带空格名）</span><input id="cps-char-aliases" class="cps-input" type="text" value="${existing ? htmlValue((draft.aliases || []).join(', ')) : ''}" placeholder="例如 采薇, Gu Caiwei, 大小姐"></label>
                     <label class="cps-field cps-field-wide"><span>一句话介绍</span><input id="cps-char-summary" class="cps-input" type="text" value="${htmlValue(draft.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
-                    <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）${draft.pendingZhAppearance && !draft.appearance ? ' <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" id="cps-char-gen-from-zh" style="margin-left:8px;">✨ 从数据库中文外貌生成</button>' : ''}</span><textarea id="cps-char-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(draft.appearance)}</textarea>${draft.pendingZhAppearance && !draft.appearance ? `<span class="cps-meta">数据库中文外貌待转译：${htmlValue(draft.pendingZhAppearance.slice(0, 120))}</span>` : ''}</label>
+                    <label class="cps-field cps-field-wide"><span>外貌提示词（头面/五官/发质）${draft.pendingZhAppearance && !draft.appearance ? ' <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" id="cps-char-gen-from-zh" style="margin-left:8px;">✨ 从数据库中文外貌生成</button>' : ''}</span><textarea id="cps-char-appearance" class="cps-input" rows="4" placeholder="例如：鹅蛋脸，杏眼双眼皮，鼻梁挺直，银白色长直发齐刘海，冷白皮，左眼下一颗泪痣（不含身材与服装）。">${htmlValue(draft.appearance)}</textarea>${draft.pendingZhAppearance && !draft.appearance ? `<span class="cps-meta">数据库中文外貌待转译：${htmlValue(draft.pendingZhAppearance.slice(0, 120))}</span>` : ''}</label>
+                    <label class="cps-field cps-field-wide"><span>身材提示词（身高/体型/三围）</span><textarea id="cps-char-body" class="cps-input" rows="3" placeholder="例如：slender hourglass build, narrow shoulders, full bust with slim waist（纯身材比例，不含五官与服装）">${htmlValue(draft.body || '')}</textarea>${draft.dbZhBody ? `<span class="cps-meta">中文身材参考：${htmlValue(String(draft.dbZhBody).slice(0, 120))}</span>` : ''}</label>
                     <div class="cps-field cps-field-wide"><span>推荐服装（角色自带）</span><div class="cps-char-rec-list">${outfitChecks}</div></div>
                 </div>`,
         });
@@ -800,9 +831,13 @@ export const wardrobeMethods = {
                 genZhBtn.disabled = true;
                 genZhBtn.textContent = '生成中…';
                 try {
-                    const eng = await this.translatePendingCharacterAppearance?.(existing?.id || draft.name);
+                    const resDual = await this.translatePendingCharacterAppearance?.(existing?.id || draft.name, { returnDetails: true });
+                    const eng = typeof resDual === 'string' ? resDual : resDual?.appearance;
+                    const bdy = typeof resDual === 'object' ? (resDual?.body || '') : '';
                     const ta = modal.body.querySelector('#cps-char-appearance');
                     if (ta && eng) ta.value = eng;
+                    const taB = modal.body.querySelector('#cps-char-body');
+                    if (taB && bdy) taB.value = bdy;
                     toast('已从数据库中文外貌生成英文提示词，确认后点击保存即可。', 'success');
                 } catch (err) {
                     toast(err?.message || String(err), 'error');
@@ -863,6 +898,7 @@ export const wardrobeMethods = {
                 sourceName: String(modal.body.querySelector('#cps-char-source-name').value || '').trim(),
                 summary: String(modal.body.querySelector('#cps-char-summary').value || '').trim(),
                 appearance,
+                body: String(modal.body.querySelector('#cps-char-body')?.value || '').trim(),
                 pendingZhAppearance: appearance ? '' : (existing?.pendingZhAppearance || ''),
                 boundCardKey: boundCard.boundCardKey,
                 boundCardName: boundCard.boundCardName,
@@ -1216,9 +1252,14 @@ export const wardrobeMethods = {
         if (character.coverBlob || character.coverThumbBlob) {
             return { blob: character.coverThumbBlob || character.coverBlob, originalBlob: character.coverBlob || character.coverThumbBlob, kind: 'manual' };
         }
-        const records = cache?.records || this.historyRecords || [];
+        const currentChatKey = getCurrentChatKey(this.currentStCardKey?.() || undefined);
+        const rawRecords = cache?.records || this.historyRecords || [];
+        const records = (this.characterGalleryScope !== 'all' && currentChatKey)
+            ? rawRecords.filter((r) => r?.sourceChatKey === currentChatKey)
+            : rawRecords;
         if (character.coverHistoryId) {
-            const record = cache?.byId?.get?.(character.coverHistoryId) || records.find((item) => item.id === character.coverHistoryId);
+            const found = cache?.byId?.get?.(character.coverHistoryId) || records.find((item) => item.id === character.coverHistoryId);
+            const record = (records.includes(found)) ? found : null;
             const image = record?.images?.[0];
             if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'history', record };
         }
@@ -1283,9 +1324,67 @@ export const wardrobeMethods = {
         return null;
     },
 
-    historyRecordsForCharacter(characterId) {
+    historyRecordsForCharacter(characterId, { scope = null } = {}) {
         if (!characterId) return [];
-        return (this.historyRecords || []).filter((record) => (record.characterIds || []).includes(characterId) && record.images?.length);
+        const galleryScope = scope || this.characterGalleryScope || 'current';
+        const currentChatKey = getCurrentChatKey(this.currentStCardKey?.() || undefined);
+        return (this.historyRecords || []).filter((record) => {
+            if (!(record.characterIds || []).includes(characterId) || !record.images?.length) return false;
+            if (galleryScope === 'current') {
+                return Boolean(currentChatKey) && record.sourceChatKey === currentChatKey;
+            }
+            return true;
+        });
+    },
+
+    setCharacterGalleryChatScope(scope = 'current') {
+        this.characterGalleryScope = scope === 'all' ? 'all' : 'current';
+        this._wardrobeDirty = true;
+        this.renderWardrobe?.();
+    },
+
+    async clearCurrentChatGalleryFlow(characterId = '') {
+        const currentChatKey = getCurrentChatKey(this.currentStCardKey?.() || undefined);
+        if (!currentChatKey) {
+            toast('当前没有可识别的对话 ID，无法清空当前对话图片。', 'warning');
+            return { ok: false, deletedCount: 0 };
+        }
+        const targetChars = characterId
+            ? [characterId]
+            : (this.characters || []).filter((c) => c.sourceType !== 'shujuku' || c.sourceChatKey === currentChatKey).map((c) => c.id);
+        const targetSet = new Set(targetChars.map(String));
+        const victims = (this.historyRecords || []).filter((r) => r.sourceChatKey === currentChatKey && (r.characterIds || []).some((id) => targetSet.has(String(id))));
+        if (!victims.length) {
+            toast('当前对话下没有角色图库图片可清理。', 'info');
+            return { ok: true, deletedCount: 0 };
+        }
+        const okConfirm = await confirmDialog({
+            title: '一键清空当前对话图片',
+            message: `确定永久删除当前对话下角色图库的 ${victims.length} 张图片吗？（仅当前对话归属图，其他对话与预设不受影响）`,
+            confirmText: '确认清空',
+            danger: true,
+        });
+        if (!okConfirm) return { ok: false, cancelled: true, deletedCount: 0 };
+        const ids = new Set(victims.map((r) => String(r.id)));
+        for (const r of victims) {
+            await deleteHistory(String(r.id)).catch(() => {});
+            for (const im of (r.images || [])) {
+                if (im?.diskPath) await deleteImageFromSillyTavernDisk(im.diskPath).catch(() => {});
+            }
+        }
+        // Clear coverHistoryId references pointing to removed images
+        for (const c of this.characters || []) {
+            if (c.coverHistoryId && ids.has(String(c.coverHistoryId))) {
+                await saveCharacter(normalizeCharacter({ ...c, coverBlob: null, coverThumbBlob: null, coverHistoryId: '' })).catch(() => {});
+            }
+        }
+        this.historyCount = Math.max(0, (Number(this.historyCount) || ids.size) - ids.size);
+        await this.refreshHistoryCache?.();
+        await this.reloadWardrobeData?.().catch(() => {});
+        this._wardrobeDirty = true;
+        this.renderWardrobe?.();
+        toast(`已清空当前对话图库图片 ${ids.size} 张。`, 'success');
+        return { ok: true, deletedCount: ids.size };
     },
 
     historyRecordsForOutfit(outfitId) {
@@ -1295,7 +1394,7 @@ export const wardrobeMethods = {
 
     async refreshHistoryCache() {
         try {
-            this.historyRecords = await getHistoryPage({ limit: 48, offset: 0 });
+            this.historyRecords = await getHistoryPage({ limit: 2000, offset: 0 });
         } catch {
             this.historyRecords = this.historyRecords || [];
         }
@@ -1461,8 +1560,8 @@ export const wardrobeMethods = {
                     if (!rec) return;
                     this.openQuickImageEditDrawer({ historyId: rec.id, record: rec, characterId: character.id, onChanged: () => this.afterHistoryMutated() });
                 },
-                onDelete: (itemEl) => {
-                    const hid = itemEl.dataset.historyId || '';
+                onDelete: (itemEl, _ev, delBtn) => {
+                    const hid = delBtn?.dataset?.historyId || itemEl?.dataset?.historyId || '';
                     const rec = records.find((r) => r.id === hid);
                     if (!rec) return;
                     this.instantDeleteImageFlow({ historyId: rec.id, record: rec, onChanged: () => this.afterHistoryMutated() });
@@ -1599,6 +1698,7 @@ export const wardrobeMethods = {
             currentCardKey: scope.currentKey,
             query: this.characterQuery,
             cardKey: scope.scope === 'current' ? scope.currentKey : '',
+            currentChatKey: (scope.scope === 'current' || ui.characterSourceFilter === 'current') ? getCurrentChatKey(scope.currentKey || undefined) : '',
         });
         if (!this.characters.length) {
             return `<div class="cps-inline-empty cps-empty-card cps-wardrobe-empty-single">
@@ -1632,9 +1732,12 @@ export const wardrobeMethods = {
         for (const o of this.outfits || []) {
             if (o.sourceCharacterId && recSets.has(o.sourceCharacterId)) recSets.get(o.sourceCharacterId).add(o.id);
         }
-        const records = this.historyRecords || [];
+        const currentChatKey = getCurrentChatKey(scope.currentKey || undefined);
+        const records = (this.characterGalleryScope !== 'all' && currentChatKey)
+            ? (this.historyRecords || []).filter((r) => r?.sourceChatKey === currentChatKey)
+            : (this.historyRecords || []);
         const historyStats = new Map();
-        const historyById = new Map();
+        const historyById = new Map((this.historyRecords || []).map((r) => [r?.id, r]));
         for (const record of records) {
             if (!record) continue;
             if (record.id) historyById.set(record.id, record);
@@ -1842,15 +1945,27 @@ export const wardrobeMethods = {
     },
 
     characterGalleryHtml(character) {
-        const records = this.historyRecordsForCharacter(character.id);
+        const galleryScope = this.characterGalleryScope || 'current';
+        const records = this.historyRecordsForCharacter(character.id, { scope: galleryScope });
+        const currentChatKey = getCurrentChatKey(this.currentStCardKey?.() || undefined);
+        const scopeBar = `<div class="cps-gallery-chat-scope-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin:0 0 8px;">
+            <div class="cps-gallery-chat-scope-seg" style="display:inline-flex;gap:4px;">
+                <button type="button" class="cps-btn cps-btn-xs ${galleryScope === 'current' ? 'cps-btn-primary' : 'cps-btn-ghost'}" data-action="char-gallery-chat-scope" data-value="current" aria-pressed="${galleryScope === 'current'}">当前对话</button>
+                <button type="button" class="cps-btn cps-btn-xs ${galleryScope === 'all' ? 'cps-btn-primary' : 'cps-btn-ghost'}" data-action="char-gallery-chat-scope" data-value="all" aria-pressed="${galleryScope === 'all'}">全部对话</button>
+            </div>
+            <button type="button" class="cps-btn cps-btn-xs cps-btn-ghost" data-action="char-gallery-clear-current-chat" data-id="${htmlValue(character.id)}"><i class="fa-solid fa-trash-can"></i>一键清空当前对话图片</button>
+        </div>`;
         if (!records.length) {
-            return '<div class="cps-inline-empty cps-inline-empty-sm"><i class="fa-solid fa-images"></i>这个角色还没有归类的生图。在页面底部快捷工作台生成，或从总历史里把旧图「归类到角色」。</div>';
+            const emptyMsg = galleryScope === 'current'
+                ? '当前对话下这个角色还没有归类的生图（切「全部对话」可查看历史对话存档）。'
+                : '这个角色还没有归类的生图。';
+            return `${scopeBar}<div class="cps-inline-empty cps-inline-empty-sm"><i class="fa-solid fa-images"></i>${emptyMsg}${currentChatKey ? '' : ''}</div>`;
         }
-        return `<div class="cps-role-gallery-grid">${records.map((record) => {
+        return `${scopeBar}<div class="cps-role-gallery-grid">${records.map((record) => {
             const image = record.images?.[0];
             const url = image ? this.trackUrl(image.thumbBlob || image.blob, this.wardrobeRenderUrls) : '';
             return `<div class="cps-role-gallery-item" data-history-id="${htmlValue(record.id)}" data-character-id="${htmlValue(character.id)}" data-cps-img-action="1" title="单击高清看图 · 长按/右键快捷修改">
-                <button type="button" class="cps-img-instant-del" data-cps-img-delete="1" title="极速删图（5秒内可撤销）" aria-label="删除此图"><i class="fa-solid fa-xmark"></i></button>
+                <button type="button" class="cps-img-instant-del" data-cps-img-delete="1" data-history-id="${htmlValue(record.id)}" title="极速删图（5秒内可撤销）" aria-label="删除此图"><i class="fa-solid fa-xmark"></i></button>
                 ${url ? `<img src="${htmlValue(url)}" alt="角色图库图片" loading="lazy">` : '<span class="cps-role-gallery-missing"><i class="fa-solid fa-image-slash"></i></span>'}
                 <span class="cps-role-gallery-meta">seed ${htmlValue(record.seed)}</span>
             </div>`;
@@ -1968,7 +2083,8 @@ export const wardrobeMethods = {
                                 <label class="cps-field"><span>所属角色卡</span><select id="cps-char-detail-bound-card" class="cps-input cps-select">${this.characterBoundCardOptionsHtml(character)}</select></label>
                                 <label class="cps-field cps-field-wide"><span>@触发别名（逗号分隔，支持英文带空格名）</span><input id="cps-char-detail-aliases" class="cps-input" type="text" value="${htmlValue((character.aliases || []).join(', '))}" placeholder="例如 采薇, Gu Caiwei, 大小姐"></label>
                                 <label class="cps-field cps-field-wide"><span>一句话简介</span><input id="cps-char-detail-summary" class="cps-input" type="text" value="${htmlValue(character.summary)}" placeholder="例如 雨夜车站里遇见的长发少女"></label>
-                                <label class="cps-field cps-field-wide"><span>外貌与身材（仅人物特征，严禁混入服装）</span><textarea id="cps-char-detail-appearance" class="cps-input" rows="4" placeholder="例如：银白色长直发，灰蓝色瞳孔，五官清冷，身材纤细高挑，肤色白皙。">${htmlValue(character.appearance)}</textarea></label>
+                                <label class="cps-field cps-field-wide"><span>外貌提示词（头面/五官/发质）</span><textarea id="cps-char-detail-appearance" class="cps-input" rows="4" placeholder="纯头面五官、眼褶眉睫、鼻唇、发质发色与肤质锚点（不含身材与服装）。">${htmlValue(character.appearance)}</textarea></label>
+                                <label class="cps-field cps-field-wide"><span>身材提示词（身高/体型/三围）</span><textarea id="cps-char-detail-body" class="cps-input" rows="3" placeholder="纯身高骨架体型、胸腰臀比例与四肢线条（不含头面与服装）。">${htmlValue(character.body || '')}</textarea>${character.dbZhBody ? `<span class="cps-meta">中文身材参考：${htmlValue(String(character.dbZhBody).slice(0, 140))}</span>` : ''}</label>
                                 ${zhRefHtml}
                             </div>
                             <div class="cps-detail-block cps-detail-bound-loras">
@@ -2981,7 +3097,7 @@ export const wardrobeMethods = {
                 return;
             }
             if (e.target.closest?.('[data-pce-gallery]')) {
-                const records = await getHistoryPage({ limit: 48, offset: 0 }).catch(() => []);
+                const records = await getHistoryPage({ limit: 2000, offset: 0 }).catch(() => []);
                 const withImg = records.filter((r) => r?.images?.[0]?.blob || r?.images?.[0]?.thumbBlob);
                 if (!withImg.length) {
                     toast('历史图库中还没有可选图片。', 'info');
@@ -4709,9 +4825,13 @@ export const wardrobeMethods = {
             btn.textContent = '转译中…';
         }
         try {
-            const eng = await this.translatePendingCharacterAppearance(characterId);
+            const resDual = await this.translatePendingCharacterAppearance(characterId, { returnDetails: true });
+            const eng = typeof resDual === 'string' ? resDual : resDual?.appearance;
+            const bdy = typeof resDual === 'object' ? (resDual?.body || '') : '';
             const textarea = this.root?.querySelector('#cps-char-detail-appearance');
             if (textarea && eng) textarea.value = eng;
+            const textareaB = this.root?.querySelector('#cps-char-detail-body');
+            if (textareaB && bdy) textareaB.value = bdy;
             toast('已从数据库中文外貌转译为英文，确认后点击「保存角色资料」。', 'success');
         } catch (err) {
             toast(err?.message || String(err), 'error');
@@ -4838,6 +4958,7 @@ export const wardrobeMethods = {
             style: normalizeCharacterStyle(this.root?.querySelector('#cps-char-detail-style')?.value),
             summary: String(this.root?.querySelector('#cps-char-detail-summary')?.value || '').trim(),
             appearance,
+            body: String(modalBody?.querySelector('#cps-char-detail-body')?.value || '').trim(),
             pendingZhAppearance: appearance ? '' : (character.pendingZhAppearance || ''),
             boundCardKey: boundCard.boundCardKey,
             boundCardName: boundCard.boundCardName,

@@ -13,6 +13,7 @@ import {
     normalizeDedupConfig,
     DEDUP_PRESET_THRESHOLDS,
 } from '../profileManager.js';
+import { getCurrentChatKey } from '../chatScope.js';
 import {
     getMeta,
     setMeta,
@@ -4410,6 +4411,8 @@ export const extractWizardMethods = {
                 raceCategory: rawChar.raceCategory || existing?.raceCategory || '',
                 style: state.style,
                 appearance,
+                body: String(rawChar.body || '').trim(),
+                sourceChatKey: sourceType === 'shujuku' ? (getCurrentChatKey(activeCard.cardKey || undefined) || '') : '',
                 summary: String(rawChar.summary || '').trim(),
                 sourceType,
                 sourceName,

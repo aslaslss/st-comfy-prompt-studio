@@ -1,3 +1,4 @@
+import { composeCharacterVisualPrompt } from './wardrobe.js';
 /**
  * @Keyword Auto-Expansion & High-Scale Indexed Matching Engine (v1.8.0)
  *
@@ -196,7 +197,7 @@ export function collectAtEntries({
     // 2. Characters (current card = priority 2, others = priority 3)
     for (const c of characters || []) {
         if (!c) continue;
-        const value = String(c.appearance || '').trim();
+        const value = composeCharacterVisualPrompt(c) || String(c.appearance || '').trim();
         const pendingZh = String(c.pendingZhAppearance || '').trim();
         if (!value && !pendingZh) continue;
         const missingAppearance = !value;

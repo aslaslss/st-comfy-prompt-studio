@@ -636,6 +636,7 @@ export const GENDER_HEADER_RE = /(性别|gender)/i;
 export const APPEARANCE_HEADER_RE = /(外貌特征|外貌描写|外貌描述|外貌|长相|容貌|相貌|体型|身材|体态|外观|样貌|形象特征|形象描述|形象|立绘描述|画风外貌|appearance)/i;
 export const CLOTHING_HEADER_RE = /(服装|穿着|衣着|服饰|衣服|穿搭|装扮)/;
 export const IMAGE_PROMPT_HEADER_RE = /(绘图提示词|绘图外貌提示词|外貌提示词|生图提示词|image_prompt|appearance_prompt)/i;
+export const BODY_PROMPT_HEADER_RE = /(身材提示词|体型提示词|body_prompt|figure_prompt)/i;
 export const SCENE_PROMPT_HEADER_RE = /(场景绘图词|场景提示词|scene_prompt)/i;
 export const OUTFIT_PROMPT_HEADER_RE = /(穿搭绘图词|服装绘图词|服装提示词|outfit_prompt)/i;
 export const DRAW_ASSET_TABLE_RE = /(绘图资产表|生图资产表|draw_assets|image_assets|hui_?tu_?zi_?chan_?biao)/i;
@@ -1079,9 +1080,11 @@ export function extractDirectDatabaseAssets(tables = []) {
             const genderRaw = pickField(obj, GENDER_HEADER_RE);
             const gender = normalizeGenderValue(genderRaw);
             const summary = pickField(obj, SUMMARY_HEADER_RE);
-            const zhAppearance = pickField(obj, APPEARANCE_HEADER_RE);
-            const zhClothing = pickField(obj, CLOTHING_HEADER_RE);
+            const objForZh = Object.fromEntries(Object.entries(obj).filter(([k]) => !IMAGE_PROMPT_HEADER_RE.test(k) && !BODY_PROMPT_HEADER_RE.test(k) && !SCENE_PROMPT_HEADER_RE.test(k) && !OUTFIT_PROMPT_HEADER_RE.test(k)));
+            const zhAppearance = pickField(objForZh, APPEARANCE_HEADER_RE);
+            const zhClothing = pickField(objForZh, CLOTHING_HEADER_RE);
             const imagePrompt = pickField(obj, IMAGE_PROMPT_HEADER_RE);
+            const bodyPrompt = pickField(obj, BODY_PROMPT_HEADER_RE);
             const prev = charMetaByName.get(key);
             if (prev) {
                 if (!prev.gender && gender) prev.gender = gender;
@@ -1089,6 +1092,7 @@ export function extractDirectDatabaseAssets(tables = []) {
                 if (!prev.zhAppearance && zhAppearance) prev.zhAppearance = zhAppearance;
                 if (!prev.zhClothing && zhClothing) prev.zhClothing = zhClothing;
                 if (!prev.imagePrompt && imagePrompt) prev.imagePrompt = imagePrompt;
+                if (!prev.bodyPrompt && bodyPrompt) prev.bodyPrompt = bodyPrompt;
             } else {
                 const entry = {
                     name: name.trim(),
@@ -1097,6 +1101,7 @@ export function extractDirectDatabaseAssets(tables = []) {
                     zhAppearance,
                     zhClothing,
                     imagePrompt,
+                    bodyPrompt,
                     sourceTable: tName,
                 };
                 charMetaByName.set(key, entry);
@@ -1112,16 +1117,20 @@ export function extractDirectDatabaseAssets(tables = []) {
     const directSceneSet = new Set();
     const directScenes = [];
 
-    const addDirectChar = ({ name, prompt, note = '', themeTag = '', gender = '', summary = '', sourceTable = '' }) => {
+    const addDirectChar = ({ name, prompt, bodyPrompt = '', note = '', themeTag = '', gender = '', summary = '', sourceTable = '' }) => {
         const cleanName = String(name || '').trim();
         const cleanPrompt = String(prompt || '').trim();
-        if (isInvalidPersonName(cleanName) || !cleanPrompt) return;
+        const cleanBody = String(bodyPrompt || '').trim();
+        if (isInvalidPersonName(cleanName) || (!cleanPrompt && !cleanBody)) return;
         const key = cleanName.toLowerCase();
         const meta = charMetaByName.get(key);
         const nsfw = nsfwByName.get(key);
+        const nsfwBodyText = nsfw?.nsfwBody || '';
         if (directCharMap.has(key)) {
             const prev = directCharMap.get(key);
             if (!prev.appearance && cleanPrompt) prev.appearance = cleanPrompt;
+            if (!prev.body && cleanBody) prev.body = cleanBody;
+            if (!prev.dbZhBody && nsfwBodyText) prev.dbZhBody = nsfwBodyText;
             if (!prev.themeTag && themeTag) prev.themeTag = String(themeTag).trim();
             if (!prev.gender && (gender || meta?.gender)) prev.gender = gender || meta?.gender || '';
             if (!prev.summary && (summary || note || meta?.summary)) prev.summary = summary || note || meta?.summary || '';
@@ -1132,10 +1141,12 @@ export function extractDirectDatabaseAssets(tables = []) {
             gender: gender || meta?.gender || '',
             summary: summary || meta?.summary || note || '',
             appearance: cleanPrompt,
+            body: cleanBody,
             themeTag: String(themeTag || '').trim(),
             zhAppearance: meta?.zhAppearance || '',
             zhClothing: meta?.zhClothing || '',
-            nsfwBody: nsfw?.nsfwBody || '',
+            nsfwBody: nsfwBodyText,
+            dbZhBody: nsfwBodyText,
             note: String(note || '').trim(),
             sourceTable: String(sourceTable || meta?.sourceTable || '绘图资产表'),
         };
@@ -1208,10 +1219,13 @@ export function extractDirectDatabaseAssets(tables = []) {
 
     // 4) Scan character tables with English 绘图提示词 column, 在场角色表 (穿搭绘图词), and 世界地图点 (场景绘图词)
     for (const meta of charMetaOrder) {
-        if (meta.imagePrompt && hasEnglishPromptSignal(meta.imagePrompt)) {
+        const hasEngApp = Boolean(meta.imagePrompt && hasEnglishPromptSignal(meta.imagePrompt));
+        const hasEngBody = Boolean(meta.bodyPrompt && hasEnglishPromptSignal(meta.bodyPrompt));
+        if (hasEngApp || hasEngBody) {
             addDirectChar({
                 name: meta.name,
-                prompt: meta.imagePrompt,
+                prompt: hasEngApp ? meta.imagePrompt : '',
+                bodyPrompt: hasEngBody ? meta.bodyPrompt : '',
                 gender: meta.gender,
                 summary: meta.summary,
                 sourceTable: meta.sourceTable,
@@ -1255,6 +1269,7 @@ export function extractDirectDatabaseAssets(tables = []) {
             zhAppearance: meta.zhAppearance,
             zhClothing: meta.zhClothing,
             nsfwBody: nsfw?.nsfwBody || '',
+            dbZhBody: nsfw?.nsfwBody || '',
             sourceTable: meta.sourceTable,
         });
     }

@@ -74,6 +74,37 @@ export async function uploadImageToSillyTavernDisk(blob, {
 }
 
 /**
+ * Best-effort delete of a SillyTavern disk image (non-blocking; never throws).
+ * @returns {Promise<{ ok: boolean, error?: string }>}
+ */
+export async function deleteImageFromSillyTavernDisk(diskPath, { fetchImpl = null } = {}) {
+    const target = String(diskPath || '').trim();
+    if (!target) return { ok: false, error: '空路径' };
+    // Only attempt ST user-image endpoint paths; never touch arbitrary external URLs
+    if (!/^(?:\/|\/user\/images\/|https?:\/\/[^/]+\/user\/images\/)/i.test(target)) {
+        return { ok: false, error: '非本地落盘路径，跳过' };
+    }
+    const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
+    if (!doFetch) return { ok: false, error: 'fetch 不可用' };
+    try {
+        const ctx = getSTContext();
+        const headers = {
+            'Content-Type': 'application/json',
+            ...(typeof ctx?.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : {}),
+        };
+        const res = await doFetch('/api/images/delete', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ path: target }),
+        }).catch(() => null);
+        if (res && res.ok) return { ok: true };
+        return { ok: false, error: res ? `HTTP ${res.status}` : '请求失败' };
+    } catch (error) {
+        return { ok: false, error: error?.message || String(error) };
+    }
+}
+
+/**
  * Resolves a usable Blob for any history / lightbox image item.
  * Priority: in-memory `blob` -> `fetch(diskPath || url || src)` -> `thumbBlob` fallback.
  */

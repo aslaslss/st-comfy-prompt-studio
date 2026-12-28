@@ -461,9 +461,9 @@ export const chatIllustrationMethods = {
                         onRegenerated: (res, info) => this.onChatIllustrationRegenerated(Number(mesId), item, res, info),
                     });
                 },
-                onDelete: (btn) => {
-                    const id = btn.dataset.illustId;
-                    const historyId = btn.dataset.historyId || '';
+                onDelete: (cardEl, _ev, delBtn) => {
+                    const id = delBtn?.dataset?.illustId || cardEl?.dataset?.illustId || '';
+                    const historyId = delBtn?.dataset?.historyId || cardEl?.dataset?.historyId || '';
                     this.instantDeleteImageFlow({
                         historyId,
                         chatMesId: Number(mesId),

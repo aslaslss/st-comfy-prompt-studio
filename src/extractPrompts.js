@@ -99,12 +99,13 @@ export function getExtractStyle(styleId) {
  * JSON output contract never changes.
  */
 export const MOSS_EXTRACTION_RULES = Object.freeze([
-    '【单短语无句号格式】characters[].appearance、outfits[].prompt、parts[].prompt 必须全部是「首字母小写开头（专有名词除外）、末尾不带任何句号或标点」的单条流畅英文名词短语；严禁拆成多个以 She is... / She has... / Her body is... 开头的独立句子，也不要使用分号或换行。',
-    '【外貌：去网文虚词转客观视觉词】characters[].appearance 控制在约 45~75 个英文词，统一以不定冠词主体开头（如 a slender teenage girl with ...），只写可见的五官、脸型、发质发色、瞳色、年龄感、身高体型、肤色等客观视觉特征；禁止提取性格、情绪、气质或行为能力词（严禁 vibrant、mischievous、affectionate、flexible、gracefully、cheerful、gentle 等）；把轻小说夸张修辞转成真实视觉英语（例如用 fair smooth skin 替代 translucent fair skin，用 soft creamy-blonde hair 替代 milk-blonde，用 full natural rosy lips 替代 plump rosy pout）。',
-    '【五官骨相 5 维防撞脸】characters[].appearance 必须逐项刻画：① 脸型与骨相轮廓；② 眼型、眼角、眼窝与眉形（严禁只写瞳色）；③ 鼻梁与鼻尖形态；④ 唇形与下颌；⑤ 泪痣 / 淡雀斑 / 酒窝 / 冷暖肤质等辨识锚点；严禁同批角色复读同一套万能脸模板。',
+    '【单短语无句号格式】characters[].appearance、characters[].body、outfits[].prompt、parts[].prompt 必须全部是「首字母小写开头（专有名词除外）、末尾不带任何句号或标点」的单条流畅英文短语；严禁拆成多个以 She is... / She has... / Her body is...（或 He is...）开头的独立句子，也不要使用分号或换行。',
+    '【列 A 外貌 appearance：纯头面与肤质】characters[].appearance 控制在约 30~50 个英文词，只写肉眼可见的头面五官（如 a slender teenage girl with ... 仅作开头示例，不带身材）、脸型骨相、眼型眼褶眉睫瞳色、鼻唇下颌、发质发色发型刘海与冷暖肤色肤质、痣/酒窝/雀斑锚点；严禁写入身高、体重、胸臀腰腿等任何身材描述（全部归入 characters[].body），严禁服装、饰品、背景、动作与性格虚词（严禁 vibrant、mischievous、affectionate、flexible、gracefully、cheerful、gentle 等）；把夸张修辞转成真实视觉英语（用 fair smooth skin 替代 translucent fair skin，用 soft creamy-blonde hair 替代 milk-blonde，用 full natural rosy lips 替代 plump rosy pout）。',
+    '【列 B 身材 body：纯躯干与比例】characters[].body 控制在约 15~30 个英文词，只写身高感与骨架体型（petite/tall/slender/hourglass/athletic build, narrow shoulders）、胸腰臀视觉比例与轮廓曲线、四肢比例线条与永久身体标记（锁骨、胎记/痣等）；严禁写入头面五官/发色发型、服装内衣、动作姿势、场景、画风词或临时生理/性行为状态。',
+    '【五官骨相 5 维防撞脸】characters[].appearance 必须逐项刻画：① 年龄感 + 脸型与骨相轮廓（鹅蛋脸/心形脸/下颌/颧骨）；② 眼型、眼褶（单/双/内双）、眼尾走势、睫毛与眉形 + 瞳色（严禁只写瞳色）；③ 鼻梁高度与鼻尖形态；④ 唇形薄厚与下颌线条；⑤ 发色发质长度刘海分缝 + 冷暖肤色肤质 + 泪痣/酒窝/淡雀斑等辨识锚点；严禁同批角色复读同一套万能脸模板。',
     '【服装：颜色 + 材质纹理 + 版型剪裁 + 关键结构细节】单件服装 outfits[].prompt / parts[].prompt 控制在约 10~25 个英文词，套装（category 为 set）约 20~45 个词；按「颜色 + 材质纹理 + 版型剪裁 + 关键结构细节（领口 / 袖型 / 衣长 / 系带 / 开衩 / 蕾丝边等）」顺序组织；严禁使用 luxurious、glamorous、elegant、delicate、stunning、sexy 等空泛评价词。',
     '【服装字段绝对纯净可双用】服装字段严禁出现人称代词、穿戴动词或人物身体词，绝对禁止 She wears、wearing、dressed in、a girl in、on her body 等写法；确保同一段服装描述既能直接拼接到人物外貌之后，又能直接用于生成无人物纯服装预览图。',
-    '【禁写画风 / 构图 / 人数 / 背景 / 光影】外貌与服装字段均严禁写入画风词（anime、realistic）、构图或人数词（solo、character sheet、multiple girls）、背景或光影词（white background、studio lighting、sunlight、bokeh）；同时禁用下划线（写 long black hair）和 (tag:1.2) 权重括号。',
+    '【禁写画风 / 构图 / 人数 / 背景 / 光影】外貌、身材与服装字段均严禁写入画风词（anime、realistic）、构图或人数词（solo、character sheet、multiple girls）、背景或光影词（white background、studio lighting、sunlight、bokeh）；同时禁用下划线（写 long black hair）和 (tag:1.2) 权重括号。',
     '【同角色同类服装去重合并】同一角色的 outfits 数组中，如果原文的泛称与具体称呼指向同一件衣服（例如「真丝睡袍」与「酒红真丝睡袍」），必须合并为信息最完整的一条（如 a wine-red silk robe with lace trim），只保留一条，不得拆成两条重复服装；只有确实是不同单品时才分别输出。',
 ]);
 
@@ -524,8 +525,10 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
             : '1. 宁缺毋滥，没读到就不管：如果输入文本中没有明确的人物外貌或服装信息，直接返回空数组或对应字段留空字符串，严禁自行脑补、推断或虚构。',
         ...((wantChar || wantOutfit || wantOutfitCombo || !explicitTypes)
             ? [
-                '2. 人衣严格分离：characters[].appearance 只记录五官、脸型、发型发色、瞳色、年龄感、身高体型、身材曲线、肤色与显著身体特征，严禁出现衣物词；服装字段（outfits[].prompt / outfitCombos[].prompt）只记录服装本身，严禁出现发色、瞳色、身材、年龄等人物身体词。',
-                '2b. 五官骨相 5 维防撞脸：characters[].appearance 控制在约 45~75 个英文词，必须逐项刻画：① 脸型与骨相轮廓；② 眼型、眼角、眼窝与眉形（严禁只写瞳色）；③ 鼻梁与鼻尖形态；④ 唇形与下颌；⑤ 泪痣 / 淡雀斑 / 酒窝 / 冷暖肤质等辨识锚点；严禁同批角色复读同一套万能脸模板。',
+                '2. 人衣严格分离 + 双列分离：characters[].appearance 只记录纯头面五官、脸型骨相、发型发色刘海、眼褶眉睫瞳色与冷暖肤质锚点（约 30~50 词），严禁写入任何身高/体重/胸臀腰腿身材词；characters[].body 只记录纯身高骨架体型、胸腰臀比例曲线、四肢比例与永久身体标记（约 15~30 词），严禁头面五官/发色与服装；服装字段（outfits[].prompt / outfitCombos[].prompt）只记录服装本身，严禁发色、瞳色、身材、年龄词。格式要求：首字母小写开头、末尾无句号的单条英文短语，禁 She is / She has / He is 多句、禁分号换行与画风/背景/动作/构图人数词。',
+                '2b. 外貌 5 维脸部骨相防撞脸（appearance）：必须逐项刻画：① 年龄感 + 脸型与骨相轮廓（鹅蛋脸/心形脸/微圆下颌/高颧骨）；② 眼型、眼褶（单眼皮/双眼皮/内双）、眼尾走势、睫毛与眉形 + 瞳色（严禁只写瞳色）；③ 鼻梁高度与鼻尖形态；④ 唇形薄厚与下颌线条；⑤ 发色、发质、长度、刘海分缝 + 冷暖肤色肤质 + 泪痣/酒窝/淡雀斑等锚点；严禁同批角色复读同一套万能脸。',
+
+                '2c. 身材 3 维比例（body，字段名固定为 characters[].body）：必须包含 ① 身高感与整体骨架体型（petite / tall / slender / hourglass / athletic build, narrow shoulders）；② 胸腰臀视觉比例与轮廓曲线；③ 四肢比例线条与永久性身体标记（锁骨线条、胎记/痣等）。body 字段独立于 appearance 输出，严禁把身材塞进 appearance 或把五官发色塞进 body。',
                 '3. 套装归属明确：人物自带的整套穿搭生成 category 为 "set" 的服装，并填写 sourceCharacterName（与角色名一致）；只描述单件且未要求拆分时归入对应部位分类。',
                 splitSetParts
                     ? '4. 用户已开启「拆分套装为散件」：对每个套装，除 category 为 "set" 的主记录外，再把原文明确写出的单件拆到 parts 数组；parts[].category 只能是 top / bottom / dress / outerwear / underwear / footwear / accessory / nsfw。'
@@ -572,14 +575,14 @@ export function buildExtractSystemPrompt({ style = 'moss', splitSetParts = false
         '## 输出格式（严格 JSON，不要 markdown 代码块，不要任何解释）',
         explicitTypes
             ? `{${[
-                wantChar ? '"characters":[{"name":"角色名","gender":"female","raceCategory":"east_asian|western|mixed_exotic|kemonomimi|monster_nonhuman|fantasy_elf|cyber_mecha|other","summary":"一句话介绍","appearance":"仅外貌与身材（45~75 英文词，含五官骨相 5 维）","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}]' : '"characters":[]',
+                wantChar ? '"characters":[{"name":"角色名","gender":"female","raceCategory":"east_asian|western|mixed_exotic|kemonomimi|monster_nonhuman|fantasy_elf|cyber_mecha|other","summary":"一句话介绍","appearance":"纯头面五官发质与肤质（30~50 英文词，含 5 维脸部骨相，不含身材）","body":"纯身材体型比例（15~30 英文词，严禁头面五官）","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}]' : '"characters":[]',
                 wantOutfit ? '"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfits":[]',
                 wantOutfitCombo ? '"outfitCombos":[{"name":"服装搭配名","style":"moss","category":"' + OUTFIT_COMBO_CAT_IDS[0] + '","aliases":["简短别名"],"prompt":"完整纯服装提示词","sourceCharacterName":"","matchedOutfitId":""}]' : '"outfitCombos":[]',
                 wantScene ? '"scenes":[{"name":"场景名","category":"' + SCENE_CAT_IDS.join('|') + '","aliases":["简短别名"],"prompt":"完整场景英文提示词"}]' : '"scenes":[]',
                 wantAction ? '"actions":[{"name":"动作名","category":"' + POSE_CAT_IDS.join('|') + '","actorScope":"solo|multi","aliases":["简短别名"],"prompt":"表情与动作英文提示词"}]' : '"actions":[]',
                 wantFullCombo ? '"fullCombos":[{"name":"完整搭配名","style":"moss","aliases":["简短别名"],"outfit":"纯服装英文","pose":"表情动作英文","scene":"场景环境光影英文","connectorOutfit":", wearing ","connectorScene":", "}]' : '"fullCombos":[]',
             ].join(',')}}`
-            : '{"characters":[{"name":"角色名","gender":"female","raceCategory":"east_asian|western|mixed_exotic|kemonomimi|monster_nonhuman|fantasy_elf|cyber_mecha|other","summary":"一句话介绍","appearance":"仅外貌与身材（45~75 英文词，含五官骨相 5 维）","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
+            : '{"characters":[{"name":"角色名","gender":"female","raceCategory":"east_asian|western|mixed_exotic|kemonomimi|monster_nonhuman|fantasy_elf|cyber_mecha|other","summary":"一句话介绍","appearance":"纯头面五官发质与肤质（30~50 英文词，含 5 维脸部骨相，不含身材）","body":"纯身材体型比例（15~30 英文词，严禁头面五官）","outfits":[{"name":"服装名","category":"set","prompt":"服装描述","sourceCharacterName":"角色名","matchedOutfitId":"","parts":' + (splitSetParts ? '[{"name":"散件名","category":"top","prompt":"散件描述","matchedOutfitId":""}]' : '[]') + '}]}],"outfits":[{"name":"独立服装名","category":"top","prompt":"服装描述","sourceCharacterName":"","matchedOutfitId":""}]}',
         '',
         explicitTypes
             ? `如果没有任何可提取内容，返回 ${JSON.stringify(Object.fromEntries(['characters', 'outfits', 'outfitCombos', 'scenes', 'actions', 'fullCombos'].map((key) => [key, []])))}。`
@@ -785,6 +788,7 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         if (!raw || typeof raw !== 'object') return null;
         const name = cleanText(raw.name || raw.character || raw.characterName || '');
         const appearance = cleanText(raw.appearance || raw.looks || raw.appearance_description || '');
+        const body = cleanText(raw.body || raw.bodyPrompt || raw.body_prompt || raw.figure || '');
         const summary = cleanText(raw.summary || raw.intro || raw.description || '');
         const gender = normalizeGender(raw.gender || 'other');
         const rawRace = cleanText(raw.raceCategory || raw.race_category || '').toLowerCase();
@@ -794,13 +798,14 @@ export function normalizeExtractionResult(data, { mode = 'both', types = null } 
         const dedupSig = normalizeDedupSig('character', raw.dedupSig || raw.dedup_sig);
         const sourceTags = normalizeSourceTags(raw.sourceTags || raw.source_tags || raw.usedTags || raw.used_tags);
         const comboNote = normalizeComboNote(raw.comboNote || raw.combo_note);
-        if (!name && !appearance && !outfits.length) return null;
+        if (!name && !appearance && !body && !outfits.length) return null;
         return {
             name: name || '未命名角色',
             gender,
             raceCategory,
             summary,
             appearance,
+            body,
             outfits,
             ...(closestExistingId ? { closestExistingId } : {}),
             ...(dedupSig ? { dedupSig } : {}),

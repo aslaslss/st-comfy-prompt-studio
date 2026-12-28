@@ -35,6 +35,7 @@ import {
     makeId,
 } from './profileManager.js';
 import { TASK_PRIORITY } from './comfyApi.js';
+import { getCurrentChatKey } from './chatScope.js';
 import {
     getCharacters,
     saveCharacter,
@@ -53,10 +54,12 @@ import {
     getHistory,
     getHistoryPage,
     getHistoryById,
+    deleteHistory,
 } from './db.js';
-import { resolveImageBlob } from './diskStorage.js';
+import { resolveImageBlob, deleteImageFromSillyTavernDisk } from './diskStorage.js';
 import {
     normalizeCharacter,
+    composeCharacterVisualPrompt,
     normalizeCharacterRace,
     inferCharacterRace,
     normalizeOutfit,
@@ -221,21 +224,26 @@ function collectNameKeys(record) {
     return keys;
 }
 
-function findCharacterRecord(characters, name, cardKey, { cardOnly = false } = {}) {
+function findCharacterRecord(characters, name, cardKey, { cardOnly = false, currentChatKey } = {}) {
     const needle = normKey(name);
     if (!needle) return null;
     const list = Array.isArray(characters) ? characters : [];
-    // 1. Bound to current card + name/alias match
+    const ck = (currentChatKey !== undefined && currentChatKey !== null && currentChatKey !== '')
+        ? String(currentChatKey)
+        : (getCurrentChatKey(cardKey || undefined) || '');
+    // Prefer current-chat records: shujuku characters from other conversations must not be read by interop.
+    const chatScopeOk = (c) => !ck || c?.sourceType !== 'shujuku' || String(c?.sourceChatKey || '') === ck;
+    // 1. Bound to current card + current chat scope + name/alias match
     if (cardKey) {
-        const cardHit = list.find((c) => c?.boundCardKey === cardKey && collectNameKeys(c).has(needle));
+        const cardHit = list.find((c) => c?.boundCardKey === cardKey && chatScopeOk(c) && collectNameKeys(c).has(needle));
         if (cardHit) return cardHit;
     }
     // 2. Unbound global character + name/alias match (includes global Tag characters)
-    const unboundHit = list.find((c) => !c?.boundCardKey && collectNameKeys(c).has(needle));
+    const unboundHit = list.find((c) => !c?.boundCardKey && chatScopeOk(c) && collectNameKeys(c).has(needle));
     if (unboundHit) return unboundHit;
     // 3. Any card fallback (unless cardOnly)
     if (!cardOnly) {
-        return list.find((c) => collectNameKeys(c).has(needle)) || null;
+        return list.find((c) => chatScopeOk(c) && collectNameKeys(c).has(needle)) || null;
     }
     return null;
 }
@@ -563,6 +571,11 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     style: String(rec?.style || entry.style || ''),
                     category: String(rec?.category || entry.category || ''),
                     boundCardKey,
+                    ...(kind === 'character' ? {
+                        appearance: String(rec?.appearance || ''),
+                        body: String(rec?.body || ''),
+                        visualPrompt: composeCharacterVisualPrompt(rec),
+                    } : {}),
                     hasCover: hasCoverBlob(rec),
                     hasBoundLoras: Boolean(kind === 'character' && Array.isArray(rec?.boundLoras) && rec.boundLoras.length > 0),
                     snippet: String(entry.value || '').slice(0, 140),
@@ -967,6 +980,85 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             return await blobToDataUrl(blob);
         },
 
+        /**
+         * One-way sync delete from companion statusbar: delete matching Comfy history records,
+         * clear referencing character/outfit covers, best-effort disk file cleanup and refresh UI.
+         */
+        async deleteHistoryImage({ historyId = '', characterName = '', seed = null, diskPath = '', silent = true } = {}) {
+            const app = await readyApp();
+            const hid = String(historyId || '').trim();
+            let targets = [];
+            if (hid) {
+                const rec = await getHistoryById(hid).catch(() => null);
+                if (rec) targets = [rec];
+            }
+            if (!targets.length && characterName && seed !== null && seed !== undefined && Number.isFinite(Number(seed))) {
+                // Safe fallback: same character + exact seed, ONLY delete when uniquely matched
+                const chars = (app.characters?.length ? app.characters : await getCharacters().catch(() => [])) || [];
+                const cName = String(characterName || '').trim();
+                const charRec = findCharacterRecord(chars, cName, app.currentStCardKey?.() || '', { cardOnly: false })
+                    || chars.find((c) => String(c?.name || '').trim() === cName);
+                if (charRec) {
+                    const allHistory = await getHistory().catch(() => []);
+                    const matches = (allHistory || []).filter((r) =>
+                        Number(r?.seed) === Number(seed)
+                        && Array.isArray(r?.characterIds)
+                        && r.characterIds.map(String).includes(String(charRec.id))
+                    );
+                    if (matches.length === 1) targets = matches;
+                }
+            }
+            if (!targets.length) {
+                return { ok: true, deletedCount: 0, historyId: '' };
+            }
+            const deletedIds = new Set();
+            const diskPaths = new Set();
+            const cleanDp = String(diskPath || '').trim();
+            if (cleanDp) diskPaths.add(cleanDp);
+            for (const rec of targets) {
+                const rid = String(rec?.id || '').trim();
+                if (!rid) continue;
+                for (const im of (rec.images || [])) {
+                    const dp = String(im?.diskPath || '').trim();
+                    if (dp) diskPaths.add(dp);
+                }
+                await deleteHistory(rid).catch(() => {});
+                deletedIds.add(rid);
+            }
+            // Clear cover references on characters and outfits
+            const charsAll = await getCharacters().catch(() => []);
+            for (const c of charsAll || []) {
+                if (c?.coverHistoryId && deletedIds.has(String(c.coverHistoryId))) {
+                    await saveCharacter(normalizeCharacter({ ...c, coverBlob: null, coverThumbBlob: null, coverHistoryId: '' })).catch(() => {});
+                }
+            }
+            const outsAll = await getOutfits().catch(() => []);
+            for (const o of outsAll || []) {
+                if (o?.previewHistoryId && deletedIds.has(String(o.previewHistoryId))) {
+                    await saveOutfit(normalizeOutfit({ ...o, previewBlob: null, previewThumbBlob: null, previewHistoryId: '' })).catch(() => {});
+                }
+            }
+            // Best-effort disk deletion (non-blocking)
+            for (const dp of diskPaths) {
+                await deleteImageFromSillyTavernDisk(dp).catch(() => {});
+            }
+            const nDeleted = deletedIds.size;
+            app.historyRecords = (app.historyRecords || []).filter((r) => !deletedIds.has(String(r?.id)));
+            app.historyCount = Math.max(0, (Number(app.historyCount) || deletedIds.size) - nDeleted);
+            app.updateStorageCountsUI?.();
+            await app.refreshHistoryCache?.().catch(() => {});
+            await app.reloadWardrobeData?.().catch(() => {});
+            if (app.uiState?.().activeTab === 'wardrobe') app.renderWardrobe?.();
+            try { window.dispatchEvent(new CustomEvent('cps:history-changed', { detail: { deletedIds: [...deletedIds] } })); } catch { /* ignore */ }
+            if (!silent) {
+                try {
+                    const { toast } = await import('./uiKit.js');
+                    toast(`已同步删除 ${nDeleted} 张图片。`, 'info');
+                } catch { /* ignore */ }
+            }
+            return { ok: true, deletedCount: nDeleted, historyId: hid || String(targets[0]?.id || '') };
+        },
+
         /* 4. External Image Ingestion */
 
         async ingestExternalImage({
@@ -1135,6 +1227,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                         existing.name || name,
                     );
                     const incomingAppearance = String(input.appearance || '').trim();
+                    const incomingBody = String(input.body || input.bodyPrompt || '').trim();
                     const keepExistingAppearance = Boolean(String(existing.appearance || '').trim());
                     let nextAppearance = incomingAppearance && (!keepExistingAppearance || options.overwriteAppearance === true)
                         ? incomingAppearance
@@ -1167,8 +1260,14 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     const nextBoundCardKey = keepUnboundTag ? '' : (existing.boundCardKey || cardKey);
                     const nextBoundCardName = keepUnboundTag ? '' : (existing.boundCardName || (nextBoundCardKey ? cardName : ''));
 
+                    const overwriteBodyAllowed = options.overwriteBody === true || options.overwriteAppearance === true;
+                    const nextBody = incomingBody && (!String(existing.body || '').trim() || overwriteBodyAllowed)
+                        ? incomingBody
+                        : String(existing.body || '').trim();
                     const updated = normalizeCharacter({
                         ...existing,
+                        body: nextBody,
+                        dbZhBody: String(input.dbZhBody || existing.dbZhBody || '').trim(),
                         aliases: mergedAliases,
                         gender: (existing.gender && existing.gender !== 'other') ? existing.gender : (input.gender || existing.gender || 'other'),
                         raceCategory: nextRaceCategory,
@@ -1214,6 +1313,8 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     }),
                     style: input.style || (typeof app.directorStyle === 'function' ? app.directorStyle() : 'moss'),
                     appearance: createdAppearance,
+                    body: String(input.body || input.bodyPrompt || '').trim(),
+                    dbZhBody: String(input.dbZhBody || '').trim(),
                     dbZhAppearance: createdMergedZh?.dbZhAppearance || '',
                     pendingZhAppearance: createdMergedZh?.pendingZhAppearance || '',
                     pendingZhClothing: incomingPendingZhClothing,
@@ -1546,6 +1647,20 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             return { ok: true, action: 'created', id: created.id, pose: created };
         },
 
+        getCharacterAppearanceSync(name, { includeBody = true } = {}) {
+            const app = peekApp();
+            const rec = findCharacterRecord(app?.characters || [], String(name || '').trim(), app?.currentStCardKey?.() || '', { cardOnly: false });
+            if (!rec) return null;
+            const appOnly = String(rec.appearance || '').trim();
+            const bodyOnly = String(rec.body || '').trim();
+            return {
+                appearance: appOnly,
+                body: bodyOnly,
+                visualPrompt: composeCharacterVisualPrompt(rec, { includeBody }),
+                prompt: composeCharacterVisualPrompt(rec, { includeBody: true }),
+            };
+        },
+
         async getCharacterByName(name, { cardOnly = true, includeCover = false } = {}) {
             const app = await ensureDataReady();
             const cardKey = app.currentStCardKey?.() || '';
@@ -1575,6 +1690,9 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 worldTheme: String(rec.worldTheme || 'other'),
                 style: String(rec.style || ''),
                 appearance: String(rec.appearance || ''),
+                body: String(rec.body || ''),
+                visualPrompt: composeCharacterVisualPrompt(rec),
+                dbZhBody: String(rec.dbZhBody || ''),
                 pendingZhAppearance: String(rec.pendingZhAppearance || ''),
                 pendingZhClothing: String(rec.pendingZhClothing || ''),
                 summary: String(rec.summary || ''),
