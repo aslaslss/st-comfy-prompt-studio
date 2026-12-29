@@ -34,6 +34,7 @@ import {
     loadShujukuTables,
     extractDirectDatabaseAssets,
     isCharacterInfoTable,
+    isProtagonistTable,
     DRAW_ASSET_TABLE_RE,
     NAME_HEADER_RE,
     IMAGE_PROMPT_HEADER_RE,
@@ -679,7 +680,7 @@ export const dbAssetSyncMethods = {
             const tableSignature = computeDbTableSignature(tables);
             this.dbSyncHasDirectAppearanceCol = Boolean(extracted.hasDirectAppearanceCol);
             this.dbSyncHasDrawAssetTable = Boolean(extracted.hasDrawAssetTable);
-            const characterTableCount = (tables || []).filter((t) => isCharacterInfoTable(t)).length;
+            const characterTableCount = (tables || []).filter((t) => isCharacterInfoTable(t) && !isProtagonistTable(t)).length;
             const recognizedCharacters = extracted.directCharacters.length + extracted.zhSkeletonCharacters.length;
 
             let chars = [];
@@ -1073,7 +1074,7 @@ export const dbAssetSyncMethods = {
                     const rowsText = pendingList.map((c, idx) => (
                         `${idx + 1}. 姓名：${c.name}\n性别：${c.gender || '未知'}\n中文外貌与身材：${c.pendingZhAppearance}\n简介：${c.summary || '无'}`
                     )).join('\n\n');
-                    const userPrompt = `请将以下角色的中文外貌与身材描述严格拆分为英文双字段输出（appearance：纯头面五官、发质与肤质含 5 维脸部骨相约 30~50 词；body：纯身高体型与胸腰臀比例约 15~30 词；严禁互相混写与服装词，严格按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n${rowsText}`;
+                    const userPrompt = `请将以下角色的中文外貌与身材描述严格拆分为英文双字段输出（appearance：流畅自然的英文头面外貌短语，只写永久性脸型、发型发色、瞳色、眉睫、肤色肤质与资料明确提到的永久标记，约 30~50 词，严禁身材与服装；body：流畅自然的英文身材短语，只写体格体型、身高体重印象、肩宽、胸腰臀腿比例与资料明确提到的永久身体标记，约 15~30 词，严禁头面与服装；严禁互相混写、严禁中文/下划线/权重语法、严禁凭空发明资料未提的痣/疤痕/纹身，严格按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n${rowsText}`;
                     stats.llmCalls += 1;
                     const routeCfg = resolveFeatureAiRoute('extractWardrobe').config;
                     const rawReply = typeof llmOverride === 'function'
@@ -1214,7 +1215,7 @@ export const dbAssetSyncMethods = {
         }
         const style = this.resolveDbSyncStyle();
         const systemPrompt = buildExtractSystemPrompt({ style, types: ['character'] });
-        const userPrompt = `请将以下角色的中文描述严格拆分为英文双字段（appearance 纯头面 5 维脸部骨相与肤质，body 纯身材体型比例；严禁混写与服装词，按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${zhSource}\n简介：${target.summary || '无'}`;
+        const userPrompt = `请将以下角色的中文描述严格拆分为英文双字段（appearance 为流畅自然的英文头面外貌短语，只写脸型、发型发色、瞳色、眉睫、肤色肤质与资料明确提到的永久标记；body 为流畅自然的英文身材短语，只写体格体型、身高体重印象、胸腰臀腿比例与资料明确提到的永久身体标记；严禁混写、中文/下划线/权重语法与服装词，严禁凭空发明资料未提的痣/疤痕/纹身，按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${zhSource}\n简介：${target.summary || '无'}`;
         const routeCfg = resolveFeatureAiRoute('extractWardrobe').config;
         const rawReply = typeof llmOverride === 'function'
             ? await llmOverride({ systemPrompt, userPrompt, style, target })
@@ -1239,9 +1240,9 @@ export const dbAssetSyncMethods = {
     },
 
     /**
-     * Safely writes a character's English `appearance` back to Shujuku's character table
-     * (`主角信息表` / `恋爱对象表` / `重要角色表`) `外貌提示词` column first, falling back to
-     * legacy `绘图资产表` if present. Swallows errors so UI save is never blocked.
+     * Safely writes a character's English `appearance` back to Shujuku's NPC character tables
+     * (`恋爱对象表` / `重要角色表`, skipping `主角信息表` to avoid same-name protagonist duplicates)
+     * `外貌提示词` column first. Swallows errors so UI save is never blocked.
      */
     async writeBackCharacterToDatabase(name, { win = globalThis } = {}) {
         try {
@@ -1264,9 +1265,9 @@ export const dbAssetSyncMethods = {
             const loaded = await loadShujukuTables({ win });
             if (!loaded.ok || !loaded.tables.length) return { ok: false, reason: 'no-tables' };
 
-            // 1) Prefer character info tables carrying an `外貌提示词` / `appearance_prompt` column
+            // 1) Prefer NPC character info tables carrying an `外貌提示词` / `appearance_prompt` column; never write protagonist sheet
             for (const charTable of loaded.tables) {
-                if (!isCharacterInfoTable(charTable)) continue;
+                if (!isCharacterInfoTable(charTable) || isProtagonistTable(charTable)) continue;
                 const headers = Array.isArray(charTable.headers) ? charTable.headers : [];
                 const nameIdx = headers.findIndex((h) => NAME_HEADER_RE.test(String(h || '')));
                 const promptIdx = headers.findIndex((h) => IMAGE_PROMPT_HEADER_RE.test(String(h || '')));
@@ -1295,7 +1296,7 @@ export const dbAssetSyncMethods = {
                     return { ok: false, reason: 'write-api-unavailable' };
                 }
                 if (promptIdx < 0) continue;
-                // Single 外貌提示词 column table (e.g. 主角信息表): safely merge appearance + body
+                // Legacy single 外貌提示词 column NPC table: safely merge appearance + body
                 if (typeof api.updateCell === 'function') {
                     await api.updateCell(tableName, existingIdx + 1, headers[promptIdx], mergedSingle || appText);
                     return { ok: true, action: 'updated', tableId: charTable.id, tableName };

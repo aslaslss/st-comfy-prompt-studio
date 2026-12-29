@@ -875,8 +875,15 @@ export function filterColumnsForExtraction(table, { excludeLongText = true, colu
     return headers.filter((header) => resolveColumnState(table, header, { excludeLongText, columnOverrides }).kept);
 }
 
-const DIRECT_CHAR_TABLE_RE = /(主角|恋爱对象|攻略对象|后宫|重要角色|人物信息|角色信息|角色档案|人物档案|人物设定|角色设定|人物列表|角色列表|登场角色|已登场|伙伴|队友|同伴|成员|配角|花名册|名册|通讯录|NPC|人物表|角色表|女角|男角)/i;
+const PROTAGONIST_TABLE_RE = /(主角信息表|主角表|主角信息|sheet_zhu_jue_xin_xi_biao|sheet_protagonist|zhujuexinxibiao)/i;
+const DIRECT_CHAR_TABLE_RE = /(恋爱对象|攻略对象|后宫|重要角色|人物信息|角色信息|角色档案|人物档案|人物设定|角色设定|人物列表|角色列表|登场角色|已登场|伙伴|队友|同伴|成员|配角|花名册|名册|通讯录|NPC|人物表|角色表|女角|男角)/i;
 const DIRECT_NSFW_TABLE_RE = /(nsfw|性癖|亲密|身体信息)/i;
+/** Returns true when a table name / id / uid refers to the protagonist sheet (never synced as an NPC character table). */
+export function isProtagonistTable(tableOrName) {
+    if (typeof tableOrName === 'string') return PROTAGONIST_TABLE_RE.test(tableOrName);
+    if (!tableOrName || typeof tableOrName !== 'object') return false;
+    return [tableOrName.name, tableOrName.id, tableOrName.uid].some((v) => PROTAGONIST_TABLE_RE.test(String(v || '')));
+}
 const SUMMARY_HEADER_RE = /(一句话介绍|介绍|简介|身份|职业|定位|性格|备注|关系|称呼)/;
 const INVALID_PERSON_NAME_RE = /^(无|暂无|未填写|待补充|待定|未知|空|none|null|n\/a|-+|—+)$/i;
 
@@ -921,6 +928,7 @@ export function extractDirectDatabaseCharacters(tables = []) {
     const order = [];
     for (const table of list) {
         const tName = String(table?.name || '');
+        if (isProtagonistTable(table)) continue;
         if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) continue;
         if (!isCharacterInfoTable(table)) continue;
         for (let rowIndex = 0; rowIndex < tableRowCount(table); rowIndex += 1) {
@@ -983,6 +991,7 @@ const NSFW_BODY_HEADER_RE = /(身高|体重|三围|罩杯|身材|特异性征)/;
  */
 export function isCharacterInfoTable(table) {
     if (!table || typeof table !== 'object') return false;
+    if (isProtagonistTable(table)) return false;
     const tName = String(table.name || '');
     const tId = String(table.id || '');
     if (DRAW_ASSET_TABLE_RE.test(tName) || DRAW_ASSET_TABLE_RE.test(tId)) return false;
@@ -1067,6 +1076,7 @@ export function extractDirectDatabaseAssets(tables = []) {
     const charMetaOrder = [];
     for (const table of list) {
         const tName = String(table?.name || '');
+        if (isProtagonistTable(table)) continue;
         if (DIRECT_NSFW_TABLE_RE.test(tName) && !DIRECT_CHAR_TABLE_RE.test(tName)) continue;
         if (!isCharacterInfoTable(table)) continue;
         if (Array.isArray(table?.headers) && table.headers.some((h) => IMAGE_PROMPT_HEADER_RE.test(String(h || '')))) {

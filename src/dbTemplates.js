@@ -14,7 +14,7 @@ export const BUILTIN_DB_TEMPLATES = Object.freeze([
         presetName: 'Comfy联运·默认精简版(8表·外貌直读)',
         filename: 'TavernDB_默认模板_外貌联运版_8表.json',
         tableCount: 8,
-        desc: '精简 8 表零独立资产表：内置「外貌提示词」与「身材提示词」双列（「重要角色表」双列分写外貌与身材，「主角信息表」为「外貌提示词」单列），供 ComfyUI 0-AI 直读，服装与场景按需由工作台管理。',
+        desc: '精简 8 表零独立资产表：内置「外貌提示词」与「身材提示词」双列（「重要角色表」双列分写外貌与身材；「主角信息表」不写入绘图提示词，避免同名主角跨卡重复入库），供 ComfyUI 0-AI 直读，服装与场景按需由工作台管理。',
     },
     {
         id: 'statusbar-full',
@@ -22,7 +22,7 @@ export const BUILTIN_DB_TEMPLATES = Object.freeze([
         presetName: 'Comfy联运·状态栏完整版(19表·外貌直读)',
         filename: 'TavernDB_瑟瑟状态栏完整版_外貌联运加固版_19表.json',
         tableCount: 19,
-        desc: '19 表零独立资产表：内置「外貌提示词」与「身材提示词」双列（「恋爱对象表」双列分写外貌与身材，「主角信息表」为「外貌提示词」单列），供 ComfyUI 0-AI 直读，与色色灵感状态栏 & 瑟瑟小手机无缝联动。',
+        desc: '19 表零独立资产表：内置「外貌提示词」与「身材提示词」双列（「恋爱对象表」双列分写外貌与身材；「主角信息表」不写入绘图提示词，避免同名主角跨卡重复入库），供 ComfyUI 0-AI 直读，与色色灵感状态栏 & 瑟瑟小手机无缝联动。',
     },
 ]);
 

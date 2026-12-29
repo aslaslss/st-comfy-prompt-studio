@@ -124,7 +124,7 @@ export function openPromptHubModal(app, options = {}) {
 
     const overlay = document.createElement('div');
     overlay.id = 'cps-prompt-hub-overlay';
-    overlay.className = 'cps-dialog-overlay cps-prompt-hub-overlay';
+    overlay.className = 'cps-dialog-overlay cps-prompt-hub-overlay is-ready';
     overlay.setAttribute('role', 'presentation');
     overlay.innerHTML = `
         <div class="cps-prompt-hub-card" role="dialog" aria-modal="true" aria-label="三端提示词审查中心">
@@ -612,6 +612,7 @@ function ensureGlobalPromptHubDelegation() {
 }
 
 export function promptHubSettingsSectionHtml() {
+    ensureGlobalPromptHubDelegation();
     const self = this;
     return self.settingsSection(
         'prompt-hub',
@@ -657,3 +658,11 @@ export const promptHubModalMethods = {
         return refreshPromptHubCardSummaries();
     },
 };
+
+// Cold-start safety: bind delegated settings-card actions as soon as the module
+// is evaluated in a browser, so card buttons work before the modal is ever opened.
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    try {
+        ensureGlobalPromptHubDelegation();
+    } catch {}
+}
