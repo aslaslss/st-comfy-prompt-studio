@@ -48,7 +48,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 2
+      "groupId": 1
     },
     "exportConfig": {
       "enabled": false,
@@ -91,7 +91,7 @@
     "uid": "sheet_lian_ai_dui_xiang_biao",
     "name": "恋爱对象表",
     "sourceData": {
-      "note": "记录对主角有恋爱关系或潜在恋爱关系（包括性关系）的角色。\n\n【列定义】\n- 列1: 姓名 name（全表唯一）\n- 列2: 性别 gender\n- 列3: 生日 birthday （格式必须为YYYY-MM-DD，如2006-05-01，公历。新角色首次入表时，结合角色设定与正文已知信息（年龄、星座、生辰、纪念日等）推断一个合理的出生日期填写）\n- 列4: 一句话介绍 brief_intro（≤30字）\n- 列5: 外貌特征 appearance（80字以上，脸头身体等各个部位的特征，主要是头面部特征，必须包括肤色、发型、发色、瞳色这几项，没有明确说明项可通过合理推断得出，尽可能地详细，不记录衣着饰品。）\n- 列6: 身份 identity_text（≤40字）\n- 列7: 语言风格和口癖 speech_style（记录角色说话的语言习惯与风格，如措辞习惯、句式、常用口头禅、语气节奏，帮助 AI 稳定模仿角色口吻）\n- 列8: 对主角态度 attitude_to_protagonist （该角色与主角的关系和态度详情列，固定两段格式“关系：XX；态度：YY”——“关系”段=与主角的关系类型简短词，如 恋人/挚友/宿敌/师徒/竞争对手/单恋/前恋人，≤12字；“态度”段=对主角的看法和情感态度，为长期性稳定态度，不记录临时情绪，不体现具体事件和当前状态，≤60字。两段顺序固定、用分号分隔，态度段内不再使用分号；更新时保持两段格式。示例：关系：恋人；态度：好像不讨厌待在一起，但也说不好是习惯还是别的。）\n- 列9: 过往经历 past_experience（记录角色出场前背景，以及此后影响其后续行为的事件要点：性格展现、关系变化、承诺、冲突与里程碑；不写纪要表已覆盖的事件流水账。≤1000字。未达1000字时只能在末尾追加一两句简述本次新经历（若为不连续的新经历则以绝对时间开头（比如X月X日）），严禁改写、删减或覆盖已有内容；超1000字时先总结压缩已有的过往经历至200字以内，尽量保留：出场前背景设定和关键事件节点（关系确立、初次告白、初次发生关系、重大冲突与和解等里程碑），然后再做增量添加。本字段用于指导人物后续行为，保证AI不遗忘其特点与历史互动）\n- 列10: 最近亲密互动 recent_interactions（发生亲密互动后更新互动的简要描述，反映感情升温的痕迹，格式为“YYYY-MM-DD：互动内容”，不超过50字）\n- 列11: 外貌提示词 appearance_prompt（仅写纯头面外貌英文短语，严禁写身材与服装，约 30~50 词）\n- 列12: 身材提示词 body_prompt（仅写纯身材英文短语，严禁写头面与服装，约 15~30 词）\n【准入】\n仅记录有恋爱关系或潜在恋爱发展可能的角色。\n【文字规范】\n态度描述必须使用自然白话文，保持描述开放、不锁定、不下定义。\n- 正确：“好像不讨厌待在一起，但也说不好是习惯还是别的。”\n- 避免：“她对主角已形成稳定的依恋关系。”（下定义）\n- 避免：“处于好感上升期。”（归纳状态）\n描述应呈现行为、神态、语气等可观察的迹象，保留不确定性和摇摆空间。\n\n【与其他人物的关系】\n不在本表记录——人物之间的成对关系统一写入人物关系表。\n\n【双列写作规范：外貌提示词 appearance_prompt + 身材提示词 body_prompt（供 ComfyUI / 状态栏直读）】\n- 两列分开填写：列 A「外貌提示词」只写永久性头面外貌，列 B「身材提示词」只写永久性身材；互不混写。\n- 格式要求：两列均使用流畅自然的英文视觉短语（首字母小写开头、末尾不带句号，如 long flowing black hair, clear blue eyes, slender build, full bust, smooth fair skin），严禁拆成多句（禁 She is / He has）、严禁中文、分号、换行、下划线标签或权重符号（如 1.2::tag:: / (tag:1.2) / {{}}）。\n- 【列 A：外貌提示词 appearance_prompt】覆盖永久性外貌：脸型、发型、发色发长、瞳色瞳孔、眉毛、睫毛、肤色、以及资料明确提到的雀斑/痣/疤痕/纹身、耳型等永久标记。\n- 【列 B：身材提示词 body_prompt】覆盖永久性身材（19 表结合 NSFW信息表 身高/体重/三围提炼）：体格体型、身高体重印象、肩宽、胸的大小与形状、腰、臀、腿形、手足特征等。\n- 只提取资料中明确或强烈暗示的特征；资料未提及的部位按最常见合理值给出通用自然描述，严禁凭空编造资料未提的独特标记（如痣、雀斑、疤痕、纹身）。\n- 严禁包含：衣着服饰、内衣、饰品、表情、姿势、动作、场景背景、构图、画质/画风词或人数词（如 solo/portrait）。\n- 角色首次入表或初始化时两列同步填写；仅当外貌/身材发生永久变化或对应列为空时补全/更新，日常换装或剧情推进无需改动。",
+      "note": "记录对主角有恋爱关系或潜在恋爱关系（包括性关系）的角色。\n\n【列定义】\n- 列1: 姓名 name（全表唯一）\n- 列2: 性别 gender\n- 列3: 生日 birthday （格式必须为YYYY-MM-DD，如2006-05-01，公历。新角色首次入表时，结合角色设定与正文已知信息（年龄、星座、生辰、纪念日等）推断一个合理的出生日期填写）\n- 列4: 一句话介绍 brief_intro（≤30字）\n- 列5: 外貌特征 appearance（80字以上，脸头身体等各个部位的特征，主要是头面部特征，必须包括肤色、发型、发色、瞳色这几项，没有明确说明项可通过合理推断得出，尽可能地详细，不记录衣着饰品。）\n- 列6: 身份 identity_text（≤40字）\n- 列7: 语言风格和口癖 speech_style（记录角色说话的语言习惯与风格，如措辞习惯、句式、常用口头禅、语气节奏，帮助 AI 稳定模仿角色口吻）\n- 列8: 对主角态度 attitude_to_protagonist （该角色与主角的关系和态度详情列，固定两段格式“关系：XX；态度：YY”——“关系”段=与主角的关系类型简短词，如 恋人/挚友/宿敌/师徒/竞争对手/单恋/前恋人，≤12字；“态度”段=对主角的看法和情感态度，为长期性稳定态度，不记录临时情绪，不体现具体事件和当前状态，≤60字。两段顺序固定、用分号分隔，态度段内不再使用分号；更新时保持两段格式。示例：关系：恋人；态度：好像不讨厌待在一起，但也说不好是习惯还是别的。）\n- 列9: 过往经历 past_experience（记录角色出场前背景，以及此后影响其后续行为的事件要点：性格展现、关系变化、承诺、冲突与里程碑；不写纪要表已覆盖的事件流水账。≤1000字。未达1000字时只能在末尾追加一两句简述本次新经历（若为不连续的新经历则以绝对时间开头（比如X月X日）），严禁改写、删减或覆盖已有内容；超1000字时先总结压缩已有的过往经历至200字以内，尽量保留：出场前背景设定和关键事件节点（关系确立、初次告白、初次发生关系、重大冲突与和解等里程碑），然后再做增量添加。本字段用于指导人物后续行为，保证AI不遗忘其特点与历史互动）\n- 列10: 最近亲密互动 recent_interactions（发生亲密互动后更新互动的简要描述，反映感情升温的痕迹，格式为“YYYY-MM-DD：互动内容”，不超过50字）\n- 列11: 外貌提示词 appearance_prompt（仅写纯头面外貌英文短语，严禁写身材与服装）\n- 列12: 身材提示词 body_prompt（仅写纯身材英文短语，严禁写头面与服装）\n【准入】\n仅记录有恋爱关系或潜在恋爱发展可能的角色。\n【文字规范】\n态度描述必须使用自然白话文，保持描述开放、不锁定、不下定义。\n- 正确：“好像不讨厌待在一起，但也说不好是习惯还是别的。”\n- 避免：“她对主角已形成稳定的依恋关系。”（下定义）\n- 避免：“处于好感上升期。”（归纳状态）\n描述应呈现行为、神态、语气等可观察的迹象，保留不确定性和摇摆空间。\n\n【与其他人物的关系】\n不在本表记录——人物之间的成对关系统一写入人物关系表。\n\n【双列写作规范：外貌提示词 appearance_prompt + 身材提示词 body_prompt（供 ComfyUI / 状态栏直读）】\n- 两列分开填写：列 A「外貌提示词」只写永久性头面外貌，列 B「身材提示词」只写永久性身材；互不混写。\n- 格式要求：两列均使用流畅自然的英文视觉短语（首字母小写开头、末尾不带句号，如 long flowing black hair, clear blue eyes, slender build, full bust, smooth fair skin），严禁拆成多句（禁 She is / He has）、严禁中文、分号、换行、下划线标签或权重符号（如 1.2::tag:: / (tag:1.2) / {{}}）。\n- 【列 A：外貌提示词 appearance_prompt】覆盖永久性外貌：脸型、发型、发色发长、瞳色瞳孔、眉毛、睫毛、肤色、以及资料明确提到的雀斑/痣/疤痕/纹身、耳型等永久标记。\n- 【列 B：身材提示词 body_prompt】覆盖永久性身材（19 表结合 NSFW信息表 身高/体重/三围提炼）：体格体型、身高体重印象、肩宽、胸的大小与形状、腰、臀、腿形、手足特征等。\n- 只提取资料中明确或强烈暗示的特征；资料未提及的部位按最常见合理值给出通用自然描述，严禁凭空编造资料未提的独特标记（如痣、雀斑、疤痕、纹身）。\n- 严禁包含：衣着服饰、内衣、饰品、表情、姿势、动作、场景背景、构图、画质/画风词或人数词（如 solo/portrait）。\n- 角色首次入表或初始化时两列同步填写；仅当外貌/身材发生永久变化或对应列为空时补全/更新，日常换装或剧情推进无需改动。",
       "initNode": "为已登场的恋爱对象各插入一条，并按【双列写作规范】同步填写 appearance_prompt（纯头面英文）与 body_prompt（纯身材英文，结合 NSFW信息表 数据提炼），严禁两列混写。\nSQL示例: INSERT INTO lianaiduixiangbiao (name, gender, birthday, brief_intro, appearance, identity_text, speech_style, attitude_to_protagonist, past_experience, recent_interactions, appearance_prompt, body_prompt) VALUES ('神谷真', '女', '2004-05-21', '神秘的交换生', '冷白肌肤，及腰直黑长发配齐眉刘海，深棕杏眼，鹅蛋脸，身形纤细修长，腰线紧致', '学生', '说话轻柔，习惯在句尾带“呢”', '关系：单恋；态度：礼貌但透着距离感', '过去经历的简述...', '无', 'an oval face in her early twenties with delicate jawline, almond eyes with double eyelids and long lashes, straight nose bridge, soft full lips, waist-length straight jet-black hair and warm porcelain skin', 'slender build with narrow shoulders, softly defined waist and slender long legs');",
       "deleteNode": "禁止删除",
       "updateNode": "角色状态或经历变化时更新。对主角或其他人的关系、态度变化需及时体现。该角色本轮出场或与主角互动后，首先检视字数是否超标，超标则先执行压缩总结，再进行追加更新。发现外貌或身材提示词为空时同步补足；仅当脸部特征或身材比例永久变化时更新对应列（外貌变化只改 appearance_prompt，身材变化只改 body_prompt，保持双列纯净不混写）。\nSQL示例: UPDATE lianaiduixiangbiao SET attitude_to_protagonist = '关系：恋人；态度：好像不讨厌待在一起，但也说不好是习惯还是别的。' WHERE name = '白瑾';\nSQL示例(补全双列提示词): UPDATE lianaiduixiangbiao SET appearance_prompt = 'a heart-shaped face with double-eyelid phoenix eyes and thick lashes, high nose bridge, thin lips, silky waist-length silver hair and cool porcelain skin with a tear mole', body_prompt = 'petite hourglass figure, narrow shoulders, full bust with slim waist and wide hips' WHERE name = '白瑾';",
@@ -124,7 +124,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 2,
+      "groupId": 1,
       "sendRowsSqlTemplate": "{[sql \"SELECT '<if seed=' || CHAR(34) || REPLACE(COALESCE(name,''), CHAR(34), '') || CHAR(34) || '>' || '姓名:' || REPLACE(COALESCE(name,''), CHAR(34), '') || '，' || '性别:' || REPLACE(COALESCE(gender,''), CHAR(34), '') || '，' || '生日:' || REPLACE(COALESCE(birthday,''), CHAR(34), '') || '，' || '一句话介绍:' || REPLACE(COALESCE(brief_intro,''), CHAR(34), '') || '，' || '外貌特征:' || REPLACE(COALESCE(appearance,''), CHAR(34), '') || '，' || '身份:' || REPLACE(COALESCE(identity_text,''), CHAR(34), '') || '，' || '语言风格和口癖:' || REPLACE(COALESCE(speech_style,''), CHAR(34), '') || '，' || '对主角态度:' || REPLACE(COALESCE(attitude_to_protagonist,''), CHAR(34), '') || '，' || '过往经历:' || REPLACE(COALESCE(past_experience,''), CHAR(34), '') || '，' || '最近亲密互动:' || REPLACE(COALESCE(recent_interactions,''), CHAR(34), '') || '，' || '外貌提示词:' || REPLACE(COALESCE(appearance_prompt,''), CHAR(34), '') || '，' || '身材提示词:' || REPLACE(COALESCE(body_prompt,''), CHAR(34), '') || '</if>' FROM lianaiduixiangbiao\"]}"
     },
     "exportConfig": {
@@ -208,7 +208,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 2,
+      "groupId": 1,
       "sendRowsSqlTemplate": "{[sql \"SELECT '<if seed=' || CHAR(34) || REPLACE(COALESCE(name,''), CHAR(34), '') || CHAR(34) || '>' || '姓名:' || REPLACE(COALESCE(name,''), CHAR(34), '') || '，' || '性别:' || REPLACE(COALESCE(gender,''), CHAR(34), '') || '，' || '生日:' || REPLACE(COALESCE(birthday,''), CHAR(34), '') || '，' || '一句话介绍:' || REPLACE(COALESCE(brief_intro,''), CHAR(34), '') || '，' || '外貌特征:' || REPLACE(COALESCE(appearance,''), CHAR(34), '') || '，' || '身份:' || REPLACE(COALESCE(identity_text,''), CHAR(34), '') || '，' || '语言风格和口癖:' || REPLACE(COALESCE(speech_style,''), CHAR(34), '') || '，' || '对主角态度:' || REPLACE(COALESCE(attitude_to_protagonist,''), CHAR(34), '') || '，' || '过往经历:' || REPLACE(COALESCE(past_experience,''), CHAR(34), '') || '</if>' FROM zhongyaojuesebiao\"]}"
     },
     "exportConfig": {
@@ -281,7 +281,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 2,
+      "groupId": 1,
       "sendRowsSqlTemplate": "{[sql \"SELECT '<if seed=' || CHAR(34) || REPLACE(COALESCE(name,''), CHAR(34), '') || CHAR(34) || '>' || '姓名:' || REPLACE(COALESCE(name,''), CHAR(34), '') || '，' || '里程碑事件:' || REPLACE(COALESCE(milestone_events,''), CHAR(34), '') || '</if>' FROM jiaoselichengbeibiao\"]}"
     },
     "exportConfig": {
@@ -361,7 +361,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 5,
+      "groupId": 1,
       "sendRowsSqlTemplate": "{[sql \"SELECT '<if seed=' || CHAR(34) || REPLACE(COALESCE(name,''), CHAR(34), '') || CHAR(34) || '>' || '姓名:' || REPLACE(COALESCE(name,''), CHAR(34), '') || '，' || '身高/体重:' || REPLACE(COALESCE(height_weight,''), CHAR(34), '') || '，' || '三围/罩杯:' || REPLACE(COALESCE(measurements,''), CHAR(34), '') || '，' || '身材与特异性征:' || REPLACE(COALESCE(body_features,''), CHAR(34), '') || '，' || '性爱接受度和XP倾向:' || REPLACE(COALESCE(erotic_disposition,''), CHAR(34), '') || '，' || '性经验程度:' || REPLACE(COALESCE(experience_level,''), CHAR(34), '') || '，' || '下体状态:' || REPLACE(COALESCE(genitals_status,''), CHAR(34), '') || '，' || '后庭状态:' || REPLACE(COALESCE(anal_status,''), CHAR(34), '') || '，' || '泌乳/体液状态:' || REPLACE(COALESCE(lactation_status,''), CHAR(34), '') || '，' || '床上淫语风格:' || REPLACE(COALESCE(voice_style,''), CHAR(34), '') || '，' || '羞耻点/心理防线:' || REPLACE(COALESCE(shame_points,''), CHAR(34), '') || '，' || '调教值:' || COALESCE(training_value,0) || '，' || '性爱次数:' || COALESCE(sex_count,0) || '，' || '最近性行为:' || REPLACE(COALESCE(recent_sex,''), CHAR(34), '') || '，' || '对主角的称呼:' || REPLACE(COALESCE(address_protagonist,''), CHAR(34), '') || '</if>' FROM nsfwxinxibiao\"]}"
     },
     "exportConfig": {
@@ -433,7 +433,7 @@
       "batchSize": -1,
       "skipFloors": -1,
       "sendLatestRows": -1,
-      "groupId": 5,
+      "groupId": 1,
       "sendRowsSqlTemplate": "{[sql \"SELECT '<if seed=' || CHAR(34) || REPLACE(COALESCE(character_name,''), CHAR(34), '') || CHAR(34) || '>' || '姓名:' || REPLACE(COALESCE(character_name,''), CHAR(34), '') || '，' || '近期情绪状态:' || REPLACE(COALESCE(current_emotional_state,''), CHAR(34), '') || '，' || '对主角的交互逻辑:' || REPLACE(COALESCE(relation_change,''), CHAR(34), '') || '，' || '被强化的性格侧面:' || REPLACE(COALESCE(strengthened_derivatives,''), CHAR(34), '') || '，' || '被弱化的性格侧面:' || REPLACE(COALESCE(weakened_derivatives,''), CHAR(34), '') || '，' || '行为模式变化:' || REPLACE(COALESCE(behavior_shift,''), CHAR(34), '') || '</if>' FROM renwuxinggepianyibiao\"]}"
     },
     "exportConfig": {
@@ -510,7 +510,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 4
+      "groupId": 1
     },
     "exportConfig": {
       "enabled": false,
@@ -580,7 +580,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 4
+      "groupId": 1
     },
     "exportConfig": {
       "enabled": false,
@@ -650,7 +650,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 5,
+      "groupId": 1,
       "sendLatestRows": 3
     },
     "exportConfig": {
@@ -1371,7 +1371,7 @@
       "updateFrequency": -1,
       "batchSize": -1,
       "skipFloors": -1,
-      "groupId": 2,
+      "groupId": 1,
       "sendRowsSqlTemplate": "{[sql \"SELECT '<if seed=' || CHAR(34) || REPLACE(COALESCE(char_a,''), CHAR(34), '') || '&' || REPLACE(COALESCE(char_b,''), CHAR(34), '') || CHAR(34) || '>' || 'row_id:' || row_id || '，人物A:' || REPLACE(COALESCE(char_a,''), CHAR(34), '') || '，人物B:' || REPLACE(COALESCE(char_b,''), CHAR(34), '') || '，关系类型:' || REPLACE(COALESCE(relation_type,''), CHAR(34), '') || '，相互看法:' || REPLACE(COALESCE(mutual_view,''), CHAR(34), '') || '，起因备注:' || REPLACE(COALESCE(origin_note,''), CHAR(34), '') || '，关系状态:' || REPLACE(COALESCE(current_status,''), CHAR(34), '') || '</if>' FROM renwuguanxibiao\"]}"
     },
     "exportConfig": {
