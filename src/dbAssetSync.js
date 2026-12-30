@@ -723,6 +723,39 @@ export const dbAssetSyncMethods = {
                 outfits = await getOutfits();
                 scenes = await getScenePresets();
 
+                // R6.5: entry-level cleanup covers cold start / refresh / blank new chat / cross-card return.
+                // Only removes same-card, old-chat `shujuku` characters; never manual/tag/worldbook/story/other cards.
+                const runChatKey = String(chatKeyForChars || '');
+                const runHasValidChatId = runChatKey.includes('::') && Boolean(runChatKey.slice(runChatKey.indexOf('::') + 2).trim());
+                if (cardKey && runHasValidChatId && (cfg.autoPurgeOldChatDbCharacters !== false || cfg.autoPurgeOldChatDbAssets === true)) {
+                    const purgedOldChatIds = new Set();
+                    const keptChars = [];
+                    for (const c of chars) {
+                        if (c && c.sourceType === 'shujuku') {
+                            const cCard = characterBoundCardKey(c) || String(c.boundCardKey || '');
+                            const cChat = String(c.sourceChatKey || '');
+                            if (cCard === cardKey && cChat !== runChatKey) {
+                                await deleteCharacter(c.id).catch(() => {});
+                                purgedOldChatIds.add(String(c.id));
+                                stats.dbRemoved += 1;
+                                continue;
+                            }
+                        }
+                        keptChars.push(c);
+                    }
+                    if (purgedOldChatIds.size > 0) {
+                        chars = keptChars;
+                        if (this.selectedCharacterIds instanceof Set) {
+                            for (const id of purgedOldChatIds) this.selectedCharacterIds.delete(id);
+                        }
+                        const activeId = this.uiState?.().activeCharacterId;
+                        if (activeId && purgedOldChatIds.has(String(activeId))) {
+                            this.saveUi?.({ activeCharacterId: '' });
+                        }
+                        this._wardrobeDirty = true;
+                    }
+                }
+
 
             // 1) 0-AI Direct Characters (from 绘图资产表 & English 绘图提示词 columns)
             for (const item of extracted.directCharacters) {
@@ -1345,6 +1378,8 @@ export const dbAssetSyncMethods = {
 
     /**
      * Called on CHAT_CHANGED / chat_id_changed: resets debounce locks and triggers strict chat-scoped realignment.
+     * R6.5: no longer requires prevChatKey; cold start / refresh / blank new chat / cross-card return also clean
+     * old-chat `shujuku` characters for the same card (as long as current cardKey + chatId are valid).
      */
     handleDbChatContextChange(previousChatKeyOverride = '') {
         if (!(this._dbChatKeySeen instanceof Map)) this._dbChatKeySeen = new Map();
@@ -1359,65 +1394,96 @@ export const dbAssetSyncMethods = {
             this._dbSyncLastScopeKey = '';
         }
         this._wardrobeDirty = true;
-        if (prevChatKey && currentChatKey && prevChatKey !== currentChatKey && prevChatKey.split('::')[0] === cardKey) {
+        const cfg = getDbSyncSettings();
+        const sep = String(currentChatKey || '').indexOf('::');
+        const keyCard = sep > 0 ? String(currentChatKey).slice(0, sep) : '';
+        const hasValidChat = sep > 0 && Boolean(String(currentChatKey).slice(sep + 2).trim());
+        if (cardKey && keyCard === cardKey && hasValidChat
+            && (cfg.autoPurgeOldChatDbCharacters !== false || cfg.autoPurgeOldChatDbAssets === true)) {
             this.purgeOldChatDbAssetsForNewChat(prevChatKey, currentChatKey).catch(() => {});
         }
     },
 
     /**
-     * Physical cleanup for `autoPurgeOldChatDbAssets` (省空间模式):
-     * Permanently removes old-chat `shujuku` characters and old-chat `history` images for the same cardKey
-     * (never touches manual/Tag characters or other cards' data).
+     * Physical cleanup for old-chat DB data:
+     *  - `autoPurgeOldChatDbCharacters` (default ON): permanently remove same-card, old-chat `shujuku` characters;
+     *  - `autoPurgeOldChatDbAssets` (省空间模式, default OFF): additionally remove old-chat `history` images / disk files.
+     * Never touches manual/Tag/worldbook/story characters, other cards' data, or global outfits.
      */
     async purgeOldChatDbAssetsForNewChat(previousChatKey = '', currentChatKey = '', { force = false } = {}) {
         const cfg = getDbSyncSettings();
-        if (!force && !cfg.autoPurgeOldChatDbAssets) return { ok: false, skipped: true, purgedCharacters: 0, purgedImages: 0 };
+        const shouldPurgeChars = force || cfg.autoPurgeOldChatDbCharacters !== false || cfg.autoPurgeOldChatDbAssets === true;
+        const shouldPurgeImages = force || cfg.autoPurgeOldChatDbAssets === true;
+        if (!shouldPurgeChars && !shouldPurgeImages) return { ok: false, skipped: true, purgedCharacters: 0, purgedImages: 0 };
         const cc = getCurrentCardAndChat();
         const curChatKey = currentChatKey || cc.chatKey || '';
-        const cardKey = curChatKey ? curChatKey.split('::')[0] : (cc.cardKey || this.currentStCardKey?.() || '');
-        if (!cardKey || !curChatKey) return { ok: false, skipped: true, purgedCharacters: 0, purgedImages: 0 };
+        const sep = String(curChatKey).indexOf('::');
+        const cardKey = sep > 0 ? String(curChatKey).slice(0, sep) : '';
+        const chatId = sep > 0 ? String(curChatKey).slice(sep + 2).trim() : '';
+        if (!cardKey || !chatId) return { ok: false, skipped: true, purgedCharacters: 0, purgedImages: 0 };
         if (previousChatKey && previousChatKey === curChatKey) return { ok: false, skipped: true, purgedCharacters: 0, purgedImages: 0 };
         if (!(this._autoPurgedTransitions instanceof Set)) this._autoPurgedTransitions = new Set();
         const transKey = `${previousChatKey || '*'}->${curChatKey}`;
         if (this._autoPurgedTransitions.has(transKey)) return { ok: true, deduped: true, purgedCharacters: 0, purgedImages: 0 };
         this._autoPurgedTransitions.add(transKey);
 
-        const chars = await getCharacters().catch(() => []);
         let purgedCharacters = 0;
-        for (const c of chars || []) {
-            if (!c || c.sourceType !== 'shujuku') continue;
-            const cCard = characterBoundCardKey(c) || String(c.boundCardKey || '');
-            if (cCard !== cardKey) continue; // never touch other card
-            if (String(c.sourceChatKey || '') === curChatKey) continue;
-            await deleteCharacter(c.id).catch(() => {});
-            purgedCharacters += 1;
+        if (shouldPurgeChars) {
+            await runWithCharacterWriteLock(this, async () => {
+                const chars = await getCharacters().catch(() => []);
+                const deletedIds = new Set();
+                for (const c of chars || []) {
+                    if (!c || c.sourceType !== 'shujuku') continue;
+                    const cCard = characterBoundCardKey(c) || String(c.boundCardKey || '');
+                    if (cCard !== cardKey) continue; // never touch other card
+                    if (String(c.sourceChatKey || '') === curChatKey) continue;
+                    await deleteCharacter(c.id).catch(() => {});
+                    deletedIds.add(String(c.id));
+                    purgedCharacters += 1;
+                }
+                if (deletedIds.size > 0) {
+                    if (this.selectedCharacterIds instanceof Set) {
+                        for (const id of deletedIds) this.selectedCharacterIds.delete(id);
+                    }
+                    const activeId = this.uiState?.().activeCharacterId;
+                    if (activeId && deletedIds.has(String(activeId))) {
+                        this.saveUi?.({ activeCharacterId: '' });
+                    }
+                    this._wardrobeDirty = true;
+                }
+            });
         }
 
-        const hist = await getHistory().catch(() => []);
         let purgedImages = 0;
-        const diskPaths = new Set();
-        const deletedIds = new Set();
-        for (const r of hist || []) {
-            const rChat = String(r?.sourceChatKey || '');
-            if (!rChat || rChat === curChatKey) continue;
-            const rCard = String(r?.sourceCardKey || '') || rChat.split('::')[0];
-            if (rCard !== cardKey) continue;
-            for (const im of (r.images || [])) {
-                if (im?.diskPath) diskPaths.add(String(im.diskPath));
+        if (shouldPurgeImages) {
+            const hist = await getHistory().catch(() => []);
+            const diskPaths = new Set();
+            for (const r of hist || []) {
+                const rChat = String(r?.sourceChatKey || '');
+                if (!rChat || rChat === curChatKey) continue;
+                const rCard = String(r?.sourceCardKey || '') || rChat.split('::')[0];
+                if (rCard !== cardKey) continue;
+                for (const im of (r.images || [])) {
+                    if (im?.diskPath) diskPaths.add(String(im.diskPath));
+                }
+                await deleteHistory(String(r.id)).catch(() => {});
+                purgedImages += 1;
             }
-            await deleteHistory(String(r.id)).catch(() => {});
-            deletedIds.add(String(r.id));
-            purgedImages += 1;
+            for (const dp of diskPaths) {
+                await deleteImageFromSillyTavernDisk(dp).catch(() => {});
+            }
         }
-        for (const dp of diskPaths) {
-            await deleteImageFromSillyTavernDisk(dp).catch(() => {});
+        if (purgedCharacters === 0 && purgedImages === 0) {
+            return { ok: true, purgedCharacters: 0, purgedImages: 0 };
         }
         await this.reloadWardrobeData?.().catch(() => {});
         await this.refreshHistoryCache?.().catch(() => {});
         this._wardrobeDirty = true;
         if (this.mounted && !this.root?.hidden && this.uiState?.().activeTab === 'wardrobe') this.renderWardrobe?.();
-        if (purgedCharacters > 0 || purgedImages > 0) {
+        if (purgedImages > 0) {
             try { toast(`省空间模式：已自动清理同卡旧对话的数据库角色 ${purgedCharacters} 个与历史图片 ${purgedImages} 张。`, 'info'); } catch (_) {}
+        } else if (purgedCharacters > 0) {
+            try { toast(`已自动清理同卡旧对话表格人物 ${purgedCharacters} 个。`, 'info'); } catch (_) {}
         }
         return { ok: true, purgedCharacters, purgedImages };
     },
@@ -1473,12 +1539,22 @@ export const dbAssetSyncMethods = {
             </div>
             <div class="cps-trigger-row">
                 <label class="cps-switch">
+                    <input type="checkbox" id="cps-dbsync-auto-purge-chars" data-dbsync-bind="autoPurgeOldChatDbCharacters" ${cfg.autoPurgeOldChatDbCharacters !== false ? 'checked' : ''}>
+                    <span class="cps-switch-track"></span>
+                </label>
+                <div class="cps-trigger-copy">
+                    <b>开启新对话时默认不保留同卡旧对话的表格人物（自动清理）</b>
+                    <span class="cps-meta">默认开启。每次在该角色卡开启新对话或切到其他存档时，自动清理同卡旧对话同步的 shujuku 表格人物，防止重开/删档后人物库堆积同名重复角色（手工/Tag/世界书角色与其他角色卡不受影响；若需在「全部」视图同时保留同卡多存档人物，关闭此项即可）。</span>
+                </div>
+            </div>
+            <div class="cps-trigger-row">
+                <label class="cps-switch">
                     <input type="checkbox" id="cps-dbsync-auto-purge" data-dbsync-bind="autoPurgeOldChatDbAssets" ${cfg.autoPurgeOldChatDbAssets ? 'checked' : ''}>
                     <span class="cps-switch-track"></span>
                 </label>
                 <div class="cps-trigger-copy">
-                    <b>开启新对话时自动删除同角色卡旧对话的数据库角色与图片（省空间模式）</b>
-                    <span class="cps-meta">关闭时按对话隔离互不干扰、切回旧存档仍可看图；开启后每次在该角色卡开启新对话，将自动永久清理同卡旧对话的 shujuku 角色与历史图片（手工/Tag 角色与其他卡不受影响）。</span>
+                    <b>同时自动删除同卡旧对话的历史图片（省空间模式）</b>
+                    <span class="cps-meta">默认关闭。开启后，在切换/新开同卡对话时连同旧对话的历史图片与磁盘图一并永久删除。</span>
                 </div>
             </div>
             <div class="cps-settings-grid cps-settings-grid-3">

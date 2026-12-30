@@ -584,6 +584,7 @@ export function defaultDbSyncSettings() {
         syncScenes: true,
         style: 'auto',
         writeBackToDb: false,
+        autoPurgeOldChatDbCharacters: true,
         autoPurgeOldChatDbAssets: false,
     };
 }
@@ -599,6 +600,7 @@ export function normalizeDbSyncSettings(input) {
         syncScenes: src.syncScenes !== false,
         style: allowedStyle.includes(src.style) ? src.style : def.style,
         writeBackToDb: src.writeBackToDb === true,
+        autoPurgeOldChatDbCharacters: src.autoPurgeOldChatDbCharacters !== false,
         autoPurgeOldChatDbAssets: src.autoPurgeOldChatDbAssets === true,
     };
 }
