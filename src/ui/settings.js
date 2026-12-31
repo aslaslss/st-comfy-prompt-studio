@@ -42,6 +42,9 @@ import {
     deleteWorldWorkspace,
     getActiveWorldWorkspace,
     setActiveWorkspaceId,
+    getTaskProfiles,
+    saveTaskProfiles,
+    resolveProfileIdForTask,
 } from '../profileManager.js';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../defaultData.js';
 import {
@@ -89,12 +92,15 @@ const LEGACY_TAB_TO_SECTION = {
     storage: 'storage',
 };
 const SETTINGS_ANCHORS = [
-    { id: 'connection', icon: 'fa-plug', label: 'ComfyUI 连接' },
     { id: 'profile', icon: 'fa-sliders', label: '配置档案' },
-    { id: 'models', icon: 'fa-cubes', label: '模型与采样' },
-    { id: 'ai', icon: 'fa-robot', label: 'AI 翻译路由' },
-    { id: 'workflow', icon: 'fa-diagram-project', label: '工作流' },
-    { id: 'dynamic-state', icon: 'fa-wand-magic-sparkles', label: '剧情与规则' },
+    { id: 'models', icon: 'fa-cubes', label: '档案出图管线' },
+    { id: 'task-profiles', icon: 'fa-shuffle', label: '功能档案分配' },
+    { id: 'chat-illustration', icon: 'fa-image', label: '插图与漫画' },
+    { id: 'db-asset-sync', icon: 'fa-database', label: '数据库联动' },
+    { id: 'connection', icon: 'fa-plug', label: 'ComfyUI 连接' },
+    { id: 'ai', icon: 'fa-robot', label: 'AI 服务路由' },
+    { id: 'prompt-hub', icon: 'fa-book-open', label: '提示词审查' },
+    { id: 'engine-rules', icon: 'fa-scale-balanced', label: '引擎规则' },
     { id: 'storage', icon: 'fa-database', label: '数据与备份' },
 ];
 
@@ -134,6 +140,8 @@ export const settingsMethods = {
             this.collapsedSections?.delete(target);
             const icon = sectionEl.querySelector('[data-action="toggle-settings-section"] i');
             if (icon) icon.className = 'fa-solid fa-chevron-up';
+            const headEl = sectionEl.querySelector('.cps-settings-section-head');
+            if (headEl) headEl.setAttribute('aria-expanded', 'true');
             const prevMap = (this.uiState().collapsedSections && typeof this.uiState().collapsedSections === 'object')
                 ? this.uiState().collapsedSections
                 : {};
@@ -192,9 +200,7 @@ export const settingsMethods = {
         const servicesPaneHtml = `
             <div class="cps-global-services-note"><i class="fa-solid fa-globe"></i>以下连接与 AI 路由为全档案共用；切换配置档案不会改变这里的 ComfyUI 地址与全局 AI 服务。</div>
             ${this.connectionSectionHtml()}`;
-        const pipelinePaneHtml = `
-            ${this.profileSectionHtml(profile, profileList, workflow, fixed)}
-            <div class="cps-profile-group-note"><i class="fa-solid fa-layer-group"></i><span>以下模块随当前档案独立切换与保存</span></div>
+        const pipelineCardsHtml = `
             ${this.settingsSection('models', '模型与采样覆盖', '这些是与工作流占位符对应的一套生成方案；切换档案会整套切换。', `
                 <div class="cps-settings-grid cps-settings-grid-2">
                     <div class="cps-field">
@@ -383,20 +389,45 @@ export const settingsMethods = {
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-visualize"><i class="fa-solid fa-diagram-project"></i>可视化</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-action="workflow-format"><i class="fa-solid fa-align-left"></i>格式化</button>
                 </div>
-                <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}
-            ${this.worldWorkspacesSectionHtml(profileList, workflowList, fixedList)}`;
-        const aiPaneHtml = this.aiSettingsSectionHtml(tr);
-        const automationPaneHtml = `
-            ${this.dynamicStateSettingsSectionHtml()}
-            ${this.rpFloatWindowSettingsSectionHtml()}
-            ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
-            ${this.autoStorySyncSettingsSectionHtml ? this.autoStorySyncSettingsSectionHtml() : ''}
-            ${this.dbSyncSettingsSectionHtml ? this.dbSyncSettingsSectionHtml() : ''}
-            ${this.promptHubSettingsSectionHtml ? this.promptHubSettingsSectionHtml() : ''}
-            ${this.engineRulesSectionHtml()}`;
-        const storagePaneHtml = `
-            ${this.storagePolicyV25SectionHtml()}
-            ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
+                <div class="cps-token-bar" title="可用的占位符">${PLACEHOLDERS.map((item) => `<span class="cps-token-chip" title="${htmlValue(item.description || item.label)}">${htmlValue(item.token)} <b>${htmlValue(item.label)}</b></span>`).join('')}</div>`)}`;
+        const zoneOneHtml = `
+            <section class="cps-settings-zone" data-settings-zone="pipeline">
+                <div class="cps-settings-zone-head">
+                    <span class="cps-settings-zone-badge">分区一</span>
+                    <div><b>配置档案与出图管线</b><span class="cps-meta">先选定 / 管理当前配置档案，再编辑随档案整套切换的 5 项出图管线。</span></div>
+                </div>
+                ${this.profileSectionHtml(profile, profileList, workflow, fixed)}
+                <div class="cps-profile-scope-group" data-profile-scope-group="1">
+                    <div class="cps-profile-scope-head"><i class="fa-solid fa-layer-group"></i><span>当前正在编辑档案：<b>${htmlValue(profile.name)}</b>（以下 5 项随档案整套切换）</span></div>
+                    ${pipelineCardsHtml}
+                </div>
+            </section>`;
+        const zoneTwoHtml = `
+            <section class="cps-settings-zone" data-settings-zone="assignment">
+                <div class="cps-settings-zone-head">
+                    <span class="cps-settings-zone-badge">分区二</span>
+                    <div><b>场景档案分配 &amp; 剧情出图联动</b><span class="cps-meta">为不同功能分别指定配置档案，并管理插图、漫画、数据库与动态状态联动。</span></div>
+                </div>
+                ${this.taskProfilesSectionHtml(profileList, workflowList, fixedList)}
+                ${this.chatIllustrationSettingsSectionHtml ? this.chatIllustrationSettingsSectionHtml() : ''}
+                ${this.dbSyncSettingsSectionHtml ? this.dbSyncSettingsSectionHtml() : ''}
+                ${this.dynamicStateSettingsSectionHtml()}
+                ${this.rpFloatWindowSettingsSectionHtml()}
+                ${this.worldWorkspacesSectionHtml(profileList, workflowList, fixedList)}
+            </section>`;
+        const zoneThreeHtml = `
+            <section class="cps-settings-zone" data-settings-zone="global">
+                <div class="cps-settings-zone-head">
+                    <span class="cps-settings-zone-badge">分区三</span>
+                    <div><b>全局基础服务（全档案共用）</b><span class="cps-meta">连接、AI 路由、三端提示词审查、引擎规则与数据备份，切换档案不会改变这些设置。</span></div>
+                </div>
+                <div class="cps-global-services-note"><i class="fa-solid fa-globe"></i>以下连接与 AI 路由为全档案共用；切换配置档案不会改变这里的 ComfyUI 地址与全局 AI 服务。</div>
+                ${this.connectionSectionHtml()}
+                ${this.aiSettingsSectionHtml(tr)}
+                ${this.promptHubSettingsSectionHtml ? this.promptHubSettingsSectionHtml() : ''}
+                ${this.engineRulesSectionHtml()}
+                ${this.storagePolicyV25SectionHtml()}
+                ${this.settingsSection('storage', '数据与备份', '标签库、编辑区预设、历史与图片缓存保存在当前浏览器 IndexedDB；档案、工作流、固定提示词和连接参数保存在酒馆设置。', `
                 <div class="cps-storage-summary">
                     <span class="cps-pill">分类 <b id="cps-storage-category-count">${this.categories.length}</b></span>
                     <span class="cps-pill">标签 <b id="cps-storage-tag-count">${this.tags.length}</b></span>
@@ -446,11 +477,9 @@ export const settingsMethods = {
                 </div>
                 ${anchorsHtml}
                 <div class="cps-settings-sections-stack" id="cps-settings-sections-stack">
-                    ${servicesPaneHtml}
-                    ${pipelinePaneHtml}
-                    ${aiPaneHtml}
-                    ${automationPaneHtml}
-                    ${storagePaneHtml}
+                    ${zoneOneHtml}
+                    ${zoneTwoHtml}
+                    ${zoneThreeHtml}
                 </div>
             </div>`;
         const stackEl = root.querySelector('#cps-settings-sections-stack') || root;
@@ -516,7 +545,7 @@ export const settingsMethods = {
 
     dynamicStateSettingsSectionHtml() {
         const ds = getDynamicStateSettings();
-        return this.settingsSection('dynamic-state', '角色动态状态叠加（纯开关控制）', '开启后，出图时会自动读取剧情实时快照（情绪/天气时段/战损湿身/生理发情/孕期体型）作为临时修饰词叠加，绝不改写永久角色外貌与衣柜档案；关闭则完全不注入。', `
+        return this.settingsSection('dynamic-state', '角色动态状态叠加（纯开关控制）', '开启后，出图时会自动读取当前剧情实时快照（情绪/天气时段/战损湿身/生理发情/孕期体型）作为临时修饰词叠加，绝不改写永久角色外貌与衣柜档案；关闭则完全不注入。', `
             <label class="cps-check"><input type="checkbox" data-v25-ds="enabled" ${checkbox(ds.enabled)}><b>启用动态状态叠加（总开关）</b></label>
             <div class="cps-settings-grid cps-settings-grid-3" style="margin-top:8px">
                 <label class="cps-check"><input type="checkbox" data-v25-ds="emotion" ${checkbox(ds.emotion !== false)}><span>表情情绪</span></label>
@@ -559,6 +588,13 @@ export const settingsMethods = {
         root.addEventListener('change', (ev) => {
             const target = ev.target;
             if (!target) return;
+            if (target.dataset.taskProfile) {
+                const key = target.dataset.taskProfile;
+                saveTaskProfiles({ [key]: String(target.value || '') });
+                this.updateTaskProfileRowSummary?.(key);
+                toast('各功能专用配置档案分配已保存。', 'info');
+                return;
+            }
             if (target.dataset.v25Ds) {
                 const key = target.dataset.v25Ds;
                 saveDynamicStateSettings({ [key]: Boolean(target.checked) });
@@ -768,14 +804,12 @@ export const settingsMethods = {
         const collapsed = this.collapsedSections.has('global-services') || Boolean(this.uiState().globalServiceCollapsed);
         return `
             <section class="cps-settings-section cps-global-services ${collapsed ? 'is-collapsed' : ''}" data-section="global-services">
-                <div class="cps-settings-section-head">
+                <div class="cps-settings-section-head" data-action="toggle-settings-section" data-section="global-services" role="button" tabindex="0" aria-expanded="${!collapsed}">
                     <div>
                         <b>全局服务（全档案共用）</b>
                         <span class="cps-meta" id="cps-global-summary">${htmlValue(this.globalServiceSummary())}</span>
                     </div>
-                    <button type="button" class="cps-icon-btn" data-action="toggle-settings-section" data-section="global-services" title="折叠/展开">
-                        <i class="fa-solid fa-chevron-${collapsed ? 'down' : 'up'}"></i>
-                    </button>
+                    <span class="cps-section-chevron" aria-hidden="true"><i class="fa-solid fa-chevron-${collapsed ? 'down' : 'up'}"></i></span>
                 </div>
                 <div class="cps-settings-section-body">
                     <div class="cps-global-services-note"><i class="fa-solid fa-globe"></i>以下连接配置所有配置档案共用；切换配置档案不会改变这里的 ComfyUI 地址与全局 AI 服务。</div>
@@ -783,6 +817,63 @@ export const settingsMethods = {
                     ${this.aiSettingsSectionHtml(tr)}
                 </div>
             </section>`;
+    },
+
+    taskProfilesSectionHtml(profileList = [], workflowList = [], fixedList = []) {
+        const tp = getTaskProfiles();
+        const activeProfile = profileList.find((p) => p.id === (this.currentProfile?.()?.id || getSettings().activeProfileId)) || profileList[0] || { name: '当前档案' };
+        const wfName = (id) => (workflowList.find((w) => w.id === id) || {}).name || '未绑定工作流';
+        const fixedName = (id) => (fixedList.find((f) => f.id === id) || {}).name || '未绑定固定词';
+        const describe = (boundId) => {
+            const p = boundId ? profileList.find((x) => x.id === boundId) : null;
+            const target = p || activeProfile;
+            const prefix = p ? '' : `跟随当前档案「${activeProfile.name}」 · `;
+            return `${prefix}工作流：${wfName(target.workflowId)} · 固定词：${fixedName(target.fixedPresetId)}`;
+        };
+        const rows = [
+            { key: 'workbench', label: '标签工作台默认出图', icon: 'fa-pen-ruler', hint: '工作台直接点「生成」时使用；空 = 跟随当前激活档案' },
+            { key: 'chatIllustration', label: '正文自然插图', icon: 'fa-image', hint: '正文插图分镜与自动出图专用档案' },
+            { key: 'comic', label: '剧情多宫格漫画', icon: 'fa-film', hint: '楼层漫画与漫画工坊默认使用的专用档案' },
+            { key: 'statusbar', label: '状态栏联动回退', icon: 'fa-mobile-screen', hint: '状态栏未指定档案时的回退档案' },
+            { key: 'phone', label: '小手机联动回退', icon: 'fa-phone', hint: '小手机未指定档案时的回退档案' },
+        ];
+        return this.settingsSection('task-profiles', '各功能专用配置档案分配', '为每个功能单独指定配置档案（例如立绘用写实档案、电影插图用另一套、漫画用线稿档案）；留空则跟随当前激活档案。', `
+            <div class="cps-task-profiles-list">
+                ${rows.map((r) => {
+                    const bound = String(tp?.[r.key] || '');
+                    const selectedId = bound && profileList.some((p) => p.id === bound) ? bound : '';
+                    return `
+                    <div class="cps-task-profile-row" data-task-profile-row="${r.key}">
+                        <div class="cps-task-profile-main">
+                            <label for="cps-task-profile-${r.key}"><i class="fa-solid ${r.icon}"></i>${htmlValue(r.label)}</label>
+                            <span class="cps-help">${htmlValue(r.hint)}</span>
+                        </div>
+                        <div class="cps-task-profile-control">
+                            <select id="cps-task-profile-${r.key}" class="cps-input cps-select" data-task-profile="${r.key}">
+                                <option value="">跟随当前激活档案（${htmlValue(activeProfile.name)}）</option>
+                                ${profileList.map((p) => `<option value="${htmlValue(p.id)}" ${selectedId === p.id ? 'selected' : ''}>${htmlValue(p.name)}</option>`).join('')}
+                            </select>
+                            <span class="cps-meta cps-task-profile-summary" data-task-profile-summary="${r.key}">${htmlValue(describe(selectedId))}</span>
+                        </div>
+                    </div>`;
+                }).join('')}
+            </div>`);
+    },
+
+    updateTaskProfileRowSummary(key) {
+        const root = this.root?.querySelector('#cps-settings-root') || this.root;
+        if (!root) return;
+        const sel = root.querySelector(`[data-task-profile="${key}"]`);
+        const summaryEl = root.querySelector(`[data-task-profile-summary="${key}"]`);
+        if (!sel || !summaryEl) return;
+        const profiles = getProfiles();
+        const profileList = Object.values(profiles);
+        const active = profileList.find((p) => p.id === (this.currentProfile?.()?.id || getSettings().activeProfileId)) || profileList[0];
+        const chosen = sel.value && profiles[sel.value] ? profiles[sel.value] : active;
+        const wf = getWorkflows()[chosen?.workflowId];
+        const fx = getFixedPresets()[chosen?.fixedPresetId];
+        const prefix = sel.value ? '' : `跟随当前档案「${active?.name || ''}」 · `;
+        summaryEl.textContent = `${prefix}工作流：${wf?.name || '未绑定工作流'} · 固定词：${fx?.name || '未绑定固定词'}`;
     },
 
     profileSectionHtml(profile, profileList, workflow, fixed) {
@@ -1082,14 +1173,12 @@ export const settingsMethods = {
         const collapsed = this._isSettingsSectionCollapsed(id);
         return `
             <section class="cps-settings-section ${collapsed ? 'is-collapsed' : ''}" data-section="${htmlValue(id)}">
-                <div class="cps-settings-section-head">
+                <div class="cps-settings-section-head" data-action="toggle-settings-section" data-section="${htmlValue(id)}" role="button" tabindex="0" aria-expanded="${!collapsed}">
                     <div>
                         <b>${htmlValue(title)}</b>
                         <span class="cps-meta">${htmlValue(description)}</span>
                     </div>
-                    <button type="button" class="cps-icon-btn" data-action="toggle-settings-section" data-section="${htmlValue(id)}" title="折叠/展开">
-                        <i class="fa-solid fa-chevron-${collapsed ? 'down' : 'up'}"></i>
-                    </button>
+                    <span class="cps-section-chevron" aria-hidden="true"><i class="fa-solid fa-chevron-${collapsed ? 'down' : 'up'}"></i></span>
                 </div>
                 <div class="cps-settings-section-body">${bodyHtml}</div>
             </section>`;

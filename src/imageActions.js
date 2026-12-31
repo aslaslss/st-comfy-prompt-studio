@@ -28,6 +28,7 @@ import {
     normalizeOutfit,
 } from './wardrobe.js';
 import { getSTContext } from './stIntegration.js';
+import { getProfiles, resolveProfileIdForTask } from './profileManager.js';
 import { resolveImageBlob } from './diskStorage.js';
 import { getPhoneCoreApi, saveImageToPhoneModal } from './v25Features.js';
 import { toast, openModal, copyText, formatDateTime, createImageThumbnail } from './uiKit.js';
@@ -180,7 +181,7 @@ export function openUnifiedLightbox(items = [], startIndex = 0, { onOpenDrawer =
                 </div>
                 <div class="cps-lightbox-actions">
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="zoom"><i class="fa-solid fa-magnifying-glass-${zoomed ? 'minus' : 'plus'}"></i>${zoomed ? '适应屏幕' : '放大'}</button>
-                    ${onOpenDrawer ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="edit"><i class="fa-solid fa-sliders"></i>快捷修改</button>` : ''}
+                    ${onOpenDrawer ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="edit"><i class="fa-solid fa-sliders"></i>✏️ 查看/微调提示词重绘</button>` : ''}
                     ${onInpaint ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="inpaint"><i class="fa-solid fa-paintbrush"></i>局部重绘</button>` : ''}
                     ${onUpscaleDetailer ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="upscale"><i class="fa-solid fa-wand-magic-sparkles"></i>修脸/高清</button>` : ''}
                     ${onSaveToPhone ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-lb="save-phone"><i class="fa-solid fa-mobile-screen-button"></i>📱 存进小手机</button>` : ''}
@@ -562,8 +563,24 @@ export const imageActionMethods = {
         const hasSnap = Boolean(snap);
         const fallbackChar = item.characterId ? this.activeCharacter?.(item.characterId) : null;
         const fallbackOutfit = item.outfitId ? (this.outfits || []).find((o) => o.id === item.outfitId) : null;
-        const currentPrompt = item.positive || record?.positive || snap?.editorText || fallbackChar?.appearance || fallbackOutfit?.prompt || '';
+        const currentPrompt = item.rawPrompt || item.positive || record?.positive || snap?.editorText || fallbackChar?.appearance || fallbackOutfit?.prompt || '';
         const currentSeed = Number.isFinite(Number(item.seed ?? record?.seed)) ? Number(item.seed ?? record?.seed) : -1;
+        // R7.1: 快捷重绘默认沿用该图记录的 profileId / 所属任务档案，并允许在抽屉内临时换档案重绘。
+        const profileMap = getProfiles() || {};
+        const profileList = Object.values(profileMap);
+        const recSource = String(record?.source || item.source || '').toLowerCase();
+        const recTask = String(record?.taskType || item.taskType || '').toLowerCase();
+        const taskKey = (/comic/.test(recTask) || /comic/.test(recSource))
+            ? 'comic'
+            : ((/chat-illustration|illustration/.test(recSource) || /chatillustr/.test(recTask) || item.mesId !== undefined) ? 'chatIllustration' : 'workbench');
+        const recordedProfileId = String(item.profileId || record?.profileId || '').trim();
+        const defaultTaskProfileId = resolveProfileIdForTask(taskKey);
+        const defaultProfileName = profileMap[defaultTaskProfileId]?.name || '当前档案';
+        const defaultProfileSelected = (recordedProfileId && profileMap[recordedProfileId]) ? recordedProfileId : '';
+        const profileOptionsHtml = [
+            `<option value="" ${defaultProfileSelected === '' ? 'selected' : ''}>跟随${taskKey === 'comic' ? '剧情漫画' : taskKey === 'chatIllustration' ? '正文插图' : '工作台'}专用档案（当前：${htmlValue(defaultProfileName)}）</option>`,
+            ...profileList.map((p) => `<option value="${htmlValue(p.id)}" ${defaultProfileSelected === p.id ? 'selected' : ''}>${htmlValue(p.name)}</option>`),
+        ].join('');
 
         const modeHint = hasSnap
             ? '已识别完整工作台快照，可直接微调提示词重绘、回填工作台或锁种微调。'
@@ -588,6 +605,7 @@ export const imageActionMethods = {
             subtitle: modeHint,
             wide: true,
             onClose: () => {
+                this.closeAutocomplete?.();
                 if (createdDrawerUrl) {
                     try { URL.revokeObjectURL(createdDrawerUrl); } catch { /* ignore */ }
                 }
@@ -597,8 +615,9 @@ export const imageActionMethods = {
                     ${drawerThumbUrl ? `<div class="cps-quick-edit-thumb"><img src="${htmlValue(drawerThumbUrl)}" alt="当前图片"></div>` : ''}
                     <div class="cps-quick-edit-form">
                         <div class="cps-field">
-                            <label for="cps-qe-prompt">${fallbackOutfit && !hasSnap ? '服装提示词（重绘纯服装静物）' : fallbackChar && !hasSnap ? '角色外貌提示词（重绘封面）' : '提示词（可直接修改后重绘）'}</label>
-                            <textarea id="cps-qe-prompt" class="cps-input" rows="4">${htmlValue(currentPrompt)}</textarea>
+                            <label for="cps-qe-prompt">${fallbackOutfit && !hasSnap ? '服装提示词（重绘纯服装静物）' : fallbackChar && !hasSnap ? '角色外貌提示词（重绘封面）' : '提示词（可直接修改后重绘，支持 @角色 / @服装 / @动作 / @场景 联想）'}</label>
+                            <textarea id="cps-qe-prompt" class="cps-input" rows="4" data-cps-at-textarea="1">${htmlValue(currentPrompt)}</textarea>
+                            <span class="cps-help">出图前会自动展开 @ 词条（最新 TavernDB + Comfy 角色/衣柜/玩法库）；原始 @ 写法会保留在上下文中便于下次继续微调。</span>
                         </div>
                         <div class="cps-settings-grid cps-settings-grid-2">
                             <div class="cps-field">
@@ -614,6 +633,11 @@ export const imageActionMethods = {
                                     <option value="replace">原位替换当前图片</option>
                                     <option value="new">保留旧图，另存新记录</option>
                                 </select>
+                            </div>
+                            <div class="cps-field">
+                                <label for="cps-qe-profile">重绘所用档案（画风/工作流）</label>
+                                <select id="cps-qe-profile" class="cps-input cps-select">${profileOptionsHtml}</select>
+                                <span class="cps-help">默认沿用该图记录/所属任务档案，可随时切换其它档案换画风重绘。</span>
                             </div>
                         </div>
                         <div class="cps-btn-row cps-btn-row-wrap">
@@ -638,6 +662,15 @@ export const imageActionMethods = {
                 this.setImageAsCoverFlow(item, 'outfit');
             }
         });
+        const qeTextarea = modal.body.querySelector('#cps-qe-prompt');
+        if (qeTextarea) {
+            if (typeof this.bindAtTextarea === 'function') {
+                this.bindAtTextarea(qeTextarea);
+            } else if (typeof this.scheduleAutocomplete === 'function') {
+                qeTextarea.addEventListener('input', () => this.scheduleAutocomplete(qeTextarea, 60));
+                qeTextarea.addEventListener('keydown', (ev) => this.handleAutocompleteKeyDown?.(ev));
+            }
+        }
 
         const footer = document.createElement('div');
         footer.className = 'cps-form-actions';
@@ -652,18 +685,29 @@ export const imageActionMethods = {
         regen.className = 'cps-btn cps-btn-primary';
         regen.innerHTML = '<i class="fa-solid fa-bolt"></i>立即重绘';
         regen.addEventListener('click', async () => {
-            const nextPrompt = String(modal.body.querySelector('#cps-qe-prompt')?.value || '').trim();
-            if (!nextPrompt) {
+            const rawNext = String(modal.body.querySelector('#cps-qe-prompt')?.value || '').trim();
+            if (!rawNext) {
                 toast('提示词不能为空。', 'warning');
                 return;
             }
+            let nextPrompt = rawNext;
+            try {
+                if (typeof this.expandAtTextForComic === 'function') {
+                    const exp = await this.expandAtTextForComic(rawNext);
+                    if (exp && exp.text) nextPrompt = String(exp.text);
+                }
+            } catch {
+                nextPrompt = rawNext;
+            }
             const seedChoice = modal.body.querySelector('#cps-qe-seed')?.value === 'same' && currentSeed >= 0 ? currentSeed : -1;
             const replaceInPlace = modal.body.querySelector('#cps-qe-replace')?.value === 'replace';
+            const chosenProfile = String(modal.body.querySelector('#cps-qe-profile')?.value || '').trim();
+            const overrideProfileId = chosenProfile || resolveProfileIdForTask(taskKey) || undefined;
             modal.close();
 
             const notifyRegen = (res) => {
-                onRegenerated?.(res, { replaceInPlace, prompt: nextPrompt });
-                item.onChanged?.(res, { replaceInPlace, prompt: nextPrompt });
+                onRegenerated?.(res, { replaceInPlace, prompt: nextPrompt, rawPrompt: rawNext });
+                item.onChanged?.(res, { replaceInPlace, prompt: nextPrompt, rawPrompt: rawNext });
             };
             try {
                 if (fallbackOutfit && !hasSnap) {
@@ -672,6 +716,7 @@ export const imageActionMethods = {
                         overridePositive: pure.positive,
                         overrideNegative: pure.negative,
                         overrideSeed: seedChoice,
+                        overrideProfileId,
                         skipFixedPrompts: true,
                         outfitIds: [fallbackOutfit.id],
                         characterIds: [],
@@ -697,6 +742,7 @@ export const imageActionMethods = {
                     await this.generate?.({
                         overridePositive: nextPrompt,
                         overrideSeed: seedChoice,
+                        overrideProfileId,
                         characterIds: [fallbackChar.id],
                         onSuccess: async (res) => {
                             if (replaceInPlace && res?.images?.[0]?.blob) {
@@ -719,6 +765,8 @@ export const imageActionMethods = {
                 await this.generate?.({
                     overridePositive: nextPrompt,
                     overrideSeed: seedChoice,
+                    overrideProfileId,
+                    disableDynamicState: taskKey === 'chatIllustration' || taskKey === 'comic',
                     characterIds: item.characterIds || record?.characterIds || [],
                     outfitIds: item.outfitIds || record?.outfitIds || [],
                     replaceHistoryId: replaceInPlace ? (item.historyId || record?.id || '') : '',

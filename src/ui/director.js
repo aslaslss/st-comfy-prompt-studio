@@ -2146,14 +2146,40 @@ export const directorMethods = {
                 <button type="button" class="cps-filter-chip" data-sp-filter="pose">表情动作 (${this.posePresets.length})</button>
                 <button type="button" class="cps-filter-chip" data-sp-filter="scene">完整场景 (${this.scenePresets.length})</button>
                 <button type="button" class="cps-filter-chip" data-sp-filter="full_combo">完整搭配 (${this.fullCombos.length})</button>
+                <button type="button" class="cps-filter-chip" data-sp-filter="playlib">⚡ 状态栏玩法库</button>
             </div>
             <div class="cps-dir-picker-search"><input id="cps-dir-scene-search" type="search" class="cps-input cps-input-sm" placeholder="搜索名称 / 别名 / 提示词…" autocomplete="off"></div>
-            <div class="cps-dir-picker-list" id="cps-dir-scene-pick-list">${renderListHtml()}</div>`, { wide: true });
+            <div class="cps-dir-picker-list" id="cps-dir-scene-pick-list">${renderListHtml()}</div>
+            <div class="cps-dir-playlib-wrap" id="cps-dir-playlib-wrap" hidden></div>`, { wide: true });
         if (!pop) return;
 
         const refreshListOnly = () => {
             const listEl = pop.querySelector('#cps-dir-scene-pick-list');
-            if (listEl) listEl.innerHTML = renderListHtml();
+            const wrapEl = pop.querySelector('#cps-dir-playlib-wrap');
+            const searchEl = pop.querySelector('.cps-dir-picker-search');
+            const isPlay = activeFilter === 'playlib';
+            if (listEl) {
+                listEl.hidden = isPlay;
+                if (!isPlay) listEl.innerHTML = renderListHtml();
+            }
+            if (searchEl) searchEl.hidden = isPlay;
+            if (wrapEl) {
+                wrapEl.hidden = !isPlay;
+                if (isPlay) {
+                    if (!wrapEl.dataset.cpsPlayBound) {
+                        wrapEl.dataset.cpsPlayBound = '1';
+                        wrapEl.innerHTML = '<div class="cps-playlib-empty-s"><i class="fa-solid fa-spinner fa-spin"></i>正在读取状态栏玩法库…</div>';
+                        this.bindPlayLibraryPanel?.(wrapEl, {
+                            onFill: (prompt, play, entry) => {
+                                this.closeDirectorPopover();
+                                this.applyPlayPromptToScene?.(prompt);
+                            },
+                        }).catch((err) => {
+                            wrapEl.innerHTML = `<div class="cps-playlib-empty-s">读取状态栏玩法库失败：${htmlValue(String(err?.message || err))}</div>`;
+                        });
+                    }
+                }
+            }
         };
         const searchInput = pop.querySelector('#cps-dir-scene-search');
         if (searchInput) {
@@ -2592,7 +2618,7 @@ export const directorMethods = {
             posePresets: this.posePresets || [],
             scenePresets: this.scenePresets || [],
             fullCombos: this.fullCombos || [],
-            customKeywords: getCustomKeywords(),
+            customKeywords: [...getCustomKeywords(), ...(this.getPlayLibraryAtKeywords?.() || [])],
             currentCardKey: cardKey,
         });
         this._atIndexCache = buildAtIndex(entries);

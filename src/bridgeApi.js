@@ -21,8 +21,6 @@ import {
     getAutoCoverConfig,
     getChatIllustrationSettings,
     saveChatIllustrationSettings,
-    getAutoStorySyncSettings,
-    saveAutoStorySyncSettings,
     getDbSyncSettings,
     saveDbSyncSettings,
     getDynamicStateSettings,
@@ -32,6 +30,7 @@ import {
     setActiveProfile,
     setUiState,
     normalizeSeedMode,
+    resolveProfileIdForTask,
     makeId,
 } from './profileManager.js';
 import { TASK_PRIORITY } from './comfyApi.js';
@@ -455,7 +454,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             ? Number(ui.lastSeed)
             : null;
         const chatIllustrationEnabled = Boolean(getChatIllustrationSettings().enabled);
-        const autoStorySyncEnabled = Boolean(getAutoStorySyncSettings().enabled);
         const dbSyncEnabled = Boolean(dbSyncCfg.enabled);
         const dynamicStateOverlayEnabled = Boolean(getDynamicStateSettings().enabled);
         const activeWorkflow = active?.workflowId ? workflows[active.workflowId] : null;
@@ -505,7 +503,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
             counts,
             featureToggles: {
                 chatIllustration: chatIllustrationEnabled,
-                autoStorySync: autoStorySyncEnabled,
                 dbSync: dbSyncEnabled,
                 dynamicStateOverlay: dynamicStateOverlayEnabled,
             },
@@ -525,7 +522,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 hasDrawAssetTable: Boolean(app?.dbSyncHasDrawAssetTable),
             },
             chatIllustrationEnabled,
-            autoStorySyncEnabled,
             autoCoverEnabled: Boolean(getAutoCoverConfig().enabled),
             queueLength: queue.total,
             activeJobs: queue.active,
@@ -922,7 +918,14 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     mergeNegative: true,
                     overrideWidth: request.width,
                     overrideHeight: request.height,
-                    overrideProfileId: request.profileId || request.overrideProfileId || undefined,
+                    overrideProfileId: (() => {
+                        const explicit = request.profileId || request.overrideProfileId || '';
+                        if (explicit) return explicit;
+                        const srcRaw = String(request.source || '').toLowerCase();
+                        if (!isExternalStatusbarOrPhoneSource(request.source)) return undefined;
+                        const taskKey = /phone/.test(srcRaw) ? 'phone' : 'statusbar';
+                        return resolveProfileIdForTask(taskKey) || undefined;
+                    })(),
                     overrideSeed: request.seed !== undefined && request.seed !== null ? Number(request.seed) : undefined,
                     characterIds,
                     extraPresetRefs,
@@ -1739,15 +1742,6 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 }
                 return { ok: true, key, enabled: flag };
             }
-            if (key === 'autoStorySync') {
-                saveAutoStorySyncSettings({ enabled: flag });
-                if (app?.booted && app.mounted && !app.root?.hidden) {
-                    const tab = app.uiState?.().activeTab;
-                    if (tab === 'wardrobe') app.renderWardrobe?.();
-                    else if (tab === 'settings') app.renderSettings?.({ preserveScroll: true });
-                }
-                return { ok: true, key, enabled: flag };
-            }
             if (key === 'dbSync') {
                 saveDbSyncSettings({ enabled: flag });
                 if (app?.booted) {
@@ -1768,7 +1762,7 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                 }
                 return { ok: true, key: 'dynamicStateOverlay', enabled: flag };
             }
-            throw new Error(`不支持的功能开关：${key}（仅支持 chatIllustration / autoStorySync / dbSync / dynamicStateOverlay）。`);
+            throw new Error(`不支持的功能开关：${key}（仅支持 chatIllustration / dbSync / dynamicStateOverlay）。`);
         },
 
         /* 7. Companion UI Integration, Presets By Kind, Gallery, Style Rules & DB Sync */

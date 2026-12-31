@@ -43,6 +43,7 @@ import {
     saveAiRoutingSettings,
     getChatIllustrationSettings,
     saveChatIllustrationSettings,
+    resolveProfileIdForTask,
     syncActiveApiProfile,
     getApiProfiles,
     getActiveApiProfile,
@@ -380,9 +381,10 @@ import { imageActionMethods, bindUnifiedImageGestures } from './imageActions.js'
 import { getCurrentChatKey as resolveCurrentChatKey } from './chatScope.js';
 import { chatIllustrationMethods } from './chatIllustration.js';
 import { aiAssistantMethods } from './ui/aiAssistant.js';
-import { autoStorySyncMethods } from './autoStorySync.js';
 import { dbAssetSyncMethods } from './dbAssetSync.js';
 import { promptHubModalMethods } from './ui/promptHubModal.js';
+import { comicMethods } from './ui/comic.js';
+import { playLibraryMethods } from './playLibraryBridge.js';
 import { DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT } from './defaultData.js';
 
 let activeApp = null;
@@ -489,8 +491,6 @@ export class PromptStudioApp {
         this.libraryOutfitLimit = 120;
         this.extractState = null;
         this.extractSession = null;
-        this.autoStorySyncBusy = false;
-        this.autoStorySyncCounter = 0;
         this.aiModelMenuOpen = false;
         this.aiModelQuery = '';
         this.aiModelsLoading = false;
@@ -952,7 +952,6 @@ export class PromptStudioApp {
         this.unbindStCardEvents = null;
         this.destroyChatIllustrationHost?.();
         this.destroyAiAssistantDrawer?.();
-        this.destroyAutoStorySync?.();
         this.destroyDbAssetSync?.();
         if (this.onDocumentPointerDown) document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
         if (this.onWindowResize) window.removeEventListener('resize', this.onWindowResize);
@@ -1048,8 +1047,8 @@ export class PromptStudioApp {
                 this.applyWorldWorkspaceForCard?.(curCard.cardKey, curCard.cardName);
             }
         });
-        this.initAutoStorySync?.();
         this.applyTheme();
+        this.initPlayLibraryBridge?.();
         this.wasMobileViewport = this.isMobileViewport();
         this.applyShellState();
         this._renderedOnce = false;
@@ -1273,7 +1272,7 @@ export class PromptStudioApp {
         const ui = this.uiState();
         const shell = this.root.querySelector('#cps-shell');
         if (!shell) return;
-        const tab = ui.activeTab === 'settings' ? 'settings' : ui.activeTab === 'wardrobe' ? 'wardrobe' : 'workbench';
+        const tab = ui.activeTab === 'settings' ? 'settings' : ui.activeTab === 'wardrobe' ? 'wardrobe' : ui.activeTab === 'comic' ? 'comic' : 'workbench';
         const isWorkbench = tab === 'workbench';
         if (!isWorkbench && this.mobileSidebarOpen) {
             this.mobileSidebarOpen = false;
@@ -1304,9 +1303,11 @@ export class PromptStudioApp {
         const workbench = shell.querySelector('#cps-pane-workbench');
         const wardrobe = shell.querySelector('#cps-pane-wardrobe');
         const settings = shell.querySelector('#cps-pane-settings');
+        const comic = shell.querySelector('#cps-pane-comic');
         if (workbench) workbench.hidden = tab !== 'workbench';
         if (wardrobe) wardrobe.hidden = tab !== 'wardrobe';
         if (settings) settings.hidden = tab !== 'settings';
+        if (comic) comic.hidden = tab !== 'comic';
         const glossary = shell.querySelector('#cps-editor-glossary');
         if (glossary) {
             const collapsed = Boolean(ui.glossaryCollapsed);
@@ -1332,7 +1333,7 @@ export class PromptStudioApp {
     }
 
     switchTab(tab, { persist = true } = {}) {
-        const target = tab === 'settings' ? 'settings' : tab === 'wardrobe' ? 'wardrobe' : 'workbench';
+        const target = tab === 'settings' ? 'settings' : tab === 'wardrobe' ? 'wardrobe' : tab === 'comic' ? 'comic' : 'workbench';
         this._lastActiveTab = target;
         if (persist) setUiState({ activeTab: target }, { deferSave: true });
         // Switching tabs on a phone always lands with the drawer closed.
@@ -1340,7 +1341,9 @@ export class PromptStudioApp {
         this.combobox?.close();
         this.applyShellState();
         if (target === 'wardrobe') this.maybeScheduleDbSyncForCurrentCard?.();
-        if (target === 'settings') {
+        if (target === 'comic') {
+            this.renderComicWorkshop?.();
+        } else if (target === 'settings') {
             const settingsRoot = this.root?.querySelector('#cps-settings-root');
             const hasShell = Boolean(settingsRoot?.querySelector('[data-settings-shell="1"]'));
             if (!hasShell || this._settingsDirty) {
@@ -1400,6 +1403,10 @@ export class PromptStudioApp {
             this._wardrobeDirty = true;
         } else if (activeTab === 'wardrobe') {
             this.renderWardrobe();
+            this._settingsDirty = true;
+        } else if (activeTab === 'comic') {
+            this.renderComicWorkshop?.();
+            this._wardrobeDirty = true;
             this._settingsDirty = true;
         } else {
             this._wardrobeDirty = true;
@@ -2532,6 +2539,12 @@ export class PromptStudioApp {
             this.addLoraFromInput().catch((error) => this.reportError(error, '添加 LoRA 失败'));
             return;
         }
+        if ((event.key === 'Enter' || event.key === ' ') && target.closest?.('.cps-settings-section-head') && target === target.closest('.cps-settings-section-head')) {
+            event.preventDefault();
+            const head = target.closest('.cps-settings-section-head');
+            this.executeAction('toggle-settings-section', head, event);
+            return;
+        }
         if ((event.key === 'Enter' || event.key === ' ') && target.closest?.('.cps-cap-body')) {
             event.preventDefault();
             const index = Number(target.closest('.cps-cap-body').dataset.index);
@@ -2585,6 +2598,8 @@ export class PromptStudioApp {
         }
         const actionEl = targetEl.closest?.('[data-action]');
         if (!actionEl) return;
+        const innerHeadBtn = targetEl.closest?.('.cps-settings-section-head button');
+        if (innerHeadBtn && innerHeadBtn !== actionEl && !innerHeadBtn.hasAttribute('data-action')) return;
         if (actionEl.tagName === 'INPUT' || actionEl.tagName === 'SELECT' || actionEl.tagName === 'TEXTAREA') return;
         const action = actionEl.dataset.action;
         if (!action) return;
@@ -2637,6 +2652,9 @@ export class PromptStudioApp {
 
     onRootInput(event) {
         const target = event.target;
+        if (target.matches?.('[data-cps-at-textarea="1"]')) {
+            this.scheduleAutocomplete(target, 60);
+        }
         if (target.id === 'cps-slot-character' || target.id === 'cps-slot-outfit' || target.id === 'cps-slot-scene') {
             const slot = target.id.replace('cps-slot-', '');
             this.onDirectorSlotInput?.(slot, target.value);
@@ -2786,14 +2804,6 @@ export class PromptStudioApp {
                     if (val) this.remountAllChatIllustrations?.();
                     this.renderSettings({ preserveScroll: true });
                 }
-            }
-            return;
-        }
-        if (target.matches?.('[data-ass-bind]')) {
-            const key = target.dataset.assBind;
-            if (key) {
-                const val = target.type === 'checkbox' ? Boolean(target.checked) : target.value;
-                this.saveAutoStorySyncField?.(key, val);
             }
             return;
         }
@@ -3113,8 +3123,11 @@ export class PromptStudioApp {
                 if (nextCollapsed) this.collapsedSections.add(section);
                 else this.collapsedSections.delete(section);
                 sectionEl?.classList.toggle('is-collapsed', nextCollapsed);
-                const icon = el.querySelector('i');
+                const icon = el.querySelector('i') || el.closest('.cps-settings-section')?.querySelector('.cps-section-chevron i');
                 if (icon) icon.className = `fa-solid fa-chevron-${nextCollapsed ? 'down' : 'up'}`;
+                const headEl = sectionEl?.querySelector('.cps-settings-section-head');
+                if (headEl) headEl.setAttribute('aria-expanded', nextCollapsed ? 'false' : 'true');
+                if (el.getAttribute && el.getAttribute('role') === 'button') el.setAttribute('aria-expanded', nextCollapsed ? 'false' : 'true');
                 const prevMap = (this.uiState().collapsedSections && typeof this.uiState().collapsedSections === 'object')
                     ? this.uiState().collapsedSections
                     : {};
@@ -3920,10 +3933,6 @@ export class PromptStudioApp {
                 }
                 return;
             }
-            case 'auto-story-sync-toggle':
-                return this.toggleAutoStorySync?.();
-            case 'auto-story-sync-scan':
-                return this.runAutoStorySyncScan?.({ manual: true });
             case 'dbsync-import-global':
             case 'dbsync-import-chat':
             case 'dbsync-download-template':
@@ -6539,9 +6548,18 @@ export class PromptStudioApp {
             fixedSnapshot = deepClone(getFixedPresets()[profileSnapshot.fixedPresetId] || this.currentFixed());
             workflowRecord = getWorkflows()[profileSnapshot.workflowId] || null;
         } else {
-            profileSnapshot = deepClone(this.currentProfile());
-            fixedSnapshot = deepClone(this.currentFixed());
-            workflowRecord = this.currentWorkflow();
+            // R7.1: 工作台出图可独立绑定 taskProfiles.workbench（未绑定则沿用当前激活档案）。
+            const workbenchProfileId = resolveProfileIdForTask('workbench');
+            const taskProfile = workbenchProfileId ? getProfiles()[workbenchProfileId] : null;
+            if (taskProfile && taskProfile.id !== this.currentProfile()?.id) {
+                profileSnapshot = deepClone(taskProfile);
+                fixedSnapshot = deepClone(getFixedPresets()[taskProfile.fixedPresetId] || this.currentFixed());
+                workflowRecord = getWorkflows()[taskProfile.workflowId] || null;
+            } else {
+                profileSnapshot = deepClone(this.currentProfile());
+                fixedSnapshot = deepClone(this.currentFixed());
+                workflowRecord = this.currentWorkflow();
+            }
         }
         if (!profileSnapshot) throw new Error('没有可用的配置档案。');
         if (!fixedSnapshot) throw new Error('当前档案没有绑定固定提示词预设。');
@@ -6901,6 +6919,7 @@ export class PromptStudioApp {
                 createdAt: Date.now(),
                 promptId: submitted.promptId,
                 profileName: profileSnapshot.name,
+                profileId: String(profileSnapshot.id || ''),
                 workflowName: workflowRecord.name,
                 workflowId: profileSnapshot.workflowId,
                 fixedPresetId: profileSnapshot.fixedPresetId,
@@ -6998,6 +7017,7 @@ export class PromptStudioApp {
                 negative: assembled.negative,
                 seed: seedInfo.seed,
                 durationMs,
+                profileId: String(profileSnapshot.id || ''),
                 source: String(options.source || 'workbench'),
                 taskType: String(options.taskType || ''),
                 warnings: [...warnings, ...imageWarnings, ...(historyError ? [`历史记录保存失败：${historyError}`] : [])],
@@ -7448,8 +7468,9 @@ Object.assign(
     directorMethods,
     imageActionMethods,
     chatIllustrationMethods,
+    comicMethods,
+    playLibraryMethods,
     aiAssistantMethods,
-    autoStorySyncMethods,
     dbAssetSyncMethods,
     promptHubModalMethods,
     {

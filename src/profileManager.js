@@ -521,59 +521,6 @@ export function saveAiAssistantPrefs(patch = {}) {
     return next;
 }
 
-/* ---------------- Auto story sync settings (v1.12.0) ---------------- */
-
-export function defaultAutoStorySyncSettings() {
-    return {
-        enabled: false,
-        autoAddCharacters: true,
-        autoAddOutfits: true,
-        everyNMessages: 1,
-        recentCount: 3,
-        style: 'moss',
-        notifyToast: true,
-    };
-}
-
-export function normalizeAutoStorySync(input) {
-    const def = defaultAutoStorySyncSettings();
-    const src = isPlainObject(input) ? input : {};
-    const rawEvery = Number(src.everyNMessages);
-    const rawRecent = Number(src.recentCount);
-    const allowedStyle = ['auto', 'moss', 'tag', 'anima', 'nai'];
-    return {
-        enabled: src.enabled === true,
-        autoAddCharacters: src.autoAddCharacters !== false,
-        autoAddOutfits: src.autoAddOutfits !== false,
-        everyNMessages: Number.isFinite(rawEvery) ? Math.max(1, Math.min(20, Math.round(rawEvery))) : def.everyNMessages,
-        recentCount: Number.isFinite(rawRecent) ? Math.max(1, Math.min(10, Math.round(rawRecent))) : def.recentCount,
-        style: allowedStyle.includes(src.style) ? src.style : def.style,
-        notifyToast: src.notifyToast !== false,
-    };
-}
-
-export function getAutoStorySyncSettings() {
-    const settings = getSettings();
-    if (!settings) return normalizeAutoStorySync(null);
-    if (!isPlainObject(settings.autoStorySync)) {
-        settings.autoStorySync = normalizeAutoStorySync(null);
-    }
-    return settings.autoStorySync;
-}
-
-export function saveAutoStorySyncSettings(patch = {}) {
-    const settings = getSettings();
-    const current = normalizeAutoStorySync(settings.autoStorySync);
-    const next = normalizeAutoStorySync({
-        ...current,
-        ...(isPlainObject(patch) ? patch : {}),
-    });
-    settings.autoStorySync = next;
-    saveSettingsSoon();
-    notifySettingsChange('auto-story-sync');
-    return next;
-}
-
 /* ---------------- Database Asset Sync (Shujuku / 绘图资产表) ---------------- */
 
 export function defaultDbSyncSettings() {
@@ -942,6 +889,7 @@ function buildDefaultSettings() {
         aiRouting: deepClone(DEFAULT_AI_ROUTING),
         customKeywords: deepClone(DEFAULT_CUSTOM_KEYWORDS),
         chatIllustration: deepClone(DEFAULT_CHAT_ILLUSTRATION),
+        taskProfiles: normalizeTaskProfiles(null),
         packs: {
             mirror: 'raw',
             customPrefix: '',
@@ -1019,7 +967,6 @@ function buildDefaultSettings() {
         },
         extractPrefs: normalizeExtractPrefs(null),
         aiAssistantPrefs: normalizeAiAssistantPrefs(null),
-        autoStorySync: normalizeAutoStorySync(null),
         dbSync: normalizeDbSyncSettings(null),
         autoCoverConfig: defaultAutoCoverConfig(),
         engineRules: defaultEngineRules(),
@@ -1271,9 +1218,9 @@ export function initSettings({ force = false } = {}) {
     merged.aiRouting = normalizeAiRouting(current?.aiRouting ?? merged.aiRouting);
     merged.customKeywords = normalizeCustomKeywords(current?.customKeywords ?? merged.customKeywords);
     merged.chatIllustration = normalizeChatIllustrationSettings(current?.chatIllustration ?? merged.chatIllustration);
+    merged.taskProfiles = normalizeTaskProfiles(current?.taskProfiles ?? merged.taskProfiles);
     merged.extractPrefs = normalizeExtractPrefs(current?.extractPrefs ?? merged.extractPrefs);
     merged.aiAssistantPrefs = normalizeAiAssistantPrefs(current?.aiAssistantPrefs ?? merged.aiAssistantPrefs);
-    merged.autoStorySync = normalizeAutoStorySync(current?.autoStorySync ?? merged.autoStorySync);
     merged.dbSync = normalizeDbSyncSettings(current?.dbSync ?? merged.dbSync);
     merged.autoCoverConfig = normalizeAutoCoverConfig(current?.autoCoverConfig ?? merged.autoCoverConfig);
     merged.engineRules = normalizeEngineRules(current?.engineRules ?? merged.engineRules);
@@ -2190,6 +2137,14 @@ export function saveCustomKeywords(list) {
 export function normalizeChatIllustrationSettings(input) {
     const raw = isPlainObject(input) ? input : {};
     const def = DEFAULT_CHAT_ILLUSTRATION;
+    const legacySys = String(raw.systemPrompt ?? '');
+    const legacyUser = String(raw.userPrompt ?? '');
+    const systemPrompt = (!legacySys.trim() || legacySys.includes('Reference them ONLY by matchedCharacterId and/or @CharacterName'))
+        ? def.systemPrompt
+        : legacySys;
+    const userPrompt = (!legacyUser.trim() || legacyUser.includes('Character Library (id | name | aliases):'))
+        ? def.userPrompt
+        : legacyUser;
     return {
         enabled: raw.enabled === true,
         triggerMode: raw.triggerMode === 'auto' ? 'auto' : 'manual',
@@ -2199,8 +2154,14 @@ export function normalizeChatIllustrationSettings(input) {
         smartMaxCount: clampNumber(raw.smartMaxCount, 1, 4, 3),
         autoAddNewChar: raw.autoAddNewChar === true,
         collapsePolicy: ['all_open', 'latest2', 'all_collapsed'].includes(raw.collapsePolicy) ? raw.collapsePolicy : 'latest2',
-        systemPrompt: String(raw.systemPrompt ?? def.systemPrompt),
-        userPrompt: String(raw.userPrompt ?? def.userPrompt),
+        systemPrompt,
+        userPrompt,
+        comicPanelCount: Number(raw.comicPanelCount) === 6 ? 6 : 4,
+        comicLayout: ['grid-2x2', 'grid-2x3', 'manga-page', 'webtoon-strip'].includes(String(raw.comicLayout || '')) ? String(raw.comicLayout) : 'grid-2x2',
+        comicRenderMode: raw.comicRenderMode === 'single' ? 'single' : 'panels',
+        comicFilter: ['color', 'manga', 'film'].includes(String(raw.comicFilter || '')) ? String(raw.comicFilter) : 'color',
+        comicShowBubbles: raw.comicShowBubbles !== false,
+        referenceSelectedPlays: raw.referenceSelectedPlays === true,
     };
 }
 
@@ -2222,6 +2183,61 @@ export function saveChatIllustrationSettings(patch = {}) {
     saveSettingsSoon();
     notifySettingsChange('chat-illustration');
     return settings.chatIllustration;
+}
+
+/* -------------------------------------------------------------------------- */
+/* R7.1 Task → Profile routing (按功能独立指定配置档案)                         */
+/* -------------------------------------------------------------------------- */
+
+export const TASK_PROFILE_KEYS = Object.freeze(['workbench', 'chatIllustration', 'comic', 'statusbar', 'phone']);
+
+export function defaultTaskProfiles() {
+    return { workbench: '', chatIllustration: '', comic: '', statusbar: '', phone: '' };
+}
+
+export function normalizeTaskProfiles(input) {
+    const src = isPlainObject(input) ? input : {};
+    const out = defaultTaskProfiles();
+    for (const key of TASK_PROFILE_KEYS) {
+        out[key] = typeof src[key] === 'string' ? src[key].trim() : '';
+    }
+    return out;
+}
+
+export function getTaskProfiles() {
+    const settings = getSettings();
+    if (!isPlainObject(settings.taskProfiles)) {
+        settings.taskProfiles = normalizeTaskProfiles(null);
+    }
+    return settings.taskProfiles;
+}
+
+export function saveTaskProfiles(patch = {}) {
+    const settings = getSettings();
+    settings.taskProfiles = normalizeTaskProfiles({
+        ...getTaskProfiles(),
+        ...(isPlainObject(patch) ? patch : {}),
+    });
+    saveSettingsSoon();
+    notifySettingsChange('task-profiles');
+    return settings.taskProfiles;
+}
+
+/**
+ * Resolve which profile id a task should use.
+ * Priority: explicit (if exists) > taskProfiles[taskKey] (if exists) > active profile.
+ */
+export function resolveProfileIdForTask(taskKey = '', explicitProfileId = '') {
+    const settings = getSettings();
+    const profiles = settings.profiles || {};
+    const explicit = String(explicitProfileId || '').trim();
+    if (explicit && profiles[explicit]) return explicit;
+    const key = String(taskKey || '').trim();
+    const tp = isPlainObject(settings.taskProfiles) ? settings.taskProfiles : {};
+    const bound = String(tp[key] || '').trim();
+    if (bound && profiles[bound]) return bound;
+    if (settings.activeProfileId && profiles[settings.activeProfileId]) return settings.activeProfileId;
+    return Object.keys(profiles)[0] || '';
 }
 
 export function getPackSettings() {
@@ -2376,7 +2392,6 @@ export function replaceSettings(nextSettings) {
     settings.chatIllustration = normalizeChatIllustrationSettings(nextSettings?.chatIllustration ?? settings.chatIllustration);
     settings.extractPrefs = normalizeExtractPrefs(nextSettings?.extractPrefs ?? settings.extractPrefs);
     settings.aiAssistantPrefs = normalizeAiAssistantPrefs(nextSettings?.aiAssistantPrefs ?? settings.aiAssistantPrefs);
-    settings.autoStorySync = normalizeAutoStorySync(nextSettings?.autoStorySync ?? settings.autoStorySync);
     settings.dbSync = normalizeDbSyncSettings(nextSettings?.dbSync ?? settings.dbSync);
     settings.engineRules = normalizeEngineRules(nextSettings?.engineRules ?? settings.engineRules);
     settings.autoCoverConfig = normalizeAutoCoverConfig(nextSettings?.autoCoverConfig ?? settings.autoCoverConfig);

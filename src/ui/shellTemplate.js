@@ -21,6 +21,7 @@ export function buildShellTemplate() {
         </div>
         <nav class="cps-tabs" aria-label="主要视图">
             <button type="button" class="cps-tab" data-action="switch-tab" data-tab="workbench"><span class="cps-tab-full">标签工作台</span><span class="cps-tab-short">工作台</span></button>
+            <button type="button" class="cps-tab" data-action="switch-tab" data-tab="comic"><span class="cps-tab-full">漫画工坊</span><span class="cps-tab-short">漫画</span></button>
             <button type="button" class="cps-tab" data-action="switch-tab" data-tab="wardrobe"><span class="cps-tab-full">角色与衣柜</span><span class="cps-tab-short">角色衣柜</span></button>
             <button type="button" class="cps-tab" data-action="switch-tab" data-tab="settings"><span class="cps-tab-full">出图设置</span><span class="cps-tab-short">设置</span></button>
         </nav>
@@ -272,6 +273,9 @@ export function buildShellTemplate() {
                         <button type="button" class="cps-btn cps-btn-primary cps-generate-btn" data-action="generate" title="一键生成（Ctrl+Enter）"><i class="fa-solid fa-bolt"></i>一键生成</button>
                     </div>
                 </footer>
+            </section>
+            <section class="cps-pane cps-pane-comic" id="cps-pane-comic" hidden>
+                <div class="cps-comic-scroll" id="cps-comic-root"></div>
             </section>
             <section class="cps-pane cps-pane-wardrobe" id="cps-pane-wardrobe" hidden>
                 <div class="cps-wardrobe-scroll" id="cps-wardrobe-root"></div>

@@ -1472,7 +1472,6 @@ export const wardrobeMethods = {
                     </div>
                 </div>
                 ${assetsCollapsed ? '' : `
-                    ${this.autoStorySyncWardrobeBarHtml ? this.autoStorySyncWardrobeBarHtml() : ''}
                     <div id="cps-assets-selection-slot">${this.assetsSelectionTrayHtml()}</div>
                     <div id="cps-wardrobe-body">${assetBodyHtml}</div>`}
             </section>`;

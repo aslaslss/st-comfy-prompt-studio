@@ -21,7 +21,39 @@ export const autocompleteMethods = {
         if (!el || el.tagName !== 'TEXTAREA' || el.readOnly || el.disabled) return false;
         if (el.id === 'cps-editor-text') return true;
         if (el.id === 'cps-slot-character' || el.id === 'cps-slot-outfit' || el.id === 'cps-slot-scene') return true;
+        if (el.matches?.('[data-cps-at-textarea="1"]')) return true;
         return el.matches?.('#cps-fixed-pre, #cps-fixed-post, #cps-fixed-negative, .cps-fixed-textarea[data-bind^="fixed."]');
+    },
+
+    /**
+     * R7.1: 统一的 @ 文本框绑定器（挂载到 PromptStudioApp.prototype）。
+     * 幂等防重绑；绑定 input（延迟 60ms 调度）、keydown 与 IME 组合事件。
+     * 供快捷修改抽屉、正文插图/漫画单格弹窗、工坊分镜等任意 data-cps-at-textarea 输入框复用。
+     */
+    bindAtTextarea(textarea) {
+        if (!textarea) return;
+        if (textarea.dataset) {
+            if (textarea.dataset.cpsAtBound === '1') return;
+            textarea.dataset.cpsAtBound = '1';
+        } else {
+            if (textarea._cpsAtBound) return;
+            textarea._cpsAtBound = true;
+        }
+        try { textarea.setAttribute('data-cps-at-textarea', '1'); } catch { /* ignore */ }
+        if (!this.ac) this.ac = { open: false, items: [], index: 0, target: null, context: null, thumbUrls: [] };
+        textarea.addEventListener('input', () => {
+            this.scheduleAutocomplete?.(textarea, 60);
+        });
+        textarea.addEventListener('keydown', (ev) => {
+            this.handleAutocompleteKeyDown?.(ev);
+        });
+        textarea.addEventListener('compositionstart', () => {
+            if (this.ac) this.ac.composing = true;
+        });
+        textarea.addEventListener('compositionend', () => {
+            if (this.ac) this.ac.composing = false;
+            this.scheduleAutocomplete?.(textarea, 60);
+        });
     },
 
     scheduleAutocomplete(target, delay = 80) {
@@ -31,13 +63,20 @@ export const autocompleteMethods = {
             clearTimeout(ac.timer);
             ac.timer = null;
         }
-        if (!this.uiState().autoMatch) {
-            this.closeAutocomplete();
-            return;
+        if (!this.uiState().autoMatch && !(this.ac && this.ac.open && this.ac.mode === 'at')) {
+            // @ 联想不依赖标签自动匹配开关：交给 updateAutocomplete 判断是否处于 @ 上下文。
+            const el = target && typeof target.value === 'string' ? target.value : '';
+            const caret = target && typeof target.selectionStart === 'number' ? target.selectionStart : el.length;
+            const atCtx = (target.id === 'cps-editor-text' || target.id?.startsWith?.('cps-slot-') || target.matches?.('[data-cps-at-textarea="1"]'))
+                ? analyzeAtCompletion(el, caret).active : false;
+            if (!atCtx) {
+                this.closeAutocomplete();
+                return;
+            }
         }
         if (!this.tagsLoaded && typeof this.ensureTagsLoaded === 'function') {
             this.ensureTagsLoaded({ render: false }).then(() => {
-                if (this.isOpen && !this.destroyed && document.activeElement === target) {
+                if (this.ac.open && !this.destroyed && document.activeElement === target) {
                     this.updateAutocomplete(target);
                 }
             });
@@ -81,7 +120,8 @@ export const autocompleteMethods = {
 
     ensureAutocompletePopup() {
         if (this.ac.el && this.ac.el.isConnected) return this.ac.el;
-        if (!this.root) return null;
+        // R7.1: 弹窗已 portal 到 document.body，不依赖 this.root 是否已创建/显示，
+        // 以便未打开主界面时从快捷修改抽屉/漫画单格弹窗也能稳定弹出 @ 联想。
         const el = document.createElement('div');
         el.className = 'cps-ac-popup';
         el.id = 'cps-ac-popup';
@@ -178,7 +218,7 @@ export const autocompleteMethods = {
     },
 
     updateAutocomplete(target) {
-        if (!this.root || !this.isAutocompleteTarget(target) || !target.isConnected) {
+        if (!this.isAutocompleteTarget(target) || !target.isConnected) {
             this.closeAutocomplete();
             return;
         }
@@ -189,8 +229,9 @@ export const autocompleteMethods = {
         const text = target.value || '';
         const caret = typeof target.selectionStart === 'number' ? target.selectionStart : text.length;
 
-        // 1. Dedicated @keyword autocomplete (works even if tag autoMatch is off, on editor + 3 slots)
-        const isMainOrSlot = target.id === 'cps-editor-text' || target.id.startsWith('cps-slot-');
+        // 1. Dedicated @keyword autocomplete (works even if tag autoMatch is off, on editor + 3 slots + any data-cps-at-textarea)
+        const isCustomAt = Boolean(target.matches?.('[data-cps-at-textarea="1"]'));
+        const isMainOrSlot = target.id === 'cps-editor-text' || target.id.startsWith('cps-slot-') || isCustomAt;
         if (isMainOrSlot) {
             const atInfo = analyzeAtCompletion(text, caret);
             if (atInfo.active) {
@@ -201,7 +242,7 @@ export const autocompleteMethods = {
                     : target.id === 'cps-slot-outfit' ? 'outfit'
                         : target.id === 'cps-slot-scene' ? 'scene'
                             : 'editor';
-                const slotContext = smartMatch ? rawSlot : 'editor';
+                const slotContext = (smartMatch && !isCustomAt) ? rawSlot : 'editor';
                 if (!this.ac.manualCatLock || this.ac.lastSlotTarget !== target.id) {
                     this.ac.lastSlotTarget = target.id;
                     this.ac.manualCatLock = false;
@@ -438,6 +479,10 @@ export const autocompleteMethods = {
         } else if (target.id === 'cps-slot-character' || target.id === 'cps-slot-outfit' || target.id === 'cps-slot-scene') {
             const slot = target.id.replace('cps-slot-', '');
             this.onDirectorSlotInput?.(slot, result.text);
+        } else if (target.matches?.('[data-cps-at-textarea="1"]')) {
+            try {
+                target.dispatchEvent(new Event('input', { bubbles: true }));
+            } catch { /* ignore */ }
         } else if (target.matches?.('[data-bind]')) {
             this.applyDataBinding(target);
         }
