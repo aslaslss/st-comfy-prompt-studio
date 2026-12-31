@@ -173,6 +173,20 @@ export const settingsMethods = {
         this.ensureDbSyncApiSubscription?.();
         this.combobox?.close();
         const previousScroll = preserveScroll ? root.scrollTop : 0;
+        // R8 4.2: record first visible section + its viewport offset so rebuild restores exact position (no jump-to-bottom).
+        let scrollAnchor = null;
+        if (preserveScroll) {
+            try {
+                const rootRect = root.getBoundingClientRect();
+                for (const sec of root.querySelectorAll('.cps-settings-section[data-section]')) {
+                    const r = sec.getBoundingClientRect();
+                    if (r.bottom > rootRect.top + 8) {
+                        scrollAnchor = { id: sec.dataset.section, offset: r.top - rootRect.top };
+                        break;
+                    }
+                }
+            } catch { scrollAnchor = null; }
+        }
         const previousWorkflow = this.workflowDirty ? root.querySelector('#cps-workflow-json')?.value : null;
         this.settings = getSettings();
         const profile = this.currentProfile();
@@ -490,7 +504,23 @@ export const settingsMethods = {
                 this.workflowDirty = true;
             }
         }
-        root.scrollTop = previousScroll;
+        const restoreSettingsScroll = () => {
+            if (!preserveScroll || !scrollAnchor) {
+                root.scrollTop = previousScroll;
+                return;
+            }
+            const el = root.querySelector(`.cps-settings-section[data-section="${scrollAnchor.id}"]`);
+            if (!el) { root.scrollTop = previousScroll; return; }
+            const rr = root.getBoundingClientRect();
+            const top = el.getBoundingClientRect().top - rr.top;
+            root.scrollTop += (top - scrollAnchor.offset);
+        };
+        restoreSettingsScroll();
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+                try { restoreSettingsScroll(); } catch { /* ignore */ }
+            });
+        }
         this.updateConnectionStatusUI();
         this.updateTranslationFieldsVisibility();
         this.refreshPromptHubCardSummaries?.();

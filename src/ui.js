@@ -4653,7 +4653,14 @@ export class PromptStudioApp {
         }
         saveWorkflow(workflow.id, null, validation.workflow);
         this.workflowDirty = false;
-        this.renderSettings({ preserveScroll: true });
+        // R8 4.3: local UI refresh only — never rebuild the whole settings page (prevents scroll jump / flicker).
+        this.updateWorkflowValidationUI(text);
+        const statusEl = this.root?.querySelector('#cps-workflow-status');
+        if (statusEl) statusEl.textContent = `已保存 · ${formatDateTime(Date.now())}`;
+        const dirtyEl = this.root?.querySelector('#cps-workflow-dirty');
+        if (dirtyEl) dirtyEl.textContent = '';
+        const summaryEl = this.root?.querySelector('#cps-settings-head-meta');
+        if (summaryEl) summaryEl.textContent = `当前档案：${this.currentProfile()?.name || ''} · 所有改动自动保存在酒馆设置中`;
         toast(`工作流「${workflow.name}」已保存。`, 'success');
     }
 
@@ -6721,7 +6728,19 @@ export class PromptStudioApp {
                     ? joinPromptFragments([assembled.negative || '', options.overrideNegative])
                     : options.overrideNegative;
             }
-            if (!options.skipFixedPrompts) {
+            // R8 3.4: mode C native comic temporarily strips anti-text / anti-panel negatives for THIS request only (never mutates saved profile).
+            if (options.allowNativeComicText === true) {
+                // R8.2: expanded strip list also covers chinese text / speech balloon / dialogue / 4koma / manga / comic / multiple views.
+                const stripRe = /\b(?:text|chinese\s+text|speech\s+balloons?|speech\s+bubbles?|dialogue(?:\s+box(?:es)?)?|subtitles?|captions?|4koma|manga|comic|multiple\s+views|comic\s+panel\s+borders?|split\s+screen|multiple\s+panels|collage)\b/i;
+                assembled.negative = String(assembled.negative || '')
+                    .split(',')
+                    .map((token) => token.trim())
+                    .filter((token) => token && !stripRe.test(token))
+                    .join(', ');
+            }
+            // R8.2: floor illustrations/comics already control solo vs multi in the storyboard assembler — skip workbench Solo Lock for them.
+            const soloShieldSkipSources = ['comic-single', 'comic-native', 'chat-illustration', 'comic-panel'];
+            if (!options.skipFixedPrompts && !soloShieldSkipSources.includes(String(options.source || ''))) {
                 assembled.positive = applySoloShield(assembled.positive, {
                     enabled: Boolean(this.uiState().directorSoloLock),
                     style: this.directorStyle(),
@@ -6960,9 +6979,17 @@ export class PromptStudioApp {
                 images: await Promise.all(images.map(async (image) => {
                     const storagePolicy = getStoragePolicy();
                     let diskPath = '';
-                    if (!options._skipHistorySave && storagePolicy?.persistImagesToDisk && image.blob instanceof Blob) {
-                        const up = await uploadImageToSillyTavernDisk(image.blob, { filename: image.filename });
-                        if (up.ok && up.path) diskPath = up.path;
+                    // R8.2 cross-device: floor illustrations/comics always persist to ST server disk (or when policy enables disk persistence);
+                    // upload failures silently fall back to local blob and never abort the image flow.
+                    const floorArtSource = ['chat-illustration', 'comic-panel', 'comic-single', 'comic-native'].includes(String(options.source || ''));
+                    const shouldPersistDisk = floorArtSource || (!options._skipHistorySave && Boolean(storagePolicy?.persistImagesToDisk));
+                    if (shouldPersistDisk && image.blob instanceof Blob) {
+                        try {
+                            const up = await uploadImageToSillyTavernDisk(image.blob, { filename: image.filename });
+                            if (up?.ok && up.path) diskPath = up.path;
+                        } catch {
+                            diskPath = '';
+                        }
                     }
                     return {
                         filename: image.filename,
@@ -7005,6 +7032,7 @@ export class PromptStudioApp {
             return {
                 record: savedRecord,
                 historyId: savedRecord?.id || '',
+                diskPath: savedRecord?.images?.[0]?.diskPath || '',
                 replacedHistoryId,
                 width,
                 height,

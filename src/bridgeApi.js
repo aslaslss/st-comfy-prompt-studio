@@ -932,7 +932,8 @@ export function createBridgeApi({ getApp, ensureApp, version = '2.5.0' } = {}) {
                     source: String(request.source || 'bridge'),
                     taskType: String(request.taskType || ''),
                     priority: inferredPriority,
-                    disableDynamicState: request.disableDynamicState === true,
+                    // R8.2: external statusbar/phone requests default to disabling dynamic-state overlay unless explicitly opted in/out as false.
+                    disableDynamicState: request.disableDynamicState === true || (request.disableDynamicState !== false && isExternalStatusbarOrPhoneSource(request.source)),
                     signal: request.signal || undefined,
                     silentExternal: true,
                     skipConfirm: true,

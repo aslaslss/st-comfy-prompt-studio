@@ -916,11 +916,13 @@ function resolveRpPresentCharacters(app) {
     let location = '';
     const outfits = Array.isArray(app?.outfits) ? app.outfits : [];
     const chars = Array.isArray(app?.characters) ? app.characters : [];
-    const outfitNameForChar = (name) => {
+    // R8.1: only a wardrobe record matched by currentOutfitId is safe to expand as @服装名.
+    const outfitRecForChar = (name) => {
         const rec = chars.find((c) => c?.name === name);
-        if (!rec?.currentOutfitId) return '';
-        return String(outfits.find((o) => o.id === rec.currentOutfitId)?.name || '').trim();
+        if (!rec?.currentOutfitId) return null;
+        return outfits.find((o) => o.id === rec.currentOutfitId) || null;
     };
+    const outfitNameForChar = (name) => String(outfitRecForChar(name)?.name || '').trim();
     try {
         const snap = typeof globalThis.__ubStoryContextSnapshot === 'function' ? globalThis.__ubStoryContextSnapshot() : null;
         if (snap && typeof snap === 'object') {
@@ -935,7 +937,13 @@ function resolveRpPresentCharacters(app) {
                     || outfitNameForChar(name)
                     || '',
                 ).trim();
-                out.push({ name, outfitHint });
+                const matchedOutfit = outfitRecForChar(name);
+                out.push({
+                    name,
+                    outfitHint,
+                    outfitName: String(matchedOutfit?.name || '').trim(),
+                    outfitId: String(matchedOutfit?.id || ''),
+                });
             }
         }
     } catch { /* ignore snapshot errors */ }
@@ -952,10 +960,11 @@ function resolveRpPresentCharacters(app) {
             const name = String(c?.name || '').trim();
             if (!name || seen.has(name)) continue;
             seen.add(name);
-            const outfitHint = c.currentOutfitId
-                ? String(outfits.find((o) => o.id === c.currentOutfitId)?.name || '').trim()
-                : '';
-            out.push({ name, outfitHint });
+            const matchedOutfit = c.currentOutfitId
+                ? outfits.find((o) => o.id === c.currentOutfitId) || null
+                : null;
+            const outfitName = String(matchedOutfit?.name || '').trim();
+            out.push({ name, outfitHint: outfitName, outfitName, outfitId: String(matchedOutfit?.id || '') });
         }
         if (!out.length && cardInfo.cardName) {
             const cardName = String(cardInfo.cardName).trim();
@@ -963,6 +972,90 @@ function resolveRpPresentCharacters(app) {
         }
     }
     return { characters: out.slice(0, 6), location };
+}
+
+/** R8.1: latest AI floor that can go through the illustration/comic pipeline. */
+function findLatestRpStoryMessageId(app) {
+    try {
+        if (typeof app?.findLatestIllustratableMessageId === 'function') {
+            const id = Number(app.findLatestIllustratableMessageId({ manual: true }));
+            if (Number.isInteger(id) && id >= 0) return id;
+        }
+    } catch { /* fall through to local scan */ }
+    try {
+        const ctx = typeof SillyTavern !== 'undefined' && SillyTavern?.getContext ? SillyTavern.getContext() : null;
+        const chat = ctx?.chat || [];
+        for (let i = chat.length - 1; i >= 0; i -= 1) {
+            const m = chat[i];
+            if (!m || m.is_user || m.is_system) continue;
+            if (!String(m.mes || '').trim()) continue;
+            return i;
+        }
+    } catch { /* ignore */ }
+    return -1;
+}
+
+/** R8.1: RP float comic menu (4/6/8/10 panels or open the current floor in the comic workshop). */
+function openRpComicMenu(anchorBtn, curApp) {
+    document.querySelectorAll('.cps-comic-quick-menu').forEach((n) => n.remove());
+    const menu = document.createElement('div');
+    menu.className = 'cps-comic-quick-menu cps-rp-comic-menu';
+    menu.innerHTML = `
+        <button type="button" data-rp-comic-quick="4">🎬 4 格漫画</button>
+        <button type="button" data-rp-comic-quick="6">🎬 6 格漫画</button>
+        <button type="button" data-rp-comic-quick="8">🎬 8 格漫画</button>
+        <button type="button" data-rp-comic-quick="10">🎬 10 格漫画</button>
+        <button type="button" data-rp-comic-quick="workshop">🛠 送入漫画工坊</button>`;
+    const rect = anchorBtn?.getBoundingClientRect?.() || { left: 60, top: 80, height: 24, bottom: 104 };
+    menu.style.position = 'fixed';
+    menu.style.zIndex = '100060';
+    menu.style.left = '8px';
+    menu.style.top = '8px';
+    const closeMenu = () => menu.remove();
+    menu.addEventListener('click', async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const q = ev.target.closest('[data-rp-comic-quick]');
+        if (!q) return;
+        const val = q.dataset.rpComicQuick;
+        closeMenu();
+        const latestMesId = findLatestRpStoryMessageId(curApp);
+        if (latestMesId < 0) {
+            toast('当前聊天没有可拍摄的 AI 剧情楼层', 'warning');
+            return;
+        }
+        if (val === 'workshop') {
+            try {
+                if (typeof curApp?.open === 'function') await curApp.open('comic');
+            } catch { /* ignore open errors */ }
+            if (typeof curApp?.openMessageInComicWorkshop === 'function') {
+                curApp.openMessageInComicWorkshop(latestMesId);
+            }
+            return;
+        }
+        if (typeof curApp?.triggerComicForMessage === 'function') {
+            curApp.triggerComicForMessage(latestMesId, { panelCount: Number(val) || 4, forceRender: true })
+                .catch((err) => toast(`漫画生成失败：${formatComfyError(err)}`, 'error'));
+        }
+    });
+    document.body.appendChild(menu);
+    // R8.2: measure real height after mounting; flip upward near the bottom edge and clamp horizontally.
+    const menuRect = menu.getBoundingClientRect();
+    const menuW = menuRect.width || 196;
+    const menuH = menuRect.height || 180;
+    const anchorBottom = rect.bottom || (rect.top + 24);
+    const openUp = anchorBottom + 6 + menuH > window.innerHeight - 8;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.left))}px`;
+    menu.style.top = `${Math.max(8, openUp ? rect.top - menuH - 6 : anchorBottom + 6)}px`;
+    setTimeout(() => {
+        const off = (ev) => {
+            if (!menu.contains(ev.target)) {
+                closeMenu();
+                document.removeEventListener('pointerdown', off, true);
+            }
+        };
+        document.addEventListener('pointerdown', off, true);
+    }, 0);
 }
 
 function clampRpCoords(x, y, width, height) {
@@ -1011,12 +1104,14 @@ export function renderRpFloatWindow(app) {
                         <span class="cps-rp-label">在场角色</span>
                         <div class="cps-rp-chips">
                             ${presentChars.length
-                                ? presentChars.map((c) => `<button type="button" class="cps-rp-char-pill" data-rp="snap-char" data-name="${escapeHtml(c.name)}" title="${escapeHtml(c.outfitHint ? `当前穿着：${c.outfitHint}（点击单拍）` : `点击单拍 ${c.name}`)}"><b>${escapeHtml(c.name)}</b>${c.outfitHint ? `<small>${escapeHtml(c.outfitHint.slice(0, 12))}</small>` : ''}</button>`).join('')
+                                ? presentChars.map((c) => `<button type="button" class="cps-rp-char-pill" data-rp="snap-char" data-name="${escapeHtml(c.name)}" data-outfit="${escapeHtml(c.outfitName || '')}" title="${escapeHtml(c.outfitHint ? `当前穿着：${c.outfitHint}（点击单拍）` : `点击单拍 ${c.name}`)}"><b>${escapeHtml(c.name)}</b>${c.outfitHint ? `<small>${escapeHtml(c.outfitHint.slice(0, 12))}</small>` : ''}</button>`).join('')
                                 : '<span class="cps-muted">暂无在场角色</span>'}
                         </div>
                     </div>
                     <div class="cps-rp-float-actions">
                         <button type="button" class="cps-btn cps-btn-xs cps-btn-primary" data-rp="snap-scene">📸 拍当前场景</button>
+                        <button type="button" class="cps-btn cps-btn-xs" data-rp="illust-3">🖼️ 补3张插图</button>
+                        <button type="button" class="cps-btn cps-btn-xs" data-rp="comic-menu">🎬 生成漫画</button>
                         <button type="button" class="cps-btn cps-btn-xs${dynCfg.enabled ? ' is-active' : ''}" data-rp="toggle-dyn">${dynCfg.enabled ? '✨ 动态:开' : '✨ 动态:关'}</button>
                         <button type="button" class="cps-btn cps-btn-xs" data-rp="free-vram">🧹 释显存</button>
                         <button type="button" class="cps-btn cps-btn-xs" data-rp="open-studio">打开工作台</button>
@@ -1157,18 +1252,43 @@ export function renderRpFloatWindow(app) {
                 return;
             }
             if (act === 'snap-scene') {
-                const { characters, location } = resolveRpPresentCharacters(curApp);
-                const prompt = [...characters.map((c) => `@${c.name}`), location].filter(Boolean).join(', ');
-                if (typeof curApp?.generate === 'function') {
-                    curApp.generate({ overridePositive: prompt || undefined, source: 'rp_float', priority: TASK_PRIORITY.P1 })
+                // R8.1: snap the latest valid AI story floor through the real storyboard illustration pipeline.
+                const latestMesId = findLatestRpStoryMessageId(curApp);
+                if (latestMesId < 0) {
+                    toast('当前聊天没有可拍摄的 AI 剧情楼层', 'warning');
+                    return;
+                }
+                if (typeof curApp?.triggerChatIllustrationForMessage === 'function') {
+                    curApp.triggerChatIllustrationForMessage(latestMesId, { forceCount: 1, append: true, manual: true, forceRender: true })
                         .catch((err) => toast(`出图失败：${formatComfyError(err)}`, 'error'));
                 }
                 return;
             }
+            if (act === 'illust-3') {
+                const latestMesId = findLatestRpStoryMessageId(curApp);
+                if (latestMesId < 0) {
+                    toast('当前聊天没有可拍摄的 AI 剧情楼层', 'warning');
+                    return;
+                }
+                if (typeof curApp?.triggerChatIllustrationForMessage === 'function') {
+                    curApp.triggerChatIllustrationForMessage(latestMesId, { forceCount: 3, append: true, manual: true, forceRender: true })
+                        .catch((err) => toast(`出图失败：${formatComfyError(err)}`, 'error'));
+                }
+                return;
+            }
+            if (act === 'comic-menu') {
+                openRpComicMenu(btn, curApp);
+                return;
+            }
             if (act === 'snap-char') {
                 const name = btn.getAttribute('data-name') || '';
-                if (name && typeof curApp?.generate === 'function') {
-                    curApp.generate({ overridePositive: `@${name}`, source: 'rp_float', priority: TASK_PRIORITY.P1 })
+                const outfitName = btn.getAttribute('data-outfit') || '';
+                if (!name) return;
+                // R8.1: only wardrobe-matched currentOutfitId is expanded as @服装名 (never raw Chinese outfit hint).
+                const prompt = [`@${name}`, outfitName ? `@${outfitName}` : ''].filter(Boolean).join(', ');
+                toast(`正在为 ${name} 单拍…`, 'info');
+                if (typeof curApp?.generate === 'function') {
+                    curApp.generate({ overridePositive: prompt, source: 'rp_float', priority: TASK_PRIORITY.P1 })
                         .catch((err) => toast(`出图失败：${formatComfyError(err)}`, 'error'));
                 }
             }

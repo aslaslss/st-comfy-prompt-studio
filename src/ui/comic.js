@@ -31,6 +31,7 @@ import {
     assembleStoryboardItemPrompt,
     assembleComicPanelPrompt,
     buildComicSinglePrompt,
+    buildNativeComicPagePrompt,
     buildRawPromptFromItem,
     resolveActiveStyleHint,
     renderStoryboardTemplate,
@@ -49,6 +50,10 @@ import {
     COMIC_RENDER_MODES,
     PANEL_ASPECTS,
     normalizeComicLayout,
+    clampComicPanelCount,
+    describeLayoutPanelSlots,
+    partitionComicPages,
+    pickNearestPanelAspect,
     computeComicPanelRects,
     findPanelIndexAtPoint,
     renderComicPage,
@@ -148,23 +153,35 @@ export const comicMethods = {
 
     async resolveComicImageElement(entry) {
         if (!entry) return null;
-        if (this._comicImageEls?.has(entry)) return this._comicImageEls.get(entry);
-        let srcBlob = entry.blob || null;
-        if (!srcBlob && entry.historyId) {
+        // R8.2: stable-key cache (historyId || diskPath, FIFO max 60) + WeakMap for pure in-memory blobs; no per-call Map leak.
+        const cacheKey = String(entry.historyId || entry.diskPath || '').trim();
+        const blob = entry.blob || null;
+        if (blob && typeof WeakMap !== 'undefined') {
+            if (!this._comicBlobImgCache) this._comicBlobImgCache = new WeakMap();
+            if (this._comicBlobImgCache.has(blob)) return this._comicBlobImgCache.get(blob);
+        }
+        if (cacheKey) {
+            if (!(this._comicImageEls instanceof Map)) this._comicImageEls = new Map();
+            if (this._comicImageEls.has(cacheKey)) return this._comicImageEls.get(cacheKey);
+        }
+        let srcBlob = blob;
+        let diskPath = String(entry.diskPath || '').trim();
+        if (!srcBlob && !diskPath && entry.historyId) {
             const rec = await getHistoryById(entry.historyId).catch(() => null);
             srcBlob = rec?.images?.[0]?.blob || rec?.images?.[0]?.thumbBlob || null;
+            diskPath = String(rec?.images?.[0]?.diskPath || '').trim();
         }
         let url = '';
-        if (srcBlob) {
+        let createdUrl = '';
+        if (diskPath) {
+            url = diskPath;
+        } else if (srcBlob) {
             try {
-                url = URL.createObjectURL(srcBlob);
-                if (!this._comicBlobUrls) this._comicBlobUrls = new Map();
-                this._comicBlobUrls.set(String(entry.historyId || url), url);
+                createdUrl = URL.createObjectURL(srcBlob);
+                url = createdUrl;
             } catch {
                 url = '';
             }
-        } else if (entry.diskPath) {
-            url = entry.diskPath;
         }
         if (!url) return null;
         try {
@@ -175,15 +192,40 @@ export const comicMethods = {
                 im.onerror = () => resolve(null);
                 im.src = url;
             });
-            if (typeof window !== 'undefined' && entry.blob && im_ok(img)) {
-                // keep url alive for canvas draw
-                if (!this._comicLiveUrls) this._comicLiveUrls = [];
-                this._comicLiveUrls.push(url);
+            if (img) {
+                if (createdUrl && cacheKey) {
+                    if (!(this._comicBlobUrls instanceof Map)) this._comicBlobUrls = new Map();
+                    this._comicBlobUrls.set(cacheKey, createdUrl);
+                    // keep url alive for canvas draw
+                    if (!Array.isArray(this._comicLiveUrls)) this._comicLiveUrls = [];
+                    this._comicLiveUrls.push(createdUrl);
+                }
+                if (cacheKey) {
+                    if (!(this._comicImageEls instanceof Map)) this._comicImageEls = new Map();
+                    this._comicImageEls.set(cacheKey, img);
+                    while (this._comicImageEls.size > 60) {
+                        const oldestKey = this._comicImageEls.keys().next().value;
+                        this._comicImageEls.delete(oldestKey);
+                        const oldUrl = this._comicBlobUrls instanceof Map ? this._comicBlobUrls.get(oldestKey) : '';
+                        if (oldUrl && String(oldUrl).startsWith('blob:')) {
+                            try { URL.revokeObjectURL(oldUrl); } catch { /* ignore */ }
+                            this._comicBlobUrls.delete(oldestKey);
+                        }
+                    }
+                }
+                if (blob && typeof WeakMap !== 'undefined') {
+                    if (!this._comicBlobImgCache) this._comicBlobImgCache = new WeakMap();
+                    this._comicBlobImgCache.set(blob, img);
+                }
+            } else if (createdUrl) {
+                try { URL.revokeObjectURL(createdUrl); } catch { /* ignore */ }
             }
             if (img && !this._comicImageEls) this._comicImageEls = new Map();
-            if (img) this._comicImageEls.set(entry, img);
             return img;
         } catch {
+            if (createdUrl) {
+                try { URL.revokeObjectURL(createdUrl); } catch { /* ignore */ }
+            }
             return null;
         }
     },
@@ -204,9 +246,9 @@ export const comicMethods = {
         const cleanText = sanitizeStoryMessageForStoryboard(text);
         if (!cleanText) throw new Error('没有可改编成漫画的剧情正文。');
         const resolvedProfileId = resolveProfileIdForTask('comic', profileId);
-        const count = Number(panelCount) >= 6 ? 6 : 4;
+        const count = clampComicPanelCount(panelCount);
         const normLayout = normalizeComicLayout(layout, count);
-        const mode = renderMode === 'single' ? 'single' : 'panels';
+        const mode = renderMode === 'single' ? 'single' : renderMode === 'native' ? 'native' : 'panels';
         const merged = await this.loadComicMergedContext();
         const style = merged.style;
         const cfg = getChatIllustrationSettings();
@@ -221,7 +263,9 @@ export const comicMethods = {
         const vars = {
             panel_count: count,
             comic_layout: LAYOUT_DESC[normLayout] || normLayout,
-            comic_mode: mode === 'single' ? 'mode B single-image 4-panel comic page' : 'mode A individual high-res panel renders composited by Canvas',
+            comic_mode: mode === 'single' ? 'mode B single-image paginated comic page' : mode === 'native' ? 'mode C native MOSS comic with baked Chinese bubbles & SFX' : 'mode A individual high-res panel renders composited by Canvas',
+            panel_slots: describeLayoutPanelSlots(normLayout, count),
+            panel_count: count,
             style: String(style || 'moss').toUpperCase(),
             style_hint: merged.styleHint,
             characters: this.buildComicCharacterIndex(merged.characters),
@@ -240,7 +284,7 @@ export const comicMethods = {
             const route = resolveFeatureAiRoute('chatIllustration');
             routeMax = Number(route?.config?.maxTokens) || 0;
         } catch { routeMax = 0; }
-        const floor = count >= 6 ? 6144 : 4096;
+        const floor = count >= 8 ? 8192 : count >= 6 ? 6144 : 4096;
         const raw = await requestAiCompletion({
             systemPrompt,
             userPrompt,
@@ -292,6 +336,8 @@ export const comicMethods = {
             sourceText: cleanText,
             rawScript: raw,
             panels,
+            panelCount: count,
+            cropAlign: 'top',
             single: null,
             status: 'script',
         };
@@ -300,29 +346,83 @@ export const comicMethods = {
     async generateComicImageForPanel(comic, panelIndex, { overrideRawText = null, profileId = '' } = {}) {
         const panel = comic?.panels?.[panelIndex];
         if (!panel) return;
+        const isManualEdit = overrideRawText !== null || panel.manualRawEdited === true;
+        const hasStructuredSubjects = !isManualEdit && Array.isArray(panel.subjects) && panel.subjects.length > 0;
         let rawText = overrideRawText !== null ? String(overrideRawText || '') : String(panel.rawSlotPrompt || panel.prompt || '');
         let expanded = null;
-        try {
-            expanded = await this.expandAtTextForComic(rawText, { contextText: comic?.sourceText || '' });
-        } catch {
-            expanded = null;
+        let positive = '';
+        let structuredCharIds = [];
+        let structuredOutfitIds = [];
+        if (hasStructuredSubjects) {
+            // R8.2: first render (or untouched structured prompt) must assemble from R8 subjects[] directly,
+            // never flatten panel.rawSlotPrompt back through expandAtTextForComic into "the woman the man" comma soup.
+            try {
+                const merged = await this.loadComicMergedContext();
+                const built = assembleComicPanelPrompt(panel, {
+                    characters: merged.characters,
+                    outfits: merged.outfits,
+                    customKeywords: merged.customKeywords,
+                    currentCardKey: merged.cardKey,
+                    style: merged.style,
+                    soloLock: merged.soloLock,
+                    contextText: comic?.sourceText || '',
+                });
+                positive = String(built.prompt || '');
+                structuredCharIds = Array.isArray(built.characterIds) ? built.characterIds : [];
+                structuredOutfitIds = Array.isArray(built.outfitIds) ? built.outfitIds : [];
+                if (built.rawSlotPrompt) {
+                    panel.rawSlotPrompt = built.rawSlotPrompt;
+                    rawText = built.rawSlotPrompt;
+                }
+            } catch {
+                positive = '';
+            }
         }
-        let positive = expanded?.text ? String(expanded.text) : String(panel.prompt || rawText);
+        if (!hasStructuredSubjects || !positive) {
+            rawText = overrideRawText !== null ? String(overrideRawText || '') : String(panel.rawSlotPrompt || panel.prompt || '');
+            try {
+                expanded = await this.expandAtTextForComic(rawText, { contextText: comic?.sourceText || '' });
+            } catch {
+                expanded = null;
+            }
+            positive = expanded?.text ? String(expanded.text) : String(panel.prompt || rawText);
+        }
         if (positive && !positive.toLowerCase().includes('no text')) positive = `${positive}, ${FORBID_TEXT}`;
         panel.rawSlotPrompt = rawText;
         panel.prompt = positive;
-        const dims = aspectDims(panel.aspect);
+        // R8 3.2 / R8.2: auto-layout picks nearest 64px aspect for this panel's slot; profile strategy leaves native profile size untouched.
+        let dims = aspectDims(panel.aspect);
+        const strategy = comic?.aspectStrategy || 'auto-layout';
+        if (strategy !== 'profile' && !panel.aspectOverride && strategy === 'auto-layout') {
+            try {
+                const count = (comic.panels || []).length;
+                const norm = normalizeComicLayout(comic.layout, count);
+                const sz = computeComicCanvasSize(norm, count);
+                const rects = computeComicPanelRects(norm, count, sz.width, sz.height);
+                const rect = rects[panelIndex];
+                if (rect) {
+                    const nearest = pickNearestPanelAspect(rect.w, rect.h);
+                    panel.autoAspect = nearest;
+                    dims = aspectDims(nearest);
+                }
+            } catch { /* fallback to AI aspect */ }
+        }
+        const useProfileNativeDims = strategy === 'profile';
         const seed = panel.seedMode === 'lock' && Number(panel.seed) >= 0 ? Number(panel.seed) : -1;
-        const activeCharIds = (expanded?.matchedCharacterIds?.length ? expanded.matchedCharacterIds : panel.matchedCharacterIds || [])
+        const activeCharIds = (expanded?.matchedCharacterIds?.length
+            ? expanded.matchedCharacterIds
+            : (structuredCharIds.length ? structuredCharIds : panel.matchedCharacterIds || []))
             .filter((id) => Boolean(this.activeCharacter?.(id)));
-        const activeOutfitIds = (expanded?.matchedOutfitIds?.length ? expanded.matchedOutfitIds : panel.outfitIds || [])
+        const activeOutfitIds = (expanded?.matchedOutfitIds?.length
+            ? expanded.matchedOutfitIds
+            : (structuredOutfitIds.length ? structuredOutfitIds : panel.outfitIds || []))
             .filter((id) => (this.outfits || []).some((o) => o.id === id));
         panel.status = 'loading';
         const res = await this.generate?.({
             overridePositive: positive,
             overrideSeed: seed,
-            overrideWidth: dims.w,
-            overrideHeight: dims.h,
+            overrideWidth: useProfileNativeDims ? undefined : dims.w,
+            overrideHeight: useProfileNativeDims ? undefined : dims.h,
             overrideProfileId: resolveProfileIdForTask('comic', profileId || comic.profileId || '') || undefined,
             characterIds: activeCharIds,
             outfitIds: activeOutfitIds,
@@ -336,20 +436,45 @@ export const comicMethods = {
         const imgBlob = res?.images?.[0]?.blob || null;
         panel.status = 'ready';
         panel.historyId = res?.historyId || res?.record?.id || '';
-        panel.diskPath = res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || '';
+        panel.diskPath = res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || res?.diskPath || '';
         panel.seed = Number.isInteger(Number(res?.seed)) && Number(res.seed) >= 0 ? Number(res.seed) : panel.seed;
         if (imgBlob) panel.blob = imgBlob;
-        if (this._comicImageEls) {
-            for (const key of [...this._comicImageEls.keys()]) {
-                if (key && key.historyId === panel.historyId) this._comicImageEls.delete(key);
-            }
+        if (this._comicImageEls instanceof Map) {
+            const rk = String(panel.historyId || '');
+            if (rk) this._comicImageEls.delete(rk);
+            if (panel.diskPath) this._comicImageEls.delete(String(panel.diskPath));
         }
         return panel;
     },
 
-    async generateComicSingleImage(comic, { profileId = '' } = {}) {
+    resolveNativeComicPageDims(comic, pagePanelCount = 4, profileId = '') {
+        const pc = Math.max(1, Number(pagePanelCount) || 4);
+        // R8.2: vertical comic page defaults (2 panels square; 3-4 panels 896x1152; 5+ panels 1024x1280).
+        let w = pc <= 2 ? 1024 : pc <= 4 ? 896 : 1024;
+        let h = pc <= 2 ? 1024 : pc <= 4 ? 1152 : 1280;
+        // Allow explicit override on the comic record or inside the dedicated comic profile (never touches default profile gen size).
+        let profile = null;
+        try { profile = (getProfiles?.() || {})[profileId] || null; } catch { profile = null; }
+        const candidatesW = [
+            comic?.nativePageWidth, comic?.nativeWidth,
+            profile?.nativeComicWidth, profile?.comicNativeWidth, profile?.gen?.nativeComicWidth,
+        ];
+        const candidatesH = [
+            comic?.nativePageHeight, comic?.nativeHeight,
+            profile?.nativeComicHeight, profile?.comicNativeHeight, profile?.gen?.nativeComicHeight,
+        ];
+        const ow = Number(candidatesW.find((v) => v !== undefined && v !== null && v !== ''));
+        const oh = Number(candidatesH.find((v) => v !== undefined && v !== null && v !== ''));
+        if (Number.isFinite(ow) && ow >= 64) w = Math.round(ow);
+        if (Number.isFinite(oh) && oh >= 64) h = Math.round(oh);
+        return { w, h };
+    },
+
+    async generateComicSingleImage(comic, { profileId = '', onProgress = null } = {}) {
         const merged = await this.loadComicMergedContext();
-        const built = buildComicSinglePrompt(comic.panels || [], {
+        const isNative = comic.renderMode === 'native';
+        const builder = isNative ? buildNativeComicPagePrompt : buildComicSinglePrompt;
+        const built = builder(comic.panels || [], {
             characters: merged.characters,
             outfits: merged.outfits,
             customKeywords: merged.customKeywords,
@@ -358,29 +483,73 @@ export const comicMethods = {
             soloLock: merged.soloLock,
             contextText: comic.sourceText || '',
         });
-        comic.single = { status: 'loading', prompt: built.prompt, historyId: '', diskPath: '', seed: -1 };
-        const res = await this.generate?.({
-            overridePositive: built.prompt,
-            overrideSeed: -1,
-            overrideWidth: 1024,
-            overrideHeight: 1024,
-            overrideProfileId: resolveProfileIdForTask('comic', profileId || comic.profileId || '') || undefined,
-            characterIds: (built.characterIds || []).filter((id) => Boolean(this.activeCharacter?.(id))),
-            outfitIds: [],
-            silentPreview: true,
-            silentExternal: true,
-            returnResult: true,
-            disableDynamicState: true,
-            source: 'comic-single',
-            taskType: 'comic',
-        });
+        comic.single = { status: 'loading', native: isNative, prompt: built.prompt, pages: [], historyId: '', diskPath: '', seed: -1 };
+        const pages = Array.isArray(built.pages) && built.pages.length ? built.pages : [{ prompt: built.prompt, start: 0, count: (comic.panels || []).length }];
+        const outPages = [];
+        const effProfile = resolveProfileIdForTask('comic', profileId || comic.profileId || '') || undefined;
+        const progressCb = typeof comic._onProgress === 'function' ? comic._onProgress : onProgress;
+        for (let pi = 0; pi < pages.length; pi += 1) {
+            const pg = pages[pi];
+            const pageCount = Number(pg.count) || (comic.panels || []).length || 4;
+            const dims = isNative
+                ? this.resolveNativeComicPageDims(comic, pageCount, effProfile || '')
+                : { w: 1024, h: 1024 };
+            const res = await this.generate?.({
+                overridePositive: pg.prompt,
+                overrideSeed: -1,
+                overrideWidth: dims.w,
+                overrideHeight: dims.h,
+                overrideProfileId: effProfile,
+                allowNativeComicText: isNative,
+                characterIds: (built.characterIds || []).filter((id) => Boolean(this.activeCharacter?.(id))),
+                outfitIds: [],
+                silentPreview: true,
+                silentExternal: true,
+                returnResult: true,
+                disableDynamicState: true,
+                source: isNative ? 'comic-native' : 'comic-single',
+                taskType: 'comic',
+            });
+            const pageBlob = res?.images?.[0]?.blob || null;
+            const pageHistoryId = res?.historyId || res?.record?.id || '';
+            const pageSeed = Number.isInteger(Number(res?.seed)) ? Number(res.seed) : -1;
+            const pageDiskPath = res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || res?.diskPath || '';
+            outPages.push({
+                pageIndex: pi,
+                start: Number(pg.start) || 0,
+                count: Number(pg.count) || 0,
+                prompt: pg.prompt,
+                blob: pageBlob,
+                historyId: pageHistoryId,
+                diskPath: pageDiskPath,
+                seed: pageSeed,
+                width: Number(res?.width) || dims.w,
+                height: Number(res?.height) || dims.h,
+            });
+            // R8 3.3: sync every panel status/seed to ready for its own page slice (never stays 待绘制).
+            for (let i = 0; i < (Number(pg.count) || 0); i += 1) {
+                const panel = comic.panels[(Number(pg.start) || 0) + i];
+                if (!panel) continue;
+                panel.status = 'ready';
+                panel.pageIndex = pi;
+                panel.pageStart = Number(pg.start) || 0;
+                panel.pageCount = Number(pg.count) || 0;
+                panel.seed = pageSeed;
+                panel.historyId = pageHistoryId;
+                panel.diskPath = pageDiskPath;
+                panel.blob = null;
+            }
+            if (typeof progressCb === 'function') progressCb(pi);
+        }
         comic.single = {
             status: 'ready',
+            native: isNative,
             prompt: built.prompt,
-            historyId: res?.historyId || res?.record?.id || '',
-            diskPath: res?.record?.images?.[0]?.diskPath || '',
-            seed: Number.isInteger(Number(res?.seed)) ? Number(res.seed) : -1,
-            blob: res?.images?.[0]?.blob || null,
+            pages: outPages,
+            historyId: outPages[0]?.historyId || '',
+            diskPath: outPages[0]?.diskPath || '',
+            seed: outPages[0]?.seed ?? -1,
+            blob: outPages[0]?.blob || null,
         };
         return comic.single;
     },
@@ -388,9 +557,10 @@ export const comicMethods = {
     async renderComicImages(comic, { profileId = '', onProgress = null } = {}) {
         if (!comic) return;
         comic.status = 'rendering';
-        if (comic.renderMode === 'single') {
+        if (comic.renderMode === 'single' || comic.renderMode === 'native') {
             try {
-                await this.generateComicSingleImage(comic, { profileId });
+                // R8.2: mode C (native MOSS pages) must take the real single-image page pipeline, not fall through to empty per-panel renders.
+                await this.generateComicSingleImage(comic, { profileId, onProgress });
                 comic.status = 'ready';
                 onProgress?.();
             } catch (err) {
@@ -437,12 +607,13 @@ export const comicMethods = {
             menu.innerHTML = `
                 <button type="button" data-comic-quick="4">🎬 4 格漫画</button>
                 <button type="button" data-comic-quick="6">🎬 6 格漫画</button>
+                <button type="button" data-comic-quick="8">🎬 8 格漫画</button>
                 <button type="button" data-comic-quick="workshop">🛠 送入漫画工坊微调</button>`;
             const rect = btn.getBoundingClientRect();
             menu.style.position = 'fixed';
             menu.style.zIndex = '100060';
-            menu.style.left = `${Math.max(8, Math.min(window.innerWidth - 210, rect.left - 60))}px`;
-            menu.style.top = `${Math.max(8, rect.bottom + 6)}px`;
+            menu.style.left = '8px';
+            menu.style.top = '8px';
             menu.addEventListener('click', (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -457,6 +628,14 @@ export const comicMethods = {
                 }
             });
             document.body.appendChild(menu);
+            // R8.2: measure real menu height after mounting; flip upward near the bottom edge and clamp horizontally.
+            const menuRect = menu.getBoundingClientRect();
+            const menuW = menuRect.width || 210;
+            const menuH = menuRect.height || 160;
+            const leftClamped = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.left - 60));
+            const openUp = rect.bottom + 6 + menuH > window.innerHeight - 8;
+            menu.style.left = `${leftClamped}px`;
+            menu.style.top = `${Math.max(8, openUp ? rect.top - menuH - 6 : rect.bottom + 6)}px`;
             setTimeout(() => {
                 const off = (ev) => {
                     if (!menu.contains(ev.target)) {
@@ -484,23 +663,50 @@ export const comicMethods = {
         else extraBtns.prepend(btn);
     },
 
-    async triggerComicForMessage(mesId, { panelCount = 0, layout = '', renderMode = '', filter = '', profileId = '' } = {}) {
+    async triggerComicForMessage(mesId, { panelCount = 0, layout = '', renderMode = '', filter = '', profileId = '', auto = false, autoSig = '', forceRender = false } = {}) {
+        // R8.1: lazily bind host listeners when triggered from RP float before any host init.
+        if (!this._chatIllustBound) {
+            try { this.initChatIllustrationHost?.(); } catch { /* ignore */ }
+        }
         const ctx = getSTContext();
         const msg = ctx?.chat?.[Number(mesId)];
         if (!msg || !String(msg.mes || '').trim()) {
-            toast('目标楼层没有可用的正文内容。', 'warning');
+            if (!auto) toast('目标楼层没有可用的正文内容。', 'warning');
             return;
         }
-        // R7.1b A1: same story eligibility guard as inline illustrations (blocks user/system/error/empty floors).
-        const elig = isEligibleStoryMessage(msg, { manual: true });
+        // R7.1b A1 / R8: same story eligibility guard as inline illustrations (blocks user/system/error/empty floors).
+        const elig = isEligibleStoryMessage(msg, { manual: !auto });
         if (!elig.ok) {
-            toast('当前楼层不是有效剧情正文，已取消生图。', 'warning');
+            if (!auto) toast('当前楼层不是有效剧情正文，已取消生图。', 'warning');
             return;
+        }
+        if (forceRender) {
+            // R8.1: force-rendered comics stay visible even when the master switch is off.
+            msg.extra = msg.extra || {};
+            msg.extra.cpsForceShow = true;
+            ctx.saveChatDebounced?.();
+        }
+        const swipeId = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
+        const curSig = String(autoSig || `${elig.cleanText.replace(/\s+/g, '').length}:${elig.cleanText.length}`);
+        if (auto) {
+            const extraNow = msg.extra || {};
+            const hasSuccess = Array.isArray(extraNow.cpsComics)
+                && extraNow.cpsComics.some((c) => c && !c.loading && String(c.status || '') !== 'error' && Number(c.swipeId) === swipeId);
+            if (hasSuccess) return;
+            const doneSwipe = Number(extraNow.cpsAutoDoneSwipe);
+            const doneSig = String(extraNow.cpsAutoDoneSig || '');
+            if (Number.isInteger(doneSwipe) && doneSwipe === swipeId) {
+                if (!doneSig || doneSig === curSig) return;
+                const doneLen = Number(String(doneSig).split(':')[0]) || 0;
+                const curLen = elig.cleanText.replace(/\s+/g, '').length;
+                if (curLen - doneLen < 60) return;
+            }
         }
         const cfg = getChatIllustrationSettings();
-        const count = Number(panelCount) === 6 ? 6 : (Number(panelCount) === 4 ? 4 : (Number(cfg.comicPanelCount) >= 6 ? 6 : 4));
-        const useLayout = normalizeComicLayout(layout || cfg.comicLayout || (count >= 6 ? 'grid-2x3' : 'grid-2x2'), count);
-        const useMode = (renderMode || cfg.comicRenderMode) === 'single' ? 'single' : 'panels';
+        const count = clampComicPanelCount(Number(panelCount) > 0 ? Number(panelCount) : Number(cfg.comicPanelCount) || 4);
+        const useLayout = normalizeComicLayout(layout || cfg.comicLayout || (count >= 5 ? 'grid-2x3' : 'grid-2x2'), count);
+        const requestedMode = renderMode || cfg.comicRenderMode;
+        const useMode = requestedMode === 'single' ? 'single' : requestedMode === 'native' ? 'native' : 'panels';
         const useFilter = COMIC_FILTERS[filter || cfg.comicFilter] ? (filter || cfg.comicFilter) : 'color';
         const showBubbles = cfg.comicShowBubbles !== false;
         if (!this._comicRunning) this._comicRunning = new Set();
@@ -520,6 +726,7 @@ export const comicMethods = {
             renderMode: useMode,
             filter: useFilter,
             showBubbles,
+            swipeId,
             createdAt: Date.now(),
             panels: Array.from({ length: count }, (_, idx) => ({ panelIndex: idx + 1, status: 'pending', bubbles: [], sfx: { text: '', pos: 'tr' }, aspect: '1:1' })),
             status: 'scripting',
@@ -538,8 +745,13 @@ export const comicMethods = {
                 showBubbles,
                 profileId: resolvedTaskProfileId,
             }));
+            comic.swipeId = swipeId;
             const idx = msg.extra.cpsComics.findIndex((c) => c.id === placeholder.id);
             if (idx >= 0) msg.extra.cpsComics[idx] = comic;
+            if (auto) {
+                msg.extra.cpsAutoDoneSwipe = swipeId;
+                msg.extra.cpsAutoDoneSig = curSig;
+            }
             ctx.saveChatDebounced?.();
             this.renderChatMessageComics(mesId);
             await this.renderComicImages(comic, {
@@ -553,6 +765,17 @@ export const comicMethods = {
             this.renderChatMessageComics(mesId);
             toast(`漫画已生成：${comic.title} · ${comic.panels.length} 格`, 'success');
         } catch (err) {
+            if (auto && Number(msg.extra?.cpsAutoDoneSwipe) === swipeId) {
+                const hasReady = Array.isArray(msg.extra.cpsComics) && msg.extra.cpsComics.some((c) => c && Number(c.swipeId) === swipeId && !c.loading && String(c.status || '') !== 'error');
+                if (!hasReady) {
+                    delete msg.extra.cpsAutoDoneSwipe;
+                    delete msg.extra.cpsAutoDoneSig;
+                }
+            }
+            if (auto) {
+                console.warn('[CPS] auto comic failed:', err);
+                try { toast(`自动漫画生成失败：${String(err?.message || err).slice(0, 80)}`, 'warning'); } catch { /* ignore */ }
+            }
             const idx = msg.extra.cpsComics.findIndex((c) => c.id === placeholder.id);
             if (err?.code === 'CPS_EMPTY_STORYBOARD') {
                 // R7.1b A3: no placeholder card / no ComfyUI call when storyboard yields nothing drawable.
@@ -576,15 +799,22 @@ export const comicMethods = {
         }
     },
 
-    renderChatMessageComics(mesId) {
+    renderChatMessageComics(mesId, { forceRender = false } = {}) {
         const ctx = getSTContext();
         const msg = ctx?.chat?.[Number(mesId)];
+        if (!msg) return;
+        const cfgCi = getChatIllustrationSettings();
+        // R8.1: forced floors (cpsForceShow) keep their comics visible even when the master switch is off.
+        if (!cfgCi.enabled && !forceRender && !msg?.extra?.cpsForceShow) return;
         const el = this.findChatMessageEl?.(mesId);
-        if (!msg || !el) return;
+        if (!el) return;
         const mesText = el.querySelector('.mes_text');
         if (!mesText) return;
         el.querySelectorAll('.cps-chat-comic-wrap').forEach((n) => n.remove());
-        const comics = Array.isArray(msg.extra?.cpsComics) ? msg.extra.cpsComics : [];
+        const currentSwipe = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
+        // R8.2: swipe isolation — only show comics belonging to the current swipe (legacy items without swipeId remain visible).
+        const comics = (Array.isArray(msg.extra?.cpsComics) ? msg.extra.cpsComics : [])
+            .filter((c) => c && (c.swipeId === undefined || Number(c.swipeId) === currentSwipe));
         if (!comics.length) return;
         const wrap = document.createElement('div');
         wrap.className = 'cps-chat-comic-wrap';
@@ -673,18 +903,31 @@ export const comicMethods = {
     async composeComicToCanvas(canvas, comic, { mesId = null } = {}) {
         if (!canvas || !comic) return null;
         const panels = Array.isArray(comic.panels) ? comic.panels : [];
-        if (comic.renderMode === 'single') {
-            let singleImg = null;
-            if (comic.single?.blob) singleImg = await this.resolveComicImageElement({ blob: comic.single.blob, historyId: comic.single.historyId, diskPath: comic.single.diskPath });
-            else if (comic.single?.historyId || comic.single?.diskPath) singleImg = await this.resolveComicImageElement({ historyId: comic.single.historyId, diskPath: comic.single.diskPath });
+        if (comic.renderMode === 'single' || comic.renderMode === 'native') {
+            const isNative = comic.renderMode === 'native';
+            const pageList = Array.isArray(comic.single?.pages) && comic.single.pages.length
+                ? comic.single.pages
+                : (comic.single ? [{ blob: comic.single.blob || null, historyId: comic.single.historyId || '', diskPath: comic.single.diskPath || '', start: 0, count: panels.length }] : []);
+            const pageImgs = [];
+            for (const pg of pageList) {
+                let img = null;
+                if (pg.blob) img = await this.resolveComicImageElement({ blob: pg.blob, historyId: pg.historyId || '', diskPath: pg.diskPath || '' });
+                else if (pg.historyId || pg.diskPath) img = await this.resolveComicImageElement({ historyId: pg.historyId || '', diskPath: pg.diskPath || '' });
+                pageImgs.push(img);
+            }
             const res = renderComicPage(canvas, {
-                layout: normalizeComicLayout(comic.layout, 4),
+                layout: normalizeComicLayout(comic.layout, panels.length),
                 filter: comic.filter,
-                showBubbles: comic.showBubbles !== false,
+                showBubbles: isNative ? false : comic.showBubbles !== false,
                 panels,
                 images: [],
-                singleImage: singleImg,
-                renderMode: 'single',
+                singleImage: pageImgs[0] || null,
+                singleImages: pageImgs,
+                pageImageList: pageImgs,
+                pagePanelCounts: pageList.map((pg) => Number(pg.count) || 4),
+                pageImages: isNative ? pageImgs : null,
+                renderMode: isNative ? 'native' : 'single',
+                cropAlign: comic.cropAlign || 'top',
             });
             return res;
         }
@@ -701,6 +944,7 @@ export const comicMethods = {
             layout: normalizeComicLayout(comic.layout, panels.length),
             filter: comic.filter,
             showBubbles: comic.showBubbles !== false,
+            cropAlign: comic.cropAlign || 'top',
             panels,
             images,
             renderMode: 'panels',
@@ -739,8 +983,9 @@ export const comicMethods = {
         if (!panel) return;
         const liveMesId = found?.mesId ?? null;
         const initRaw = String(panel.rawSlotPrompt || panel.prompt || '');
-        const bubbles = Array.isArray(panel.bubbles) ? panel.bubbles : [];
-        const sfx = panel.sfx && typeof panel.sfx === 'object' ? panel.sfx : { text: '', pos: 'tr' };
+        // R8.2: edit only drafts; Cancel must never mutate panel bubbles/SFX.
+        const draftBubbles = (Array.isArray(panel.bubbles) ? panel.bubbles : []).map((b) => ({ ...(b || {}) }));
+        const draftSfx = { ...(panel.sfx && typeof panel.sfx === 'object' ? panel.sfx : { text: '', pos: 'tr' }) };
         const seedVal = Number(panel.seed) >= 0 ? Number(panel.seed) : -1;
         const modal = openModal({
             title: `微调第 ${panelIndex + 1} 格 · ${comic.title || '剧情漫画'}`,
@@ -768,18 +1013,18 @@ export const comicMethods = {
                     </div>
                     <div class="cps-field">
                         <label>中文对白气泡</label>
-                        <div id="cps-comic-bubble-rows">${bubbles.map((b, i) => this.comicBubbleRowHtml(b, i)).join('')}</div>
+                        <div id="cps-comic-bubble-rows">${draftBubbles.map((b, i) => this.comicBubbleRowHtml(b, i)).join('')}</div>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" id="cps-comic-bubble-add"><i class="fa-solid fa-plus"></i>添加气泡</button>
                     </div>
                     <div class="cps-settings-grid cps-settings-grid-2">
                         <div class="cps-field">
                             <label for="cps-comic-sfx-text">漫画拟声词（SFX，可留空）</label>
-                            <input id="cps-comic-sfx-text" class="cps-input" type="text" maxlength="12" value="${htmlValue(sfx.text || '')}" placeholder="例：咚！ / 唰——">
+                            <input id="cps-comic-sfx-text" class="cps-input" type="text" maxlength="12" value="${htmlValue(draftSfx.text || '')}" placeholder="例：咚！ / 唰——">
                         </div>
                         <div class="cps-field">
                             <label for="cps-comic-sfx-pos">拟声词位置</label>
                             <select id="cps-comic-sfx-pos" class="cps-input cps-select">
-                                ${['tl', 'tr', 'bl', 'br'].map((p) => `<option value="${p}" ${String(sfx.pos || 'tr') === p ? 'selected' : ''}>${{ tl: '左上', tr: '右上', bl: '左下', br: '右下' }[p]}</option>`).join('')}
+                                ${['tl', 'tr', 'bl', 'br'].map((p) => `<option value="${p}" ${String(draftSfx.pos || 'tr') === p ? 'selected' : ''}>${{ tl: '左上', tr: '右上', bl: '左下', br: '右下' }[p]}</option>`).join('')}
                             </select>
                         </div>
                     </div>
@@ -791,12 +1036,13 @@ export const comicMethods = {
         const bubbleList = body.querySelector('#cps-comic-bubble-rows');
         const syncBubblesFromDom = () => {
             const rows = Array.from(bubbleList.querySelectorAll('.cps-comic-bubble-row'));
-            panel.bubbles = rows.map((row) => ({
+            draftBubbles.length = 0;
+            rows.map((row) => ({
                 speaker: row.querySelector('[data-b-field="speaker"]')?.value.trim() || '',
                 text: row.querySelector('[data-b-field="text"]')?.value.trim() || '',
                 style: row.querySelector('[data-b-field="style"]')?.value || 'speech',
                 pos: row.querySelector('[data-b-field="pos"]')?.value || 'tl',
-            })).filter((b) => b.text);
+            })).filter((b) => b.text).forEach((b) => draftBubbles.push(b));
         };
         bubbleList.addEventListener('click', (ev) => {
             const del = ev.target.closest('[data-bubble-del]');
@@ -823,6 +1069,33 @@ export const comicMethods = {
         cancel.className = 'cps-btn cps-btn-ghost';
         cancel.textContent = '取消';
         cancel.addEventListener('click', () => modal.close());
+        const applyDraftBubblesAndSfx = () => {
+            syncBubblesFromDom();
+            panel.bubbles = draftBubbles.map((b) => ({ ...b }));
+            const sfxText = body.querySelector('#cps-comic-sfx-text')?.value.trim() || '';
+            panel.sfx = { text: sfxText.slice(0, 12), pos: body.querySelector('#cps-comic-sfx-pos')?.value || 'tr' };
+        };
+        const saveOnly = document.createElement('button');
+        saveOnly.type = 'button';
+        saveOnly.className = 'cps-btn cps-btn-ghost';
+        saveOnly.innerHTML = '💾 仅保存气泡与拟声词（不重绘）';
+        saveOnly.addEventListener('click', () => {
+            applyDraftBubblesAndSfx();
+            if (liveMesId !== null && found.msg) {
+                found.msg.extra = found.msg.extra || {};
+                found.msg.extra.cpsComics = found.msg.extra.cpsComics || [];
+                if (!found.msg.extra.cpsComics.some((c) => c.id === found.comic.id)) found.msg.extra.cpsComics.push(found.comic);
+                getSTContext()?.saveChatDebounced?.();
+                this.renderChatMessageComics(liveMesId);
+            }
+            if (this.comicWorkshopState?.comic?.id === found.comic.id) {
+                this.comicWorkshopState.comic = found.comic;
+                this.renderComicWorkshopPreview?.();
+                this.renderWorkshopPanelThumbs?.(this.root?.querySelector('#cps-comic-root'));
+            }
+            modal.close();
+            toast('已保存气泡与拟声词（未调用 ComfyUI 重绘）。', 'success');
+        });
         const regen = document.createElement('button');
         regen.type = 'button';
         regen.className = 'cps-btn cps-btn-primary';
@@ -833,9 +1106,8 @@ export const comicMethods = {
                 toast('本格提示词不能为空。', 'warning');
                 return;
             }
-            syncBubblesFromDom();
-            const sfxText = body.querySelector('#cps-comic-sfx-text')?.value.trim() || '';
-            panel.sfx = { text: sfxText.slice(0, 12), pos: body.querySelector('#cps-comic-sfx-pos')?.value || 'tr' };
+            applyDraftBubblesAndSfx();
+            panel.manualRawEdited = true;
             panel.seedMode = body.querySelector('#cps-comic-panel-seed-mode')?.value === 'lock' ? 'lock' : 'random';
             modal.close();
             try {
@@ -857,7 +1129,7 @@ export const comicMethods = {
                 this.reportError?.(err, `重绘第 ${panelIndex + 1} 格失败`);
             }
         });
-        footer.append(cancel, regen);
+        footer.append(cancel, saveOnly, regen);
         modal.footer.appendChild(footer);
         modal.footer.hidden = false;
     },
@@ -884,9 +1156,9 @@ export const comicMethods = {
             const cfg = getChatIllustrationSettings();
             this.comicWorkshopState = {
                 inputText: '',
-                panelCount: Number(cfg.comicPanelCount) >= 6 ? 6 : 4,
-                layout: normalizeComicLayout(cfg.comicLayout, Number(cfg.comicPanelCount) >= 6 ? 6 : 4),
-                renderMode: cfg.comicRenderMode === 'single' ? 'single' : 'panels',
+                panelCount: clampComicPanelCount(Number(cfg.comicPanelCount) || 4),
+                layout: normalizeComicLayout(cfg.comicLayout, clampComicPanelCount(Number(cfg.comicPanelCount) || 4)),
+                renderMode: cfg.comicRenderMode === 'single' ? 'single' : cfg.comicRenderMode === 'native' ? 'native' : 'panels',
                 filter: COMIC_FILTERS[cfg.comicFilter] ? cfg.comicFilter : 'color',
                 showBubbles: cfg.comicShowBubbles !== false,
                 profileId: '',
@@ -923,7 +1195,7 @@ export const comicMethods = {
         st.inputText = String(comic.sourceText || '');
         st.panelCount = (comic.panels || []).length >= 5 ? 6 : 4;
         st.layout = normalizeComicLayout(comic.layout, st.panelCount);
-        st.renderMode = comic.renderMode === 'single' ? 'single' : 'panels';
+        st.renderMode = comic.renderMode === 'single' ? 'single' : comic.renderMode === 'native' ? 'native' : 'panels';
         st.filter = COMIC_FILTERS[comic.filter] ? comic.filter : 'color';
         st.showBubbles = comic.showBubbles !== false;
         st.profileId = comic.profileId || '';
@@ -970,6 +1242,14 @@ export const comicMethods = {
                                 <option value="random" ${p.seedMode !== 'lock' ? 'selected' : ''}>🎲 随机种子</option>
                                 <option value="lock" ${p.seedMode === 'lock' ? 'selected' : ''}>🔒 锁种微调${Number(p.seed) >= 0 ? ` (${p.seed})` : ''}</option>
                             </select>
+                            <select class="cps-input cps-select cps-select-sm" data-workshop-panel-aspect="${idx}" title="本格尺寸比例">
+                                ${Object.keys(PANEL_ASPECTS).map((k) => `<option value="${k}" ${String(p.aspect || '1:1') === k ? 'selected' : ''}>本格比例 ${k}</option>`).join('')}
+                            </select>
+                            <select class="cps-input cps-select cps-select-sm" data-workshop-panel-crop="${idx}" title="裁切焦点">
+                                <option value="top" ${String(p.cropAlign || 'top') === 'top' ? 'selected' : ''}>裁切：偏上</option>
+                                <option value="center" ${String(p.cropAlign || 'top') === 'center' ? 'selected' : ''}>裁切：居中</option>
+                                <option value="bottom" ${String(p.cropAlign || 'top') === 'bottom' ? 'selected' : ''}>裁切：偏下</option>
+                            </select>
                         </div>
                     </div>
                 </div>
@@ -984,7 +1264,7 @@ export const comicMethods = {
                         <textarea id="cps-comic-workshop-input" class="cps-input cps-textarea" rows="5" placeholder="粘贴任意剧情文本，或点击「载入最新楼层正文」…">${htmlValue(st.inputText || '')}</textarea>
                         <div class="cps-comic-ws-controls">
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-comic-ws-load-latest><i class="fa-solid fa-download"></i>载入最新楼层正文</button>
-                            <div class="cps-inline-field"><span>格数</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="panelCount"><option value="4" ${st.panelCount === 4 ? 'selected' : ''}>4 格</option><option value="6" ${st.panelCount === 6 ? 'selected' : ''}>6 格</option></select></div>
+                            <div class="cps-inline-field"><span>格数</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="panelCount">${[2, 4, 6, 8, 10].map((n) => `<option value="${n}" ${st.panelCount === n ? 'selected' : ''}>${n} 格</option>`).join('')}</select></div>
                             <div class="cps-inline-field"><span>渲染模式</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="renderMode">${modeOptions}</select></div>
                             <div class="cps-inline-field"><span>目标档案</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="profileId">${profileOptions}</select></div>
                             <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-comic-ws-generate ${st.busy ? 'disabled' : ''}><i class="fa-solid fa-wand-magic-sparkles"></i>AI 生成分镜脚本</button>
@@ -1027,10 +1307,10 @@ export const comicMethods = {
             const chat = ctx?.chat || [];
             for (let i = chat.length - 1; i >= 0; i -= 1) {
                 if (chat[i] && !chat[i].is_user && String(chat[i].mes || '').trim()) {
-                    st.inputText = String(chat[i].mes || '');
+                    st.inputText = sanitizeStoryMessageForStoryboard(chat[i].mes || '');
                     st.linkedMesId = null;
                     if (inputEl) inputEl.value = st.inputText;
-                    toast(`已载入最新楼层正文（#${i}）。`, 'success');
+                    toast(`已载入最新楼层正文（#${i}，已自动清洗预设/思考块）。`, 'success');
                     return;
                 }
             }
@@ -1040,7 +1320,7 @@ export const comicMethods = {
             const key = el.dataset.comicWs;
             const handler = () => {
                 if (el.type === 'checkbox') st[key] = Boolean(el.checked);
-                else if (key === 'panelCount') st[key] = Number(el.value) >= 6 ? 6 : 4;
+                else if (key === 'panelCount') st[key] = clampComicPanelCount(Number(el.value));
                 else if (key === 'profileId') st[key] = String(el.value || '');
                 else st[key] = el.value;
                 if (st.comic) {
@@ -1084,7 +1364,7 @@ export const comicMethods = {
                     await this.renderComicImages(comic, {
                         profileId: st.profileId,
                         onProgress: () => {
-                            st.statusText = `正在绘制：${comic.renderMode === 'single' ? '极速四宫格' : `${comic.panels.filter((p) => p.status === 'ready').length}/${comic.panels.length} 格完成`}`;
+                            st.statusText = `正在绘制：${comic.renderMode === 'native' ? 'MOSS 原生连贯漫画' : comic.renderMode === 'single' ? '极速分页单图' : `${comic.panels.filter((p) => p.status === 'ready').length}/${comic.panels.length} 格完成`}`;
                             this.renderComicWorkshop();
                         },
                     });
@@ -1107,7 +1387,10 @@ export const comicMethods = {
             this.bindAtTextarea(ta);
             ta.addEventListener('input', () => {
                 const p = st.comic?.panels?.[idx];
-                if (p) p.rawSlotPrompt = ta.value;
+                if (p) {
+                    p.rawSlotPrompt = ta.value;
+                    p.manualRawEdited = true;
+                }
             });
         });
         rootEl.querySelectorAll('[data-workshop-bubbles]').forEach((box) => {
@@ -1203,6 +1486,25 @@ export const comicMethods = {
                 }
             });
         });
+        rootEl.querySelectorAll('[data-workshop-panel-aspect]').forEach((sel) => {
+            sel.addEventListener('change', () => {
+                const idx = Number(sel.dataset.workshopPanelAspect);
+                if (st.comic?.panels?.[idx]) {
+                    st.comic.panels[idx].aspect = sel.value;
+                    st.comic.panels[idx].aspectOverride = true;
+                    if (st.linkedMesId !== null) getSTContext()?.saveChatDebounced?.();
+                }
+            });
+        });
+        rootEl.querySelectorAll('[data-workshop-panel-crop]').forEach((sel) => {
+            sel.addEventListener('change', () => {
+                const idx = Number(sel.dataset.workshopPanelCrop);
+                if (st.comic?.panels?.[idx]) {
+                    st.comic.panels[idx].cropAlign = sel.value;
+                    this.renderComicWorkshopPreview?.();
+                }
+            });
+        });
         const canvas = rootEl.querySelector('#cps-comic-workshop-canvas');
         if (canvas) {
             canvas.addEventListener('click', (ev) => {
@@ -1241,9 +1543,16 @@ export const comicMethods = {
             const cv = rootEl.querySelector(`[data-panel-thumb="${i}"]`);
             if (!cv) continue;
             const p = comic.panels[i];
-            const imgEntry = comic.renderMode === 'single' && comic.single
-                ? { blob: comic.single.blob || null, historyId: comic.single.historyId || '', diskPath: comic.single.diskPath || '' }
-                : { blob: p.blob || null, historyId: p.historyId || '', diskPath: p.diskPath || '' };
+            const paginated = (comic.renderMode === 'single' || comic.renderMode === 'native') && comic.single;
+            const pageEntry = paginated
+                ? (Array.isArray(comic.single.pages) && comic.single.pages.length
+                    ? (() => {
+                        const pg = comic.single.pages.find((x, idx) => Number(p?.pageIndex) === idx || (i >= Number(x.start) && i < Number(x.start) + Number(x.count))) || comic.single.pages[0];
+                        return { blob: pg?.blob || null, historyId: pg?.historyId || '', diskPath: pg?.diskPath || '' };
+                    })()
+                    : { blob: comic.single.blob || null, historyId: comic.single.historyId || '', diskPath: comic.single.diskPath || '' })
+                : null;
+            const imgEntry = pageEntry || { blob: p.blob || null, historyId: p.historyId || '', diskPath: p.diskPath || '' };
             const img = await this.resolveComicImageElement(imgEntry);
             const ctx = cv.getContext?.('2d');
             if (!ctx) continue;
@@ -1252,9 +1561,25 @@ export const comicMethods = {
             if (img) {
                 const iw = img.naturalWidth || img.width || 1;
                 const ih = img.naturalHeight || img.height || 1;
-                const scale = Math.max(cv.width / iw, cv.height / ih);
-                const dw = iw * scale, dh = ih * scale;
-                ctx.drawImage(img, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
+                if (paginated) {
+                    // R8 3.3: crop ONLY this panel's cell region from the page image (no repeated full-page thumbnails).
+                    const pc = Math.max(1, Math.min(4, Number(p?.pageCount) || 4));
+                    const localIdx = Math.max(0, i - (Number(p?.pageStart) || 0));
+                    const cols = pc <= 1 ? 1 : 2;
+                    // R8.2: pc=2 last page is a 2x1 horizontal strip (not 2x2), matching the generated page grid.
+                    const rows = pc <= 2 ? 1 : 2;
+                    const cellW = iw / cols;
+                    const cellH = ih / rows;
+                    const sx = (localIdx % cols) * cellW;
+                    const sy = Math.floor(localIdx / cols) * cellH;
+                    const scale = Math.max(cv.width / cellW, cv.height / cellH);
+                    const dw = cellW * scale, dh = cellH * scale;
+                    ctx.drawImage(img, sx, sy, cellW, cellH, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
+                } else {
+                    const scale = Math.max(cv.width / iw, cv.height / ih);
+                    const dw = iw * scale, dh = ih * scale;
+                    ctx.drawImage(img, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
+                }
             }
         }
     },
@@ -1324,7 +1649,22 @@ export const comicMethods = {
     },
 
     async saveComicToHistory(comic, precomputedBlob = null) {
-        const blob = precomputedBlob || await this.composeComicBlob(comic);
+        let blob = precomputedBlob || null;
+        let canvasWidth = 0;
+        let canvasHeight = 0;
+        if (!blob) {
+            const canvas = document.createElement('canvas');
+            await this.composeComicToCanvas(canvas, comic);
+            canvasWidth = Number(canvas.width) || 0;
+            canvasHeight = Number(canvas.height) || 0;
+            blob = await canvasToBlob(canvas, 'image/png');
+        } else {
+            const wsCanvas = this.root?.querySelector('#cps-comic-workshop-canvas');
+            if (wsCanvas && wsCanvas.width && wsCanvas.height) {
+                canvasWidth = Number(wsCanvas.width) || 0;
+                canvasHeight = Number(wsCanvas.height) || 0;
+            }
+        }
         if (!blob) {
             toast('暂无可保存的漫画成片。', 'warning');
             return;
@@ -1342,8 +1682,8 @@ export const comicMethods = {
             negative: '',
             characterIds: Array.from(new Set((comic?.panels || []).flatMap((p) => p.characterIds || []))),
             outfitIds: Array.from(new Set((comic?.panels || []).flatMap((p) => p.outfitIds || []))),
-            gen: { width: 1200, height: 1200 },
-            images: [{ blob, thumbBlob: blob, mimeType: 'image/png', diskPath: '' }],
+            gen: { width: canvasWidth || 1200, height: canvasHeight || 1200 },
+            images: [{ blob, thumbBlob: blob, mime: 'image/png', diskPath: '' }],
         };
         try {
             await addHistory(record);

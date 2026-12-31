@@ -46,7 +46,8 @@ export function cleanExternalComfyPrompt(text, { style = 'moss' } = {}) {
 
     // 2. Strip form labels (inline or line-start).
     for (const re of FORM_LABEL_PATTERNS) {
-        s = s.replace(re, ', ');
+        // R8: MOSS mode separates per-character blocks with sentence stops instead of merging into one comma stream.
+        s = s.replace(re, mode === 'moss' ? ' \u0002 ' : ', ');
     }
 
     // 3. Style-specific weight conversion.
@@ -102,7 +103,8 @@ export function cleanExternalComfyPrompt(text, { style = 'moss' } = {}) {
 
     let result = deduped.join(', ');
     if (mode === 'moss') {
-        result = result.replace(/\s+\./g, '.').replace(/\.+\s*$/g, '');
+        result = result.replace(/\s*\u0002\s*/g, '. ');
+        result = result.replace(/\s+\./g, '.').replace(/\.+\s*$/g, '').replace(/\.\s*\./g, '. ');
     }
     return result.replace(/(?:,\s*){2,}/g, ', ').replace(/^[,\s]+|[,\s]+$/g, '').trim();
 }

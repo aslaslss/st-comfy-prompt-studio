@@ -2147,7 +2147,7 @@ export function normalizeChatIllustrationSettings(input) {
         : legacyUser;
     return {
         enabled: raw.enabled === true,
-        triggerMode: raw.triggerMode === 'auto' ? 'auto' : 'manual',
+        triggerMode: ['auto', 'auto_comic'].includes(raw.triggerMode) ? raw.triggerMode : 'manual',
         layoutMode: raw.layoutMode === 'gallery' ? 'gallery' : 'inline',
         countMode: ['1', '2', '3', 'custom', 'smart'].includes(String(raw.countMode || '')) ? String(raw.countMode) : '1',
         customCount: clampNumber(raw.customCount, 1, 4, 1),
@@ -2156,11 +2156,12 @@ export function normalizeChatIllustrationSettings(input) {
         collapsePolicy: ['all_open', 'latest2', 'all_collapsed'].includes(raw.collapsePolicy) ? raw.collapsePolicy : 'latest2',
         systemPrompt,
         userPrompt,
-        comicPanelCount: Number(raw.comicPanelCount) === 6 ? 6 : 4,
+        comicPanelCount: Math.max(2, Math.min(10, Math.round(Number(raw.comicPanelCount) || 4))),
         comicLayout: ['grid-2x2', 'grid-2x3', 'manga-page', 'webtoon-strip'].includes(String(raw.comicLayout || '')) ? String(raw.comicLayout) : 'grid-2x2',
-        comicRenderMode: raw.comicRenderMode === 'single' ? 'single' : 'panels',
+        comicRenderMode: ['single', 'native'].includes(raw.comicRenderMode) ? raw.comicRenderMode : 'panels',
         comicFilter: ['color', 'manga', 'film'].includes(String(raw.comicFilter || '')) ? String(raw.comicFilter) : 'color',
         comicShowBubbles: raw.comicShowBubbles !== false,
+        comicAspectStrategy: ['auto-layout', 'ai', 'profile'].includes(raw.comicAspectStrategy) ? raw.comicAspectStrategy : 'auto-layout',
         referenceSelectedPlays: raw.referenceSelectedPlays === true,
     };
 }

@@ -1250,7 +1250,7 @@ export const wardrobeMethods = {
     characterCoverInfo(character, cache = null) {
         if (!character) return null;
         if (character.coverBlob || character.coverThumbBlob) {
-            return { blob: character.coverThumbBlob || character.coverBlob, originalBlob: character.coverBlob || character.coverThumbBlob, kind: 'manual' };
+            return { blob: character.coverThumbBlob || character.coverBlob, originalBlob: character.coverBlob || character.coverThumbBlob, kind: 'manual', diskPath: String(character.coverDiskPath || '') };
         }
         const currentChatKey = getCurrentChatKey(this.currentStCardKey?.() || undefined);
         const rawRecords = cache?.records || this.historyRecords || [];
@@ -1261,19 +1261,19 @@ export const wardrobeMethods = {
             const found = cache?.byId?.get?.(character.coverHistoryId) || records.find((item) => item.id === character.coverHistoryId);
             const record = (records.includes(found)) ? found : null;
             const image = record?.images?.[0];
-            if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'history', record };
+            if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'history', record, diskPath: image.diskPath || '' };
         }
         if (cache?.stats) {
             const earliest = cache.stats.get(character.id)?.earliest;
             const image = earliest?.images?.[0];
-            if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'earliest', record: earliest };
+            if (image) return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'earliest', record: earliest, diskPath: image.diskPath || '' };
             return null;
         }
         const charMatches = records.filter((record) => (record.characterIds || []).includes(character.id) && record.images?.[0]);
         if (charMatches.length) {
             const earliest = charMatches.reduce((best, cur) => (Number(cur.createdAt || 0) < Number(best.createdAt || 0) ? cur : best), charMatches[0]);
             const image = earliest.images[0];
-            return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'earliest', record: earliest };
+            return { blob: image.thumbBlob || image.blob, originalBlob: image.blob || image.thumbBlob, kind: 'earliest', record: earliest, diskPath: image.diskPath || '' };
         }
         return null;
     },
@@ -1518,6 +1518,8 @@ export const wardrobeMethods = {
                             historyId: cover.record?.id || '',
                             record: cover.record || null,
                             blob: cover.originalBlob || cover.blob,
+                            diskPath: cover.diskPath || '',
+                            url: cover.diskPath || '',
                             characterId: character.id,
                             caption: `${character.name} · 角色封面`,
                         }],
@@ -1527,6 +1529,8 @@ export const wardrobeMethods = {
                     onLongPress: () => this.openQuickImageEditDrawer({
                         historyId: cover.record?.id || '',
                         record: cover.record || null,
+                        diskPath: cover.diskPath || '',
+                        url: cover.diskPath || '',
                         characterId: character.id,
                         onChanged: () => this.afterHistoryMutated(),
                     }),
@@ -1546,6 +1550,8 @@ export const wardrobeMethods = {
                             historyId: r.id,
                             record: r,
                             blob: r.images?.[0]?.blob || r.images?.[0]?.thumbBlob,
+                            diskPath: r.images?.[0]?.diskPath || '',
+                            url: r.images?.[0]?.diskPath || '',
                             characterId: character.id,
                             caption: `${character.name} · seed ${r.seed}`,
                         })),
@@ -1758,7 +1764,7 @@ export const wardrobeMethods = {
             const active = character.id === ui.activeCharacterId;
             const selected = selSet.has(character.id);
             const cover = this.characterCoverInfo(character, coverCache);
-            const coverUrl = cover?.blob ? this.trackUrl(cover.blob, this.wardrobeRenderUrls) : '';
+            const coverUrl = cover?.diskPath || (cover?.blob ? this.trackUrl(cover.blob, this.wardrobeRenderUrls) : '');
             const imageCount = historyStats.get(character.id)?.count || 0;
             const initial = (character.name || '?').trim().slice(0, 1) || '?';
             const summaryText = String(character.summary || '').trim();
@@ -1962,7 +1968,8 @@ export const wardrobeMethods = {
         }
         return `${scopeBar}<div class="cps-role-gallery-grid">${records.map((record) => {
             const image = record.images?.[0];
-            const url = image ? this.trackUrl(image.thumbBlob || image.blob, this.wardrobeRenderUrls) : '';
+            // R8.2 cross-device: prefer server diskPath; fall back to in-memory blob/thumb only when no disk file exists.
+            const url = image ? (image.diskPath || this.trackUrl(image.thumbBlob || image.blob, this.wardrobeRenderUrls)) : '';
             return `<div class="cps-role-gallery-item" data-history-id="${htmlValue(record.id)}" data-character-id="${htmlValue(character.id)}" data-cps-img-action="1" title="单击高清看图 · 长按/右键快捷修改">
                 <button type="button" class="cps-img-instant-del" data-cps-img-delete="1" data-history-id="${htmlValue(record.id)}" title="极速删图（5秒内可撤销）" aria-label="删除此图"><i class="fa-solid fa-xmark"></i></button>
                 ${url ? `<img src="${htmlValue(url)}" alt="角色图库图片" loading="lazy">` : '<span class="cps-role-gallery-missing"><i class="fa-solid fa-image-slash"></i></span>'}
@@ -1978,7 +1985,7 @@ export const wardrobeMethods = {
         const filteredMixOutfits = filterOutfits(this.outfits, { category: partFilter, query: this.outfitQuery });
         const selected = this.selectedMixOutfits();
         const cover = this.characterCoverInfo(character);
-        const coverUrl = cover?.blob ? this.trackUrl(cover.blob, this.wardrobeRenderUrls) : '';
+        const coverUrl = cover?.diskPath || (cover?.blob ? this.trackUrl(cover.blob, this.wardrobeRenderUrls) : '');
         const galleryCount = this.historyRecordsForCharacter(character.id).length;
         const zhRef = String(character.dbZhAppearance || character.pendingZhAppearance || '').trim();
         const hasEng = Boolean(String(character.appearance || '').trim());
@@ -4747,8 +4754,25 @@ export const wardrobeMethods = {
         const character = this.activeCharacter(characterId);
         if (!character) return;
         const cover = this.characterCoverInfo(character);
-        if (!cover?.blob) {
+        if (!cover || (!cover.blob && !cover.diskPath)) {
             toast('这个角色还没有封面图。', 'info');
+            return;
+        }
+        // R8.2: pass diskPath/url through so covers persisted to ST disk still open full-size even without IndexedDB blobs.
+        if (cover.diskPath) {
+            this.openUnifiedLightbox({
+                items: [{
+                    historyId: cover.record?.id || '',
+                    record: cover.record || null,
+                    blob: cover.originalBlob || cover.blob || null,
+                    diskPath: cover.diskPath,
+                    url: cover.diskPath,
+                    characterId: character.id,
+                    caption: `${character.name} · 角色封面`,
+                }],
+                index: 0,
+                onChanged: () => this.afterHistoryMutated?.(),
+            });
             return;
         }
         this.openImageLightbox(cover.originalBlob || cover.blob, `${character.name} · 角色封面`);

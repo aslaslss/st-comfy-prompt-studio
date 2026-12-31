@@ -34,6 +34,7 @@ import {
     resolveFeatureAiRoute,
 } from './stIntegration.js';
 import { loadShujukuTables, extractDirectDatabaseAssets } from './loreDatabaseAdapter.js';
+import { partitionComicPages } from './comicComposer.js';
 import { buildSelectedPlayPromptHint } from './playLibraryBridge.js';
 import { extractJsonObject } from './extractPrompts.js';
 import { composeDirectorPrompt, applySoloShield } from './directorEngine.js';
@@ -179,6 +180,42 @@ export async function collectMergedStoryCharactersAndOutfits({
                 dbCharactersAdded += 1;
             }
         }
+        // R8 2.1: merge ZH-only skeleton characters (e.g. 19-table 重要角色表 without English columns).
+        for (const zc of assets.zhSkeletonCharacters || []) {
+            if (!zc || !zc.name) continue;
+            const cleanName = String(zc.name).trim();
+            if (!cleanName) continue;
+            const exists = findByPerson(cleanName);
+            const zhApp = String(zc.zhAppearance || zc.summary || '').trim();
+            const zhClothing = String(zc.zhClothing || '').trim();
+            if (exists) {
+                if (!exists.gender && zc.gender) exists.gender = zc.gender;
+                if (zhApp && !exists.zhAppearance) exists.zhAppearance = zhApp;
+                if (zhClothing && !exists.currentOutfitHint) exists.currentOutfitHint = zhClothing;
+                if (exists.hasEnAppearance === undefined) exists.hasEnAppearance = Boolean(String(exists.appearance || '').trim());
+                if (!exists.dbSourceTable && zc.sourceTable) exists.dbSourceTable = String(zc.sourceTable);
+                if (!exists.appearance && !exists.zhAppearance) exists.zhAppearance = zhApp;
+            } else {
+                mergedChars.push({
+                    id: `db-skel:${slugKey(cleanName)}`,
+                    name: cleanName,
+                    aliases: [cleanName],
+                    gender: zc.gender || '',
+                    appearance: '',
+                    body: '',
+                    hasEnAppearance: false,
+                    zhAppearance: zhApp,
+                    zhBody: String(zc.nsfwBody || zc.dbZhBody || '').trim(),
+                    style: 'moss',
+                    sourceType: 'shujuku',
+                    sourceKind: 'zh_skeleton',
+                    boundCardKey: String(currentCardKey || ''),
+                    currentOutfitHint: zhClothing,
+                    dbSynced: true,
+                    dbSourceTable: String(zc.sourceTable || ''),
+                });
+            }
+        }
         const findOutfit = (name, characterName) => {
             const key = String(name || '').trim().toLowerCase();
             if (!key) return null;
@@ -240,18 +277,49 @@ export async function collectMergedStoryCharactersAndOutfits({
     };
 }
 
+function findLibraryCharForSubject(subject, characters = []) {
+    if (!subject || typeof subject !== 'object') return null;
+    const idKey = String(subject.id || '').trim().toLowerCase();
+    const nameKey = String(subject.name || '').trim().replace(/^@+/, '').toLowerCase();
+    return (characters || []).find((c) => {
+        if (!c) return false;
+        if (idKey && String(c.id || '').trim().toLowerCase() === idKey) return true;
+        if (nameKey && String(c.name || '').trim().replace(/^@+/, '').toLowerCase() === nameKey) return true;
+        return Array.isArray(c.aliases) && c.aliases.some((a) => String(a || '').trim().replace(/^@+/, '').toLowerCase() === nameKey);
+    }) || null;
+}
+
+function pushUniqueMention(mentions, rawName) {
+    const s = String(rawName || '').trim();
+    if (!s) return;
+    const withAt = s.startsWith('@') ? s : `@${s}`;
+    if (withAt.length > 1 && !mentions.some((x) => x.toLowerCase() === withAt.toLowerCase())) mentions.push(withAt);
+}
+
+function buildStructuredRawFallback(item) {
+    const subjects = Array.isArray(item?.subjects) ? item.subjects : [];
+    const parts = [String(item?.camera || '').trim()];
+    for (const sub of subjects) {
+        if (!sub || typeof sub !== 'object') continue;
+        parts.push(String(sub.position || '').trim(), String(sub.outfit || '').trim(), String(sub.action || '').trim());
+    }
+    parts.push(String(item?.environment || '').trim(), String(item?.lightingMood || '').trim());
+    return parts.filter(Boolean).join(', ');
+}
+
 export function buildRawPromptFromItem(item, characters = [], outfits = []) {
     const charById = new Map((characters || []).map((c) => [String(c.id), c]));
     const outfitById = new Map((outfits || []).map((o) => [String(o.id), o]));
     const mentions = [];
     for (const cid of item?.matchedCharacterIds || []) {
         const c = charById.get(String(cid));
-        if (c?.name) mentions.push(`@${c.name}`);
+        if (c?.name) pushUniqueMention(mentions, c.name);
     }
-    for (const m of item?.characterMentions || []) {
-        const s = String(m || '').trim();
-        if (!s) continue;
-        if (!mentions.some((x) => x.toLowerCase() === (s.startsWith('@') ? s : `@${s}`).toLowerCase())) mentions.push(s.startsWith('@') ? s : `@${s}`);
+    for (const m of item?.characterMentions || []) pushUniqueMention(mentions, m);
+    // R8.2: subjects[] carries per-person bindings; surface their library @names in the editable raw prompt too.
+    for (const sub of Array.isArray(item?.subjects) ? item.subjects : []) {
+        const c = findLibraryCharForSubject(sub, characters);
+        if (c?.name) pushUniqueMention(mentions, c.name);
     }
     let outfit = '';
     if (item?.matchedOutfitId) {
@@ -259,11 +327,15 @@ export function buildRawPromptFromItem(item, characters = [], outfits = []) {
         if (o?.name) outfit = `@${o.name}`;
     }
     if (!outfit && item?.outfitText) outfit = String(item.outfitText).trim();
-    return [mentions.join(' '), outfit, String(item?.scenePrompt || '').trim()].filter(Boolean).join(', ');
+    let sceneText = String(item?.scenePrompt || '').trim();
+    if (!sceneText && Array.isArray(item?.subjects) && item.subjects.length) {
+        sceneText = buildStructuredRawFallback(item);
+    }
+    return [mentions.join(' '), outfit, sceneText].filter(Boolean).join(', ');
 }
 
 export function parseComicResponse(raw, { panelCount = 4 } = {}) {
-    const fallbackCount = Math.max(1, Math.min(6, Number(panelCount) || 4));
+    const fallbackCount = Math.max(1, Math.min(10, Number(panelCount) || 4));
     const text = String(raw || '').trim();
     if (!text) return { title: '', layout: '', panels: [] };
     let parsed = null;
@@ -293,7 +365,7 @@ export function parseComicResponse(raw, { panelCount = 4 } = {}) {
         const sfx = sfxRaw && typeof sfxRaw === 'object'
             ? { text: String(sfxRaw.text || '').trim().slice(0, 12), pos: ['tl', 'tr', 'bl', 'br'].includes(String(sfxRaw.pos || '')) ? String(sfxRaw.pos) : 'tr' }
             : (typeof sfxRaw === 'string' && sfxRaw.trim() ? { text: sfxRaw.trim().slice(0, 12), pos: 'tr' } : { text: '', pos: 'tr' });
-        const aspect = ['1:1', '16:9', '3:4', '4:3'].includes(String(p?.aspect || '')) ? String(p.aspect) : '1:1';
+        const aspect = ['21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3'].includes(String(p?.aspect || '')) ? String(p.aspect) : '1:1';
         return {
             panelIndex: idx + 1,
             beat: String(p?.beat || ['起', '承', '转', '合'][idx % 4]).trim().slice(0, 4),
@@ -303,6 +375,10 @@ export function parseComicResponse(raw, { panelCount = 4 } = {}) {
             matchedOutfitId: String(p?.matchedOutfitId || '').trim(),
             outfitText: String(p?.outfitText || '').trim(),
             scenePrompt: String(p?.scenePrompt || p?.prompt || '').trim(),
+            camera: String(p?.camera || '').trim(),
+            subjects: Array.isArray(p?.subjects) ? p.subjects : [],
+            environment: String(p?.environment || '').trim(),
+            lightingMood: String(p?.lightingMood || '').trim(),
             bubbles,
             sfx,
             newCharacters: Array.isArray(p?.newCharacters) ? p.newCharacters : [],
@@ -323,12 +399,13 @@ export function buildComicRawSlotPrompt(panel, characters = [], outfits = []) {
     const mentions = [];
     for (const cid of panel?.matchedCharacterIds || []) {
         const c = charById.get(String(cid));
-        if (c?.name) mentions.push(`@${c.name}`);
+        if (c?.name) pushUniqueMention(mentions, c.name);
     }
-    for (const m of panel?.characterMentions || []) {
-        const s = String(m || '').trim();
-        const withAt = s.startsWith('@') ? s : `@${s}`;
-        if (withAt.length > 1 && !mentions.some((x) => x.toLowerCase() === withAt.toLowerCase())) mentions.push(withAt);
+    for (const m of panel?.characterMentions || []) pushUniqueMention(mentions, m);
+    // R8.2: extract library @names from structured subjects[] as well.
+    for (const sub of Array.isArray(panel?.subjects) ? panel.subjects : []) {
+        const c = findLibraryCharForSubject(sub, characters);
+        if (c?.name) pushUniqueMention(mentions, c.name);
     }
     let outfit = '';
     if (panel?.matchedOutfitId) {
@@ -336,7 +413,11 @@ export function buildComicRawSlotPrompt(panel, characters = [], outfits = []) {
         if (o?.name) outfit = `@${o.name}`;
     }
     if (!outfit && panel?.outfitText) outfit = String(panel.outfitText).trim();
-    return [mentions.join(' '), outfit, String(panel?.scenePrompt || '').trim()].filter(Boolean).join(', ');
+    let sceneText = String(panel?.scenePrompt || '').trim();
+    if (!sceneText && Array.isArray(panel?.subjects) && panel.subjects.length) {
+        sceneText = buildStructuredRawFallback(panel);
+    }
+    return [mentions.join(' '), outfit, sceneText].filter(Boolean).join(', ');
 }
 
 export function assembleComicPanelPrompt(panel, {
@@ -359,7 +440,7 @@ export function assembleComicPanelPrompt(panel, {
     return { prompt, rawSlotPrompt, characterIds: built.characterIds, outfitIds: built.outfitIds };
 }
 
-export function buildComicSinglePrompt(panels = [], {
+function buildComicPageCorePrompt(panels = [], {
     characters = [],
     outfits = [],
     customKeywords = [],
@@ -367,38 +448,163 @@ export function buildComicSinglePrompt(panels = [], {
     style = 'moss',
     soloLock = false,
     contextText = '',
+    pageOffset = 0,
+    nativeText = false,
 } = {}) {
-    const list = (Array.isArray(panels) ? panels : []).slice(0, 4);
+    const list = Array.isArray(panels) ? panels : [];
     const n = Math.max(1, list.length);
     const entries = collectAtEntries({ characters, outfits, customKeywords, currentCardKey });
     const outfitById = new Map((outfits || []).map((o) => [String(o.id), o]));
     const allChars = new Map();
-    const panelBits = list.map((p, idx) => {
+    // R8.2 pass 1: gather the global unique character pool from BOTH subjects[] and legacy resolver.
+    for (const p of list) {
+        for (const sub of Array.isArray(p?.subjects) ? p.subjects : []) {
+            const c = findLibraryCharForSubject(sub, characters);
+            if (c) allChars.set(String(c.id || c.name), c);
+        }
         const resolved = resolveStoryItemCharacters(p, characters, entries);
         for (const c of resolved.ordered) allChars.set(String(c.id || c.name), c);
-        let outfit = '';
-        if (p.matchedOutfitId && outfitById.has(p.matchedOutfitId)) outfit = outfitPromptText(outfitById.get(p.matchedOutfitId));
-        else if (p.outfitText) outfit = expandAtKeywords(p.outfitText, entries, { enabled: true }).text;
-        const indoor = INDOOR_SCENE_RE.test(String(p.scenePrompt || ''));
+    }
+    const globalReferents = buildCharacterReferentMap([...allChars.values()]);
+    const stripCjk = (v) => String(v || '').replace(/[\u4e00-\u9fff]+/g, ' ').replace(STYLE_NOISE_RE, ' ').replace(/\s{2,}/g, ' ').trim();
+    const expandClean = (raw, { indoor = false, allowRain = false } = {}) => {
+        let text = String(raw || '');
+        try { text = expandAtKeywords(text, entries, { enabled: true }).text || text; } catch { /* ignore */ }
+        return sanitizeStorySceneText(stripCjk(text), { indoor, allowRain });
+    };
+    const nounForText = (text) => (/female|woman|girl|\bshe\b|女/i.test(String(text || '')) ? 'woman' : /male|man|boy|\bhe\b|男/i.test(String(text || '')) ? 'man' : 'person');
+    const shortReferentForSubject = (sub, char) => {
+        if (char) {
+            const byMap = globalReferents.get(String(char.id || char.name));
+            if (byMap) return byMap;
+            const noun = characterGenderNoun(char);
+            const hair = detectHairAnchor(`${char.appearance || ''} ${char.body || ''}`);
+            return `the ${hair ? `${hair}-haired ` : ''}${noun}`;
+        }
+        const fallback = String(sub?.appearanceFallback || sub?.name || '');
+        const noun = nounForText(fallback);
+        const hair = detectHairAnchor(fallback);
+        return `the ${hair ? `${hair}-haired ` : ''}${noun}`;
+    };
+    const panelBits = list.map((p, idx) => {
+        const subjectsRaw = Array.isArray(p?.subjects) ? p.subjects : [];
+        const camera = expandClean(p?.camera || '');
+        const envRaw = p?.environment || '';
+        const actionsJoined = subjectsRaw.map((s) => String(s?.action || '')).join(' ');
+        const indoor = INDOOR_SCENE_RE.test(`${p?.scenePrompt || ''} ${envRaw} ${camera} ${actionsJoined}`);
         const allowRain = RAIN_MENTION_RE.test(String(contextText || ''));
-        const scene = sanitizeStorySceneText(resolved.scene, { indoor, allowRain });
-        return `panel ${idx + 1} (${p.beat || ''}): ${[outfit, scene].filter(Boolean).join(', ')}`;
+        const environment = expandClean(envRaw, { indoor, allowRain });
+        const lightingMood = expandClean(p?.lightingMood || '', { indoor, allowRain });
+        let pageOutfit = '';
+        if (p?.matchedOutfitId && outfitById.has(p.matchedOutfitId)) pageOutfit = stripCjk(outfitPromptText(outfitById.get(p.matchedOutfitId)));
+        else if (p?.outfitText) pageOutfit = expandClean(p.outfitText, { indoor, allowRain });
+        const clauses = [];
+        if (subjectsRaw.length) {
+            for (const sub of subjectsRaw) {
+                if (!sub || typeof sub !== 'object') continue;
+                const role = String(sub.role || 'character').trim() || 'character';
+                const char = findLibraryCharForSubject(sub, characters);
+                if (role === 'protagonist_foreground' && !char) {
+                    const pos = expandClean(sub.position || '', { indoor, allowRain });
+                    const act = expandClean(sub.action || '', { indoor, allowRain });
+                    clauses.push(['the protagonist as a faceless foreground silhouette', pos, act].filter(Boolean).join(', '));
+                    continue;
+                }
+                const ref = shortReferentForSubject(sub, char);
+                const position = expandClean(sub.position || '', { indoor, allowRain });
+                let outfitText = expandClean(sub.outfit || '', { indoor, allowRain });
+                if (!outfitText && subjectsRaw.length === 1 && pageOutfit) outfitText = pageOutfit;
+                const action = expandClean(sub.action || '', { indoor, allowRain });
+                const outfitClause = outfitText ? (/^nude\b/i.test(outfitText) ? 'nude' : `wearing ${outfitText}`) : '';
+                clauses.push([ref, position, outfitClause, action].filter(Boolean).join(', '));
+            }
+        } else {
+            const resolved = resolveStoryItemCharacters(p, characters, entries);
+            const scene = sanitizeStorySceneText(stripCjk(resolved.scene), { indoor, allowRain });
+            if (scene) clauses.push(scene);
+        }
+        let textBit = '';
+        if (nativeText) {
+            const quoteBits = [];
+            for (const b of p.bubbles || []) {
+                if (!b?.text) continue;
+                quoteBits.push(`"${String(b.text).slice(0, 24)}"`);
+            }
+            const sfxText = p.sfx && (p.sfx.text || typeof p.sfx === 'string') ? String(p.sfx.text || p.sfx).trim() : '';
+            if (quoteBits.length) textBit = `native white Chinese speech bubble(s) containing ${quoteBits.join(' / ')}`;
+            if (sfxText) textBit += `${textBit ? ', ' : ''}bold colorful comic SFX lettering "${sfxText.slice(0, 10)}"`;
+        }
+        // R8.2: never repeat full ~80-word appearance per panel; bind concise visual referent + camera/position/outfit/action/environment; no "Setting:" colon header.
+        const fields = [camera, ...clauses, environment, lightingMood, textBit].filter(Boolean);
+        return `panel ${pageOffset + idx + 1} (${p.beat || ''}): ${fields.join(', ')}`;
     }).filter(Boolean);
     const visuals = [];
     for (const c of allChars.values()) {
         const v = composeCharacterVisualPrompt(c, { includeBody: true });
         if (v) visuals.push(v);
     }
-    const corePrompt = [
-        `clean ${n}-panel comic page layout divided by crisp black borders and white gutters, reading left to right top to bottom`,
-        visuals.length ? `consistent characters across all panels: ${visuals.join('; ')}` : '',
-        panelBits.join(' | '),
-    ].filter(Boolean).join(', ');
+    const coreParts = nativeText
+        ? [
+            `cohesive ${n}-panel full-color comic page with clean panel borders and consistent character designs, reading left to right top to bottom`,
+            visuals.length ? `consistent characters across all panels: ${visuals.join('; ')}` : '',
+            panelBits.join(' | '),
+            'crisp native Chinese dialogue inside clean white speech bubbles and vivid colored comic sound-effect lettering, high-resolution inked comic art, no watermark',
+        ]
+        : [
+            `clean ${n}-panel comic page layout divided by crisp black borders and white gutters, reading left to right top to bottom`,
+            visuals.length ? `consistent characters across all panels: ${visuals.join('; ')}` : '',
+            panelBits.join(' | '),
+        ];
+    const corePrompt = coreParts.filter(Boolean).join(', ');
     let prompt = composeDirectorPrompt({ character: corePrompt, outfit: '', scene: '', style });
     if (soloLock) prompt = applySoloShield(prompt, { enabled: true, style, characterCount: visuals.length });
-    prompt = cleanupFinalPromptText(prompt);
-    if (!prompt.toLowerCase().includes('no text')) prompt = `${prompt}, no text, no speech bubbles, no watermark`;
+    prompt = cleanupFinalPromptText(prompt, { keepCjk: nativeText });
+    if (!nativeText && !prompt.toLowerCase().includes('no text')) prompt = `${prompt}, no text, no speech bubbles, no watermark`;
     return { prompt, characterIds: [...allChars.values()].map((c) => String(c.id || c.name)), outfitIds: [] };
+}
+
+/** R8 3.3: mode B single-image page prompts (auto-partitioned: 6 → 3+3, 8 → 4+4, 10 → 4+4+2). */
+export function buildComicSinglePrompt(panels = [], opts = {}) {
+    const list = Array.isArray(panels) ? panels : [];
+    const count = Math.max(1, Math.min(10, list.length || 1));
+    let pages = [];
+    try { pages = partitionComicPages(Math.max(2, count), { maxPerPage: 4 }); } catch { pages = [{ start: 0, count }]; }
+    if (count <= 4) pages = [{ start: 0, count }];
+    const builtPages = pages.map((pg, idx) => {
+        const slice = list.slice(pg.start, pg.start + pg.count);
+        const res = buildComicPageCorePrompt(slice, { ...opts, pageOffset: pg.start, nativeText: false });
+        return { ...res, start: pg.start, count: slice.length, pageIndex: idx };
+    });
+    return {
+        prompt: builtPages[0]?.prompt || '',
+        prompts: builtPages.map((p) => p.prompt),
+        pages: builtPages,
+        pagePanelCounts: pages.map((pg) => pg.count),
+        characterIds: [...new Set(builtPages.flatMap((p) => p.characterIds || []))],
+        outfitIds: [],
+    };
+}
+
+/** R8 3.4: mode C native MOSS comic page prompts (baked Chinese bubbles + SFX, no `no text` negatives). */
+export function buildNativeComicPagePrompt(panels = [], opts = {}) {
+    const list = Array.isArray(panels) ? panels : [];
+    const count = Math.max(1, Math.min(10, list.length || 1));
+    let pages = [];
+    try { pages = partitionComicPages(Math.max(2, count), { maxPerPage: 4 }); } catch { pages = [{ start: 0, count }]; }
+    if (count <= 4) pages = [{ start: 0, count }];
+    const builtPages = pages.map((pg, idx) => {
+        const slice = list.slice(pg.start, pg.start + pg.count);
+        const res = buildComicPageCorePrompt(slice, { ...opts, pageOffset: pg.start, nativeText: true });
+        return { ...res, start: pg.start, count: slice.length, pageIndex: idx };
+    });
+    return {
+        prompt: builtPages[0]?.prompt || '',
+        prompts: builtPages.map((p) => p.prompt),
+        pages: builtPages,
+        pagePanelCounts: pages.map((pg) => pg.count),
+        characterIds: [...new Set(builtPages.flatMap((p) => p.characterIds || []))],
+        outfitIds: [],
+    };
 }
 
 /**
@@ -437,10 +643,13 @@ export function sanitizeStoryMessageForStoryboard(rawText) {
     s = s.replace(/<style[\s\S]*?<\/style>/gi, ' ');
     s = s.replace(/<script[\s\S]*?<\/script>/gi, ' ');
     s = s.replace(/<details[\s\S]*?<\/details>/gi, ' ');
+    s = s.replace(/<draft[\s\S]*?<\/draft>/gi, ' ');
+    s = s.replace(/<cot[\s\S]*?<\/cot>/gi, ' ');
+    s = s.replace(/<plan[\s\S]*?<\/plan>/gi, ' ');
     s = s.replace(/<!--[\s\S]*?-->/g, ' ');
     s = s.replace(/<\/?(?:div|section|article|header|footer|aside|nav|main|span|p|br|hr|table|thead|tbody|tr|td|th|ul|ol|li|h[1-6]|pre|code|blockquote|details|summary|iframe|canvas|svg|button|input|select|textarea|label|form|img|video|audio|figure|figcaption|strong|em|b|i|u|s|small|mark|font|center)[^>]*>/gi, ' ');
     // Unclosed tracking blocks (e.g. truncated think/tableEdit) — drop the tail.
-    s = s.replace(/<(?:think|thinking|reasoning|tableEdit|UpdateVariable)\b[\s\S]*$/i, ' ');
+    s = s.replace(/<(?:think|thinking|reasoning|tableEdit|UpdateVariable|draft|cot|plan)\b[\s\S]*$/i, ' ');
     s = s.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     return s;
 }
@@ -466,7 +675,16 @@ export function isEligibleStoryMessage(msg, { manual = false } = {}) {
  * Quality guard for one storyboard / comic panel result. Rejects empty or UI-card / refusal junk.
  */
 export function validateStoryboardScenePrompt(item) {
-    const scene = String(item?.scenePrompt ?? item?.prompt ?? '').trim();
+    let scene = String(item?.scenePrompt ?? item?.prompt ?? '').trim();
+    if (Array.isArray(item?.subjects) && item.subjects.length) {
+        const structuredText = [
+            item.camera,
+            item.environment,
+            item.lightingMood,
+            ...item.subjects.flatMap((sub) => [sub?.position, sub?.appearanceFallback, sub?.outfit, sub?.action]),
+        ].map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+        if (structuredText) scene = scene ? `${scene}, ${structuredText}` : structuredText;
+    }
     if (!scene) return { ok: false, reason: 'empty', scene: '' };
     if (STORYBOARD_JUNK_RE.test(scene)) return { ok: false, reason: 'junk', scene };
     return { ok: true, reason: '', scene };
@@ -539,6 +757,10 @@ export function parseStoryboardResponse(raw, maxItems = 4) {
         matchedOutfitId: String(item?.matchedOutfitId || '').trim(),
         outfitText: String(item?.outfitText || '').trim(),
         scenePrompt: String(item?.scenePrompt || item?.prompt || '').trim(),
+        camera: String(item?.camera || '').trim(),
+        subjects: Array.isArray(item?.subjects) ? item.subjects : [],
+        environment: String(item?.environment || '').trim(),
+        lightingMood: String(item?.lightingMood || '').trim(),
         newCharacters: Array.isArray(item?.newCharacters) ? item.newCharacters : [],
     }));
 }
@@ -560,7 +782,13 @@ export function assembleStoryboardItemPrompt(item, {
     const charById = new Map((characters || []).map((c) => [String(c.id), c]));
     const outfitById = new Map((outfits || []).map((o) => [String(o.id), o]));
 
-    const includeBody = !isFaceCloseupPromptText(String(item?.scenePrompt || ''));
+    const includeBody = !isFaceCloseupPromptText(`${String(item?.scenePrompt || '')} ${String(item?.camera || '')}`);
+
+    // R8 2.2: structured subjects[] path (per-character binding, MOSS prose; backward-compatible flat items fall through).
+    if (Array.isArray(item?.subjects) && item.subjects.length) {
+        const structured = assembleStructuredScenePrompt(item, { characters, outfits, customKeywords, currentCardKey, style, soloLock, includeBody, contextText });
+        if (structured.prompt) return { prompt: structured.prompt, characterIds: structured.characterIds, outfitIds: structured.outfitIds };
+    }
 
     // 1-2. 多键容错匹配 + 正文/场景裸人名自动补全（同时处理 matchedCharacterIds / characterMentions / scene 内 @名与裸名 / 主角）。
     const resolved = resolveStoryItemCharacters(item, characters, entries);
@@ -684,7 +912,7 @@ function sanitizeStorySceneText(scene, { indoor = false, allowRain = false } = {
     return s.replace(/\s{2,}/g, ' ').replace(/,\s*,/g, ', ').replace(/^[,\s]+|[,\s]+$/g, '').trim();
 }
 
-function cleanupFinalPromptText(text, { characters = [], referents = null } = {}) {
+function cleanupFinalPromptText(text, { characters = [], referents = null, keepCjk = false } = {}) {
     let s = String(text || '');
     s = s.replace(STYLE_NOISE_RE, '');
     for (const tok of PROTAGONIST_TOKENS) {
@@ -699,7 +927,144 @@ function cleanupFinalPromptText(text, { characters = [], referents = null } = {}
             if (s.includes(nm)) s = s.split(nm).join(ref);
         }
     }
+    // R8 pure-English defense: strip any leftover raw CJK / Chinese garment words.
+    if (!keepCjk) s = s.replace(/[\u4e00-\u9fff]+/g, ' ');
+    // Remove stacked bare referents without verbs (e.g. "the woman the man").
+    s = s.replace(/\b(the (?:[a-z-]+-haired )?(?:woman|man|person))(?=\s+(?:the (?:[a-z-]+-haired )?(?:woman|man|person))\b)/gi, '');
     return s.replace(/\s{2,}/g, ' ').replace(/,\s*,/g, ', ').replace(/^[,\s]+|[,\s]+$/g, '').trim();
+}
+
+/** R8 2.1: character list line labelled [LOCKED_EN] / [ZH_ONLY] for the storyboard AI. */
+export function formatStoryCharacterLine(c) {
+    if (!c) return '';
+    const aliases = (c.aliases || [c.name]).join('/');
+    const gender = c.gender || 'unknown';
+    const outfitHint = c.currentOutfitHint ? ` | outfit: ${c.currentOutfitHint}` : '';
+    const hasEn = c.hasEnAppearance !== false && Boolean(String(c.appearance || '').trim());
+    if (hasEn) {
+        return `[LOCKED_EN] ${c.id} | ${c.name} | ${gender} | aliases: ${aliases}${outfitHint} (pass id only; appearance is locked locally)`;
+    }
+    const zhHint = String(c.zhAppearance || '').trim();
+    return `[ZH_ONLY] ${c.id} | ${c.name} | ${gender} | aliases: ${aliases} | zh appearance: ${zhHint || '(none)'}${outfitHint} (pass id + name and translate appearanceFallback into concise alluring English)`;
+}
+
+export function buildStoryboardCharacterIndex(chars = []) {
+    const list = Array.isArray(chars) ? chars : [];
+    return list.length ? list.map(formatStoryCharacterLine).join('\n') : '(empty)';
+}
+
+/**
+ * R8 2.2: structured subjects[] assembler (per-person locked visuals + MOSS prose / TAG tags).
+ */
+export function assembleStructuredScenePrompt(item, {
+    characters = [],
+    outfits = [],
+    customKeywords = [],
+    currentCardKey = '',
+    style = 'moss',
+    soloLock = false,
+    includeBody = true,
+    contextText = '',
+} = {}) {
+    const entries = collectAtEntries({ characters, outfits, customKeywords, currentCardKey });
+    const lookup = (raw) => {
+        const key = String(raw || '').trim().replace(/^@+/, '').toLowerCase();
+        if (!key) return null;
+        return (characters || []).find((c) => {
+            if (!c) return false;
+            if (String(c.id || '').toLowerCase() === key) return true;
+            if (String(c.name || '').trim().toLowerCase() === key) return true;
+            return Array.isArray(c.aliases) && c.aliases.some((a) => String(a || '').trim().replace(/^@+/, '').toLowerCase() === key);
+        }) || null;
+    };
+    const cleanEn = (val) => String(val ?? '')
+        .replace(/[\u4e00-\u9fff]+/g, ' ')
+        .replace(STYLE_NOISE_RE, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/^[,;\s]+|[,;\s]+$/g, '')
+        .trim();
+    const styleNorm = String(style || 'moss').toLowerCase();
+    const isTagStyle = styleNorm === 'tag' || styleNorm === 'anima' || styleNorm === 'nai';
+    const rawSubjects = Array.isArray(item?.subjects) ? item.subjects : [];
+    const rawEnvironment = cleanEn(expandAtKeywords(String(item?.environment || ''), entries, { enabled: true }).text);
+    const camera = cleanEn(item?.camera || '');
+    const isIndoorScene = INDOOR_SCENE_RE.test(`${rawEnvironment} ${camera} ${rawSubjects.map((s) => String(s?.action || '')).join(' ')}`);
+    const allowRainScene = RAIN_MENTION_RE.test(String(contextText || ''));
+    const environment = sanitizeStorySceneText(rawEnvironment, { indoor: isIndoorScene, allowRain: allowRainScene });
+    const lighting = sanitizeStorySceneText(cleanEn(item?.lightingMood || ''), { indoor: isIndoorScene, allowRain: allowRainScene });
+    const subjects = [];
+    const matchedCharIds = new Set();
+    const matchedOutfitIds = [];
+    for (const sub of rawSubjects) {
+        if (!sub || typeof sub !== 'object') continue;
+        const role = String(sub.role || 'character').trim() || 'character';
+        const char = lookup(sub.id) || lookup(sub.name);
+        const lockedEn = char && char.hasEnAppearance !== false && Boolean(String(char.appearance || '').trim());
+        let visual = '';
+        if (char && lockedEn) {
+            matchedCharIds.add(String(char.id));
+            visual = composeCharacterVisualPrompt(char, { includeBody });
+        } else {
+            if (char) matchedCharIds.add(String(char.id));
+            visual = cleanEn(sub.appearanceFallback);
+            if (!visual && char) {
+                const noun = /female|woman|girl|女/i.test(String(char.gender || '')) ? 'woman' : /male|man|boy|男/i.test(String(char.gender || '')) ? 'man' : 'person';
+                if (noun === 'woman') visual = 'a strikingly pretty young woman with bright eyes and clear luminous skin';
+                else if (noun === 'man') visual = 'a strikingly handsome man with bright eyes and clear luminous skin';
+                else visual = 'a charismatic young person with bright eyes and clear luminous skin';
+            }
+        }
+        if (!visual) {
+            if (role === 'protagonist_foreground') visual = 'the protagonist as a faceless male silhouette, POV framing, torso only';
+            else if (sub.name) visual = 'a background figure';
+        }
+        let outfit = cleanEn(expandAtKeywords(String(sub.outfit || ''), entries, { enabled: true }).text);
+        outfit = outfit.replace(/^(?:wearing|dressed in|clad in)\s+/i, '').trim();
+        subjects.push({
+            name: String(sub.name || char?.name || '').trim(),
+            role,
+            position: cleanEn(sub.position),
+            visual,
+            outfit,
+            action: sanitizeStorySceneText(cleanEn(expandAtKeywords(String(sub.action || ''), entries, { enabled: true }).text), { indoor: isIndoorScene, allowRain: allowRainScene }),
+        });
+    }
+    let prompt = '';
+    if (isTagStyle) {
+        const tags = [camera, ...subjects.flatMap((sub) => [sub.position, sub.visual, sub.outfit ? (/^nude\b/i.test(sub.outfit) ? sub.outfit : `wearing ${sub.outfit}`) : '', sub.action]), environment, lighting].filter(Boolean);
+        prompt = tags.join(', ');
+    } else {
+        const n = subjects.length;
+        const opener = n === 0 ? '' : n === 1 ? 'solo' : n === 2 ? 'two-person scene' : n === 3 ? 'three-person scene' : `${n}-person scene`;
+        const sentences = [];
+        // R8.2: no-character empty scene starts directly with camera (never "solo,"); no "Setting:" colon header.
+        if (opener) sentences.push(camera ? `${opener}, ${camera}.` : `${opener}.`);
+        else if (camera) sentences.push(camera.endsWith('.') ? camera : `${camera}.`);
+        for (const sub of subjects) {
+            const bits = [];
+            if (sub.position) bits.push(sub.position);
+            if (sub.visual) bits.push(sub.visual);
+            if (sub.outfit) bits.push(/^nude\b/i.test(sub.outfit) ? 'nude' : `wearing ${sub.outfit}`);
+            if (sub.action) bits.push(sub.action);
+            if (bits.length) sentences.push(`${bits.join(', ')}.`);
+        }
+        if (environment) sentences.push(environment.endsWith('.') ? environment : `${environment}.`);
+        if (lighting) sentences.push(lighting.endsWith('.') ? lighting : `${lighting}.`);
+        prompt = sentences.join(' ');
+    }
+    if (soloLock) {
+        prompt = applySoloShield(prompt, { enabled: true, style, characterCount: matchedCharIds.size });
+    }
+    prompt = cleanupFinalPromptText(prompt);
+    return { prompt, characterIds: [...matchedCharIds], outfitIds: matchedOutfitIds, structured: true };
+}
+
+export function computeStoryFingerprint(text) {
+    const s = String(text || '');
+    let h = 0;
+    for (let i = 0; i < s.length; i += 1) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    const len = s.replace(/\s+/g, '').length;
+    return `${len}:${Math.abs(h)}`;
 }
 
 /**
@@ -854,33 +1219,100 @@ export const chatIllustrationMethods = {
         if (!ctx?.eventSource || !eventTypes) return;
 
         const onChatChanged = () => {
-            if (!getChatIllustrationSettings().enabled) return;
+            // R8.2: switching/opening a chat invalidates the auto-eligible marker and only re-hydrates existing illustrations.
+            this._autoEligibleMesId = null;
+            // R8.1: keep forced floors (cpsForceShow) echoed even when master switch is off.
             setTimeout(() => this.remountAllChatIllustrations(), 150);
         };
+        const latestAiFloorId = () => {
+            const c = getSTContext()?.chat || [];
+            for (let i = c.length - 1; i >= 0; i -= 1) {
+                const m = c[i];
+                if (m && !m.is_user && String(m.mes || '').trim()) return i;
+            }
+            return -1;
+        };
+        const markAutoEligible = (mesId) => {
+            const mid = Number(mesId);
+            if (Number.isInteger(mid) && mid >= 0) {
+                this._autoEligibleMesId = { mesId: mid, ts: Date.now() };
+            }
+        };
         const onRendered = (mesId) => {
-            if (!getChatIllustrationSettings().enabled) return;
+            const cfgNow = getChatIllustrationSettings();
+            const ctxNow = getSTContext();
+            const msgNow = ctxNow?.chat?.[Number(mesId)];
+            if (!cfgNow.enabled) {
+                // R8.1: disabled master switch still re-hydrates force-rendered floors, but never decorates (no brush trigger) nor auto-generates.
+                if (msgNow?.extra?.cpsForceShow) {
+                    this.renderChatMessageIllustrations(mesId, { forceRender: true });
+                }
+                return;
+            }
             this.decorateChatMessage(mesId);
             this.renderChatMessageIllustrations(mesId);
+        };
+
+
+        const isAutoMode = () => {
+            const mode = getChatIllustrationSettings().triggerMode;
+            return mode === 'auto' || mode === 'auto_comic';
+        };
+        const onStableEvent = (mesId, source) => {
+            if (!isAutoMode()) return;
+            const mid = Number(mesId);
+            // R8.2: CHARACTER_MESSAGE_RENDERED / MESSAGE_UPDATED may only auto-generate for the brand-new latest AI floor
+            // that was just received/generated within 60s — opening old chats or editing old floors must trigger 0 auto images.
+            const rec = this._autoEligibleMesId;
+            if (!rec || Number(rec.mesId) !== mid) return;
+            const age = Date.now() - Number(rec.ts || 0);
+            if (!(age >= 0 && age <= 60000)) return;
+            if (mid !== latestAiFloorId()) return;
+            const ctxNow = getSTContext();
+            const msg = ctxNow?.chat?.[mid];
+            if (!msg || msg.is_user) return;
+            this.scheduleAutoIllustForMessage?.(mid, { delayMs: 900, source: typeof source === 'string' ? source : '' });
         };
         const onReceived = (mesId, source) => {
             const cfg = getChatIllustrationSettings();
             if (!cfg.enabled) return;
-            // R7.1b A1: ignore extension-originated events (own illustration injection recursion)
             if (String(source || '').toLowerCase() === 'extension') return;
             const ctxNow = getSTContext();
             const msg = ctxNow?.chat?.[Number(mesId)];
             const elig = isEligibleStoryMessage(msg, { manual: false });
             if (!elig.ok) return;
             this.decorateChatMessage(mesId);
-            if (cfg.triggerMode === 'auto') {
-                this.triggerChatIllustrationForMessage(mesId, { auto: true }).catch(() => {});
+            markAutoEligible(mesId);
+            if (cfg.triggerMode === 'auto' || cfg.triggerMode === 'auto_comic') {
+                this.scheduleAutoIllustForMessage?.(Number(mesId), { delayMs: 900, source: typeof source === 'string' ? source : '' });
             }
         };
-
+        const onGenerationEnded = (mesId) => {
+            if (!isAutoMode()) return;
+            const ctxNow = getSTContext();
+            const chat = ctxNow?.chat || [];
+            const target = Number.isInteger(Number(mesId)) && ctxNow?.chat?.[Number(mesId)]
+                ? Number(mesId)
+                : (() => { for (let i = chat.length - 1; i >= 0; i -= 1) { if (chat[i] && !chat[i].is_user && String(chat[i].mes || '').trim()) return i; } return -1; })();
+            if (target >= 0) {
+                markAutoEligible(target);
+                this.scheduleAutoIllustForMessage?.(target, { delayMs: 600, source: 'generation_ended' });
+            }
+        };
+        const onMessageSwiped = (mesId) => {
+            const mid = Number(mesId);
+            if (!Number.isInteger(mid) || mid < 0) return;
+            // R8.2: re-render illustrations/comics after swipe so old-swipe images never leak into the new reply.
+            this.renderChatMessageIllustrations?.(mid);
+            this.renderChatMessageComics?.(mid);
+        };
         this._chatIllustListeners = [
             [eventTypes.CHAT_CHANGED || 'chat_id_changed', onChatChanged],
-            [eventTypes.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered', onRendered],
+            [eventTypes.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered', (mesId) => { onRendered(mesId); onStableEvent(mesId, 'rendered'); }],
             [eventTypes.MESSAGE_RECEIVED || 'message_received', onReceived],
+            [eventTypes.GENERATION_ENDED || 'generation_ended', onGenerationEnded],
+            [eventTypes.MESSAGE_UPDATED || 'message_updated', (mesId) => onStableEvent(mesId, 'updated')],
+            [eventTypes.MESSAGE_SWIPED || 'message_swiped', onMessageSwiped],
         ];
         for (const [evt, fn] of this._chatIllustListeners) {
             ctx.eventSource.on(evt, fn);
@@ -905,7 +1337,7 @@ export const chatIllustrationMethods = {
         }
         this._chatIllustListeners = [];
         this._chatIllustBound = false;
-        this.clearAllChatIllustrationDom();
+        this.clearAllChatIllustrationDom?.();
     },
 
     clearAllChatIllustrationDom() {
@@ -949,6 +1381,20 @@ export const chatIllustrationMethods = {
         return document.querySelector(`.mes[mesid="${Number(mesId)}"]`);
     },
 
+    /** R8.1: finds the latest AI floor that passes the story eligibility guard (for RP float quick actions). */
+    findLatestIllustratableMessageId({ manual = true } = {}) {
+        const ctx = getSTContext();
+        const chat = ctx?.chat || [];
+        for (let i = chat.length - 1; i >= 0; i -= 1) {
+            const msg = chat[i];
+            if (!msg || msg.is_user) continue;
+            if (!String(msg.mes || '').trim()) continue;
+            const elig = isEligibleStoryMessage(msg, { manual });
+            if (elig.ok) return i;
+        }
+        return -1;
+    },
+
     decorateChatMessage(mesId) {
         if (!getChatIllustrationSettings().enabled) return;
         const ctx = getSTContext();
@@ -987,12 +1433,14 @@ export const chatIllustrationMethods = {
             <button type="button" data-illust-quick="1">🖌️ 出 1 张插图</button>
             <button type="button" data-illust-quick="3">🖌️ 一批出 3 张（1 次分镜）</button>
             <button type="button" data-illust-quick="comic4">🎬 出 4 格漫画</button>
-            <button type="button" data-illust-quick="comic6">🎬 出 6 格漫画</button>`;
-        const rect = anchorEl?.getBoundingClientRect?.() || { left: 60, bottom: 80 };
+            <button type="button" data-illust-quick="comic6">🎬 出 6 格漫画</button>
+            <button type="button" data-illust-quick="comic8">🎬 出 8 格漫画</button>
+            <button type="button" data-illust-quick="workshop">🛠 送入漫画工坊</button>`;
+        const rect = anchorEl?.getBoundingClientRect?.() || { left: 60, top: 60, height: 24, bottom: 84 };
         menu.style.position = 'fixed';
         menu.style.zIndex = '100060';
-        menu.style.left = `${Math.max(8, Math.min(window.innerWidth - 230, rect.left - 60))}px`;
-        menu.style.top = `${Math.max(8, rect.top + (rect.height || 24) + 6)}px`;
+        menu.style.left = '8px';
+        menu.style.top = '8px';
         const closeMenu = () => menu.remove();
         menu.addEventListener('click', (ev) => {
             ev.preventDefault();
@@ -1001,8 +1449,10 @@ export const chatIllustrationMethods = {
             if (!q) return;
             const val = q.dataset.illustQuick;
             closeMenu();
-            if (val === 'comic4' || val === 'comic6') {
-                this.triggerComicForMessage?.(Number(mesId), { panelCount: val === 'comic6' ? 6 : 4 })
+            if (val === 'workshop') {
+                this.openMessageInComicWorkshop?.(Number(mesId));
+            } else if (val === 'comic4' || val === 'comic6' || val === 'comic8') {
+                this.triggerComicForMessage?.(Number(mesId), { panelCount: val === 'comic8' ? 8 : val === 'comic6' ? 6 : 4 })
                     .catch((e) => this.reportError?.(e, '生成剧情漫画失败'));
             } else {
                 this.triggerChatIllustrationForMessage(Number(mesId), { forceCount: val === '3' ? 3 : 1, manual: true })
@@ -1010,6 +1460,13 @@ export const chatIllustrationMethods = {
             }
         });
         document.body.appendChild(menu);
+        // R8.2: measure real menu height after mounting; flip upward near the bottom edge and clamp horizontally.
+        const menuRect = menu.getBoundingClientRect();
+        const menuW = menuRect.width || 230;
+        const menuH = menuRect.height || 200;
+        const openUp = (rect.top + (rect.height || 24)) + 6 + menuH > window.innerHeight - 8;
+        menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.left - 60))}px`;
+        menu.style.top = `${Math.max(8, openUp ? rect.top - menuH - 6 : rect.top + (rect.height || 24) + 6)}px`;
         setTimeout(() => {
             const off = (ev) => {
                 if (!menu.contains(ev.target)) {
@@ -1022,16 +1479,20 @@ export const chatIllustrationMethods = {
     },
 
     remountAllChatIllustrations() {
-        if (!getChatIllustrationSettings().enabled) return;
+        const enabled = Boolean(getChatIllustrationSettings().enabled);
         const ctx = getSTContext();
         const chat = ctx?.chat || [];
         for (let i = 0; i < chat.length; i += 1) {
-            if (!chat[i] || chat[i].is_user) continue;
-            this.decorateChatMessage(i);
-            if (Array.isArray(chat[i]?.extra?.cpsImages) && chat[i].extra.cpsImages.length) {
+            const msg = chat[i];
+            if (!msg || msg.is_user) continue;
+            const forced = Boolean(msg.extra?.cpsForceShow);
+            if (!enabled && !forced) continue;
+            // R8.1: when master switch is off, forced floors are echoed only — no brush buttons, no auto generation.
+            if (enabled) this.decorateChatMessage(i);
+            if (Array.isArray(msg.extra?.cpsImages) && msg.extra.cpsImages.length) {
                 this.renderChatMessageIllustrations(i);
             }
-            if (Array.isArray(chat[i]?.extra?.cpsComics) && chat[i].extra.cpsComics.length) {
+            if (Array.isArray(msg.extra?.cpsComics) && msg.extra.cpsComics.length) {
                 this.renderChatMessageComics?.(i);
             }
         }
@@ -1047,36 +1508,63 @@ export const chatIllustrationMethods = {
 
     async resolveChatImageSrc(entry) {
         if (!entry) return '';
+        // R8.2 cross-device priority: ST URL -> server disk path -> inline data URL; IndexedDB only as last resort.
         if (entry.stUrl) return entry.stUrl;
+        if (entry.diskPath) return entry.diskPath;
         if (entry.dataUrl) return entry.dataUrl;
         if (entry.historyId) {
             const cached = this._chatIllustBlobUrls?.get(entry.historyId);
             if (cached) return cached;
             const rec = await getHistoryById(entry.historyId).catch(() => null);
+            const diskPath = String(rec?.images?.[0]?.diskPath || '').trim();
+            if (diskPath) return diskPath;
             const blob = rec?.images?.[0]?.blob || rec?.images?.[0]?.thumbBlob;
             if (blob) {
-                const url = URL.createObjectURL(blob);
-                this._chatIllustBlobUrls?.set(entry.historyId, url);
-                return url;
+                try {
+                    const url = URL.createObjectURL(blob);
+                    this._chatIllustBlobUrls?.set(entry.historyId, url);
+                    return url;
+                } catch { /* ignore */ }
             }
         }
         return '';
     },
 
-    async renderChatMessageIllustrations(mesId) {
+    async renderChatMessageIllustrations(mesId, { forceRender = false } = {}) {
         const cfg = getChatIllustrationSettings();
-        if (!cfg.enabled) return;
         const ctx = getSTContext();
         const msg = ctx?.chat?.[Number(mesId)];
+        // R8.1: forced floors stay visible even when the master switch is off.
+        if (!cfg.enabled && !forceRender && !msg?.extra?.cpsForceShow) return;
         const el = this.findChatMessageEl(mesId);
         if (!msg || !el) return;
         const mesText = el.querySelector('.mes_text');
         if (!mesText) return;
-
-        el.querySelectorAll('.cps-chat-illust-wrap').forEach((node) => node.remove());
-        this.renderChatMessageComics?.(Number(mesId));
-        const images = Array.isArray(msg.extra?.cpsImages) ? msg.extra.cpsImages : [];
-        if (!images.length) return;
+        // R8.2: per-floor monotonic sequence prevents concurrent renders from appending duplicate DOM nodes.
+        if (!(this._illustRenderSeq instanceof Map)) this._illustRenderSeq = new Map();
+        const seqKey = String(Number(mesId));
+        const renderSeq = (Number(this._illustRenderSeq.get(seqKey)) || 0) + 1;
+        this._illustRenderSeq.set(seqKey, renderSeq);
+        // R8.2: silently prune stale loading/planning skeletons not owned by a live running task (e.g. after page refresh).
+        if (Array.isArray(msg.extra?.cpsImages)) {
+            const isRunningNow = this._chatIllustRunning instanceof Set && this._chatIllustRunning.has(seqKey);
+            const beforeCount = msg.extra.cpsImages.length;
+            msg.extra.cpsImages = msg.extra.cpsImages.filter((img) => {
+                if (!img || (img.loading !== true && img.planning !== true)) return true;
+                return isRunningNow;
+            });
+            if (msg.extra.cpsImages.length !== beforeCount) ctx.saveChatDebounced?.();
+        }
+        const currentSwipe = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
+        // R8.2: swipe isolation — only show illustrations belonging to the current swipe (legacy items without swipeId remain visible).
+        const images = (Array.isArray(msg.extra?.cpsImages) ? msg.extra.cpsImages : [])
+            .filter((img) => img && (img.swipeId === undefined || Number(img.swipeId) === currentSwipe));
+        if (!images.length) {
+            if (Number(this._illustRenderSeq.get(seqKey)) !== renderSeq) return;
+            el.querySelectorAll('.cps-chat-illust-wrap').forEach((node) => node.remove());
+            this.renderChatMessageComics?.(Number(mesId), { forceRender });
+            return;
+        }
 
         const collapsed = msg.extra?.cpsCollapsed !== undefined
             ? Boolean(msg.extra.cpsCollapsed)
@@ -1084,15 +1572,29 @@ export const chatIllustrationMethods = {
 
         const resolvedItems = [];
         for (const img of images) {
-            const url = img.loading ? '' : await this.resolveChatImageSrc(img);
+            let url = '';
+            if (!img.loading) {
+                // R8.1/R8.2: stUrl/diskPath/dataUrl resolve synchronously so "+" planning skeleton renders at 0ms without a microtask gap.
+                if (img.stUrl) url = img.stUrl;
+                else if (img.diskPath) url = img.diskPath;
+                else if (img.dataUrl) url = img.dataUrl;
+                else url = await this.resolveChatImageSrc(img);
+            }
             resolvedItems.push({ ...img, url });
         }
+        // A newer render superseded this one while we awaited image sources: abort without touching DOM.
+        if (Number(this._illustRenderSeq.get(seqKey)) !== renderSeq) return;
+        el.querySelectorAll('.cps-chat-illust-wrap').forEach((node) => node.remove());
+        this.renderChatMessageComics?.(Number(mesId), { forceRender });
 
         const buildCardHtml = (img, idx) => {
             if (img.loading) {
+                const skeletonLabel = img.planning
+                    ? htmlValue(img.title || '正在规划本段分镜…')
+                    : `正在绘制：${htmlValue(img.title || '场景插画')}`;
                 return `
-                    <div class="cps-chat-illust-card is-loading" data-illust-id="${htmlValue(img.id)}">
-                        <div class="cps-chat-illust-skeleton"><i class="fa-solid fa-spinner fa-spin"></i><span>正在绘制：${htmlValue(img.title || '场景插画')}</span></div>
+                    <div class="cps-chat-illust-card is-loading${img.planning ? ' is-planning' : ''}" data-illust-id="${htmlValue(img.id)}">
+                        <div class="cps-chat-illust-skeleton"><i class="fa-solid fa-spinner fa-spin"></i><span>${skeletonLabel}</span></div>
                         <button type="button" class="cps-chat-illust-del" data-cps-img-delete data-illust-id="${htmlValue(img.id)}" title="取消/移除">×</button>
                     </div>`;
             }
@@ -1104,17 +1606,24 @@ export const chatIllustrationMethods = {
                 </div>`;
         };
 
-        const createContainer = (listHtml, count) => {
+        const createContainer = (listHtml, count, { anchorParagraph = null, existingTitles = [] } = {}) => {
             const wrap = document.createElement('div');
             wrap.className = `cps-chat-illust-wrap ${collapsed ? 'is-collapsed' : ''}`;
             wrap.dataset.mesId = String(mesId);
+            const titles = (Array.isArray(existingTitles) ? existingTitles : []).map((t) => String(t || '').trim()).filter(Boolean);
+            const hasAnchor = anchorParagraph !== null && anchorParagraph !== undefined && Number.isInteger(Number(anchorParagraph));
+            if (hasAnchor) wrap.dataset.anchorParagraph = String(Number(anchorParagraph));
+            wrap.dataset.existingTitles = JSON.stringify(titles);
+            // R8.1: preserve busy/spinner state across re-renders so "+" gives 0ms feedback on the freshly rendered button too.
+            const busyState = this._chatIllustBusy instanceof Map ? this._chatIllustBusy.get(String(mesId)) : undefined;
+            const isBusy = busyState !== undefined && (busyState === null || (hasAnchor && Number(anchorParagraph) === Number(busyState)));
             wrap.innerHTML = `
                 <div class="cps-chat-illust-head">
                     <button type="button" class="cps-chat-illust-collapse" data-ci-toggle>
                         <span>🖼️ 场景插画 (${count})</span>
                         <span class="cps-meta">${collapsed ? '展开 ▾' : '收起 ▴'}</span>
                     </button>
-                    <button type="button" class="cps-chat-illust-add" data-ci-add title="再补画 1 张插图"><i class="fa-solid fa-plus"></i></button>
+                    <button type="button" class="cps-chat-illust-add${isBusy ? ' is-busy' : ''}" data-ci-add title="再补画 1 张插图"${isBusy ? ' disabled' : ''}>${isBusy ? '<i class="fa-solid fa-spinner fa-spin"></i>' : '<i class="fa-solid fa-plus"></i>'}</button>
                 </div>
                 <div class="cps-chat-illust-grid" ${collapsed ? 'hidden' : ''}>${listHtml}</div>`;
 
@@ -1124,18 +1633,31 @@ export const chatIllustrationMethods = {
                 ctx.saveChatDebounced?.();
                 this.renderChatMessageIllustrations(mesId);
             });
-            wrap.querySelector('[data-ci-add]')?.addEventListener('click', () => {
-                this.triggerChatIllustrationForMessage(Number(mesId), { forceCount: 1, append: true, manual: true });
+            const addBtn = wrap.querySelector('[data-ci-add]');
+            addBtn?.addEventListener('click', () => {
+                // R8.1: "+" anchors to this exact paragraph with 0ms planning skeleton + busy button.
+                this.triggerChatIllustrationForMessage(Number(mesId), {
+                    forceCount: 1,
+                    append: true,
+                    manual: true,
+                    forceRender: true,
+                    targetParagraph: hasAnchor ? Number(anchorParagraph) : null,
+                    avoidTitles: titles.slice(),
+                    triggerBtn: addBtn,
+                }).catch((e) => this.reportError?.(e, '生成正文插图失败'));
             });
 
             bindUnifiedImageGestures(wrap, {
                 onClick: (card) => {
-                    const idx = Number(card.dataset.illustIndex) || 0;
+                    const id = card.dataset.illustId || '';
                     const lightboxList = resolvedItems.filter((x) => !x.loading && x.url).map((x) => ({
                         ...x,
                         mesId: Number(mesId),
                     }));
-                    openUnifiedLightbox(lightboxList, idx, {
+                    // R8.2: resolve the clicked card by its stable illustId (never by stale DOM dataset index).
+                    const startIdx = lightboxList.findIndex((x) => x.id === id);
+                    if (startIdx < 0) return;
+                    openUnifiedLightbox(lightboxList, startIdx, {
                         onOpenDrawer: (item) => this.openQuickImageEditDrawer(item, {
                             onRegenerated: (res, info) => this.onChatIllustrationRegenerated(Number(mesId), item, res, info),
                         }),
@@ -1176,7 +1698,8 @@ export const chatIllustrationMethods = {
                 });
                 for (const [pIdx, group] of grouped.entries()) {
                     const html = group.map(({ item, idx }) => buildCardHtml(item, idx)).join('');
-                    const wrap = createContainer(html, group.length);
+                    const existingTitles = group.map(({ item }) => String(item?.title || '').trim()).filter(Boolean);
+                    const wrap = createContainer(html, group.length, { anchorParagraph: pIdx, existingTitles });
                     paragraphs[pIdx].insertAdjacentElement('afterend', wrap);
                 }
                 return;
@@ -1184,7 +1707,8 @@ export const chatIllustrationMethods = {
         }
 
         const allHtml = resolvedItems.map((img, idx) => buildCardHtml(img, idx)).join('');
-        mesText.insertAdjacentElement('afterend', createContainer(allHtml, resolvedItems.length));
+        const allTitles = resolvedItems.map((item) => String(item?.title || '').trim()).filter(Boolean);
+        mesText.insertAdjacentElement('afterend', createContainer(allHtml, resolvedItems.length, { anchorParagraph: null, existingTitles: allTitles }));
     },
 
     async onChatIllustrationRegenerated(mesId, oldItem, res, { replaceInPlace = true, prompt = '', rawPrompt = '' } = {}) {
@@ -1196,6 +1720,7 @@ export const chatIllustrationMethods = {
         const newEntry = {
             id: replaceInPlace ? oldItem.id : makeId('ci'),
             historyId: res?.historyId || res?.record?.id || '',
+            diskPath: res?.diskPath || res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || '',
             title: oldItem.title || '场景插画',
             anchorParagraph: oldItem.anchorParagraph ?? 0,
             positive: prompt || res?.positive || oldItem.positive || '',
@@ -1217,7 +1742,7 @@ export const chatIllustrationMethods = {
         this.renderChatMessageIllustrations(mesId);
     },
 
-    async runStoryboardForMessage(mesId, { forceCount = 0 } = {}) {
+    async runStoryboardForMessage(mesId, { forceCount = 0, targetParagraph = null, avoidTitles = [] } = {}) {
         const ctx = getSTContext();
         const msg = ctx?.chat?.[Number(mesId)];
         if (!msg || !String(msg.mes || '').trim()) {
@@ -1247,7 +1772,7 @@ export const chatIllustrationMethods = {
             if (c.currentOutfitHint) parts.push(`outfit: ${c.currentOutfitHint}`);
             return parts.join(' | ');
         };
-        const charIndex = chars.length ? chars.map(charLabel).join('\n') : '(empty)';
+        const charIndex = buildStoryboardCharacterIndex(chars);
         const outfitIndex = outfits.length
             ? outfits.map((o) => `${o.id} | ${o.name} | ${o.category || 'other'}`).join('\n')
             : '(empty)';
@@ -1276,6 +1801,13 @@ export const chatIllustrationMethods = {
             const playHint = buildSelectedPlayPromptHint();
             if (playHint) userPrompt = `${userPrompt}\n\n${playHint}`;
         }
+        const hasTargetParagraph = targetParagraph !== null && targetParagraph !== undefined && Number.isInteger(Number(targetParagraph));
+        const targetP = hasTargetParagraph ? Math.max(0, Number(targetParagraph)) : -1;
+        if (targetP >= 0) {
+            // R8.1: "+" on a paragraph forces the storyboard to stay on that exact paragraph and avoid duplicate titles.
+            const avoidList = (Array.isArray(avoidTitles) ? avoidTitles : []).map((t) => String(t || '').trim()).filter(Boolean);
+            userPrompt = `${userPrompt}\n\n[TARGET PARAGRAPH LOCK] The reader clicked "+" to add ONE illustration anchored to paragraph P${targetP}. Draw a new moment from paragraph P${targetP} only. Set "anchorParagraph": ${targetP} for every returned item. Avoid reusing these existing illustration titles for this paragraph: ${avoidList.join(' / ') || '(none)'}. Return exactly 1 item.`;
+        }
         let routeMax = 0;
         try {
             const route = resolveFeatureAiRoute('chatIllustration');
@@ -1295,6 +1827,10 @@ export const chatIllustrationMethods = {
         const items = parsedItems.filter((item) => validateStoryboardScenePrompt(item).ok);
         if (!items.length) {
             return { raw, items: [], dropped: parsedItems.length, cleanText };
+        }
+        if (targetP >= 0) {
+            // R8.1: hard-lock drift even if the AI ignores the prompt and answers anchorParagraph: 2.
+            for (const item of items) item.anchorParagraph = targetP;
         }
         const assembled = items.map((item) => {
             const built = assembleStoryboardItemPrompt(item, {
@@ -1317,52 +1853,241 @@ export const chatIllustrationMethods = {
         return { raw, items: assembled, dropped: parsedItems.length - items.length, cleanText };
     },
 
-    async triggerChatIllustrationForMessage(mesId, { forceCount = 0, append = false, manual = false, auto = false } = {}) {
+    /**
+     * R8: debounced / streaming-aware auto illustration (or auto comic) scheduler.
+     * Waits for non-streaming / anti-truncation continuation to settle (up to 25s),
+     * dedupes by swipeId + content fingerprint, and rolls back on failures.
+     */
+    scheduleAutoIllustForMessage(mesId, { delayMs = 900, source = '' } = {}) {
+        const cfg = getChatIllustrationSettings();
+        if (!cfg.enabled) return;
+        if (cfg.triggerMode !== 'auto' && cfg.triggerMode !== 'auto_comic') return;
+        if (String(source || '').toLowerCase() === 'extension') return;
+        if (!this._autoIllustTimers) this._autoIllustTimers = new Map();
         const key = String(mesId);
-        if (this._chatIllustRunning?.has(key)) return;
+        if (this._autoIllustTimers.has(key)) {
+            clearTimeout(this._autoIllustTimers.get(key));
+            this._autoIllustTimers.delete(key);
+        }
+        const startedAt = Date.now();
+        const isHostGenerating = () => {
+            try {
+                if (typeof window !== 'undefined' && window.is_send_press) return true;
+                const ctx0 = getSTContext();
+                if (ctx0?.streamingProcessor) return true;
+                if (typeof document !== 'undefined') {
+                    const stopBtn = document.querySelector('[id="' + ['mes', 'stop'].join('_') + '"]');
+                    if (stopBtn && !stopBtn.hidden && stopBtn.offsetParent !== null) {
+                        const st = typeof getComputedStyle === 'function' ? getComputedStyle(stopBtn) : null;
+                        if (!st || (st.display !== 'none' && st.visibility !== 'hidden')) return true;
+                    }
+                }
+            } catch { /* ignore */ }
+            return false;
+        };
+        const scheduleNext = (waitMs) => {
+            if (Date.now() - startedAt > 25000) {
+                this._autoIllustTimers.delete(key);
+                return;
+            }
+            this._autoIllustTimers.set(key, setTimeout(run, waitMs));
+        };
+        const run = async () => {
+            this._autoIllustTimers.delete(key);
+            const latestCfg = getChatIllustrationSettings();
+            if (!latestCfg.enabled || (latestCfg.triggerMode !== 'auto' && latestCfg.triggerMode !== 'auto_comic')) return;
+            const ctx = getSTContext();
+            const msg = ctx?.chat?.[Number(mesId)];
+            if (!msg || msg.is_user) return;
+            if (isHostGenerating()) {
+                scheduleNext(800);
+                return;
+            }
+            const elig = isEligibleStoryMessage(msg, { manual: false });
+            if (!elig.ok) return;
+            const swipeId = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
+            const sig = computeStoryFingerprint(elig.cleanText);
+            const extra = msg.extra || {};
+            const hasImgSuccess = Array.isArray(extra.cpsImages)
+                && extra.cpsImages.some((x) => x && Number(x.swipeId) === swipeId && !x.loading && x.historyId);
+            // R8.2: auto_comic must skip when a ready comic already exists for this swipe (not only when images exist).
+            const hasComicSuccess = Array.isArray(extra.cpsComics)
+                && extra.cpsComics.some((c) => c && Number(c.swipeId) === swipeId && !c.loading && String(c.status || '') !== 'error');
+            const hasSuccess = latestCfg.triggerMode === 'auto_comic' ? hasComicSuccess : hasImgSuccess;
+            if (hasSuccess) return;
+            const doneSwipe = Number(extra.cpsAutoDoneSwipe);
+            const doneSig = String(extra.cpsAutoDoneSig || '');
+            if (Number.isInteger(doneSwipe) && doneSwipe === swipeId) {
+                if (!doneSig || doneSig === sig) return;
+                const doneLen = Number(String(doneSig).split(':')[0]) || 0;
+                const curLen = elig.cleanText.replace(/\s+/g, '').length;
+                if (curLen - doneLen < 60) return;
+            }
+            try {
+                if (latestCfg.triggerMode === 'auto_comic') {
+                    await this.triggerComicForMessage?.(Number(mesId), { auto: true, autoSig: sig });
+                } else {
+                    await this.triggerChatIllustrationForMessage(Number(mesId), { auto: true, autoSig: sig });
+                }
+            } catch (error) {
+                console.warn('[CPS] auto schedule failed:', error);
+                try { toast(`自动插图生成失败：${String(error?.message || error).slice(0, 80)}`, 'warning'); } catch { /* ignore */ }
+            }
+        };
+        this._autoIllustTimers.set(key, setTimeout(run, Math.max(0, Number(delayMs) || 900)));
+    },
+
+    async triggerChatIllustrationForMessage(mesId, {
+        forceCount = 0,
+        append = false,
+        manual = false,
+        auto = false,
+        autoSig = '',
+        forceRender = false,
+        targetParagraph = null,
+        avoidTitles = [],
+        triggerBtn = null,
+    } = {}) {
+        // R8.1: lazily bind host listeners when triggered from RP float / "+" before any host init.
+        if (!this._chatIllustBound) {
+            try { this.initChatIllustrationHost?.(); } catch { /* ignore */ }
+        }
+        const restoreTriggerBtn = () => {
+            if (!triggerBtn) return;
+            try {
+                triggerBtn.disabled = false;
+                triggerBtn.classList.remove('is-busy');
+                triggerBtn.innerHTML = '<i class="fa-solid fa-plus"></i>';
+            } catch { /* ignore */ }
+        };
+        const key = String(mesId);
+        if (this._chatIllustRunning?.has(key)) {
+            if (manual || append || forceCount > 0 || triggerBtn) {
+                try { toast('本楼正在规划插图中，请稍候', 'info'); } catch { /* ignore */ }
+            }
+            restoreTriggerBtn();
+            return;
+        }
         this._chatIllustRunning?.add(key);
         const ctx = getSTContext();
         const msg = ctx?.chat?.[Number(mesId)];
         if (!msg) {
             this._chatIllustRunning?.delete(key);
+            restoreTriggerBtn();
             return;
         }
         const manualMode = Boolean(manual || append || forceCount > 0);
         const elig = isEligibleStoryMessage(msg, { manual: manualMode });
         if (!elig.ok) {
             this._chatIllustRunning?.delete(key);
+            restoreTriggerBtn();
             if (manualMode) toast('当前楼层不是有效剧情正文，已取消生图。', 'warning');
             return;
         }
         const swipeId = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
+        const curSig = String(autoSig || computeStoryFingerprint(elig.cleanText));
         if (auto && !manualMode) {
-            const alreadyDone = msg.extra?.cpsAutoDoneSwipe === swipeId
-                || (Array.isArray(msg.extra?.cpsImages) && msg.extra.cpsImages.some((x) => x && Number(x.swipeId) === swipeId));
-            if (alreadyDone) {
-                this._chatIllustRunning?.delete(key);
-                return;
+            const doneSwipe = Number(msg.extra?.cpsAutoDoneSwipe);
+            const doneSig = String(msg.extra?.cpsAutoDoneSig || '');
+            const hasSuccess = Array.isArray(msg.extra?.cpsImages)
+                && msg.extra.cpsImages.some((x) => x && Number(x.swipeId) === swipeId && !x.loading && x.historyId);
+            if (hasSuccess) { this._chatIllustRunning?.delete(key); return; }
+            if (Number.isInteger(doneSwipe) && doneSwipe === swipeId) {
+                if (!doneSig || doneSig === curSig) { this._chatIllustRunning?.delete(key); return; }
+                const doneLen = Number(String(doneSig).split(':')[0]) || 0;
+                const curLen = elig.cleanText.replace(/\s+/g, '').length;
+                if (curLen - doneLen < 60) { this._chatIllustRunning?.delete(key); return; }
             }
-            msg.extra = msg.extra || {};
-            msg.extra.cpsAutoDoneSwipe = swipeId;
-            ctx.saveChatDebounced?.();
         }
         const rollbackAutoDone = () => {
             if (!(auto && !manualMode)) return;
-            if (!msg.extra || msg.extra.cpsAutoDoneSwipe !== swipeId) return;
+            if (!msg.extra) return;
+            if (Number(msg.extra.cpsAutoDoneSwipe) !== swipeId) return;
             const generated = Array.isArray(msg.extra.cpsImages)
                 && msg.extra.cpsImages.some((x) => x && !x.loading && (x.historyId || x.seed >= 0));
             if (generated) return;
             delete msg.extra.cpsAutoDoneSwipe;
+            delete msg.extra.cpsAutoDoneSig;
             ctx.saveChatDebounced?.();
+        };
+        if (forceRender) {
+            msg.extra = msg.extra || {};
+            msg.extra.cpsForceShow = true;
+            ctx.saveChatDebounced?.();
+        }
+        const lockedParagraph = (targetParagraph !== null && targetParagraph !== undefined && Number.isInteger(Number(targetParagraph)))
+            ? Math.max(0, Number(targetParagraph))
+            : null;
+        const wantsPlanning = Boolean(manual && append);
+        let planningId = '';
+        if (!(this._chatIllustBusy instanceof Map)) this._chatIllustBusy = new Map();
+        if (wantsPlanning) this._chatIllustBusy.set(key, lockedParagraph);
+        // R8.1 "+" 0ms feedback: busy button + planning skeleton before any await.
+        if (triggerBtn) {
+            try {
+                triggerBtn.disabled = true;
+                triggerBtn.classList.add('is-busy');
+                triggerBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+            } catch { /* ignore */ }
+        }
+        if (wantsPlanning) {
+            const lastParagraphIdx = (() => {
+                try {
+                    const el = this.findChatMessageEl?.(Number(mesId));
+                    const pCount = el?.querySelectorAll('.mes_text p')?.length || 0;
+                    if (pCount > 0) return pCount - 1;
+                } catch { /* ignore */ }
+                const lines = String(elig.cleanText || msg.mes || '').split(/\n+/).filter((x) => String(x).trim());
+                return Math.max(0, lines.length - 1);
+            })();
+            msg.extra = msg.extra || {};
+            msg.extra.cpsImages = Array.isArray(msg.extra.cpsImages) ? msg.extra.cpsImages : [];
+            planningId = makeId('ci');
+            msg.extra.cpsImages.push({
+                id: planningId,
+                loading: true,
+                planning: true,
+                title: '正在规划本段分镜…',
+                anchorParagraph: lockedParagraph !== null ? lockedParagraph : lastParagraphIdx,
+                swipeId,
+                createdAt: Date.now(),
+            });
+            const collapsedNow = msg.extra.cpsCollapsed !== undefined
+                ? Boolean(msg.extra.cpsCollapsed)
+                : Boolean(this.shouldDefaultCollapseMessage?.(Number(mesId), ctx.chat.length));
+            if (collapsedNow || msg.extra.cpsCollapsed === true) msg.extra.cpsCollapsed = false;
+            try { this.renderChatMessageIllustrations(mesId, { forceRender: true }); } catch { /* ignore */ }
+            try { toast(`已开始规划本段补画 ${forceCount > 0 ? forceCount : 1} 张…`, 'info'); } catch { /* ignore */ }
+            // R8.2: temporary planning skeleton must never be persisted via saveChatDebounced().
+        }
+        const dropPlanningEntry = () => {
+            const list = msg.extra?.cpsImages;
+            if (!planningId || !Array.isArray(list)) return false;
+            const idx = list.findIndex((x) => x?.id === planningId);
+            if (idx < 0) { planningId = ''; return false; }
+            list.splice(idx, 1);
+            planningId = '';
+            return true;
         };
         try {
             if (!this.characters?.length && !this.outfits?.length) {
                 await this.reloadWardrobeData?.().catch(() => {});
             }
-            const { items } = await this.withBusy('规划正文插图分镜', () => this.runStoryboardForMessage(mesId, { forceCount }));
+            const { items } = await this.withBusy('规划正文插图分镜', () => this.runStoryboardForMessage(mesId, {
+                forceCount,
+                targetParagraph: lockedParagraph,
+                avoidTitles,
+            }));
             if (!Array.isArray(items) || !items.length) {
+                if (dropPlanningEntry()) this.renderChatMessageIllustrations(mesId, { forceRender: true });
                 if (manualMode) toast('本楼未检测到可绘制的有效剧情画面（或分镜被上游拦截），已跳过生图。', 'info');
                 return;
+            }
+            if (lockedParagraph !== null) {
+                // R8.1: hard lock again at submission boundary (covers custom/stubbed storyboard providers).
+                for (const entry of items) {
+                    if (entry && entry.item) entry.item.anchorParagraph = lockedParagraph;
+                }
             }
             const cfg = getChatIllustrationSettings();
 
@@ -1392,9 +2117,13 @@ export const chatIllustrationMethods = {
             }
 
             msg.extra = msg.extra || {};
-            if (!append || !Array.isArray(msg.extra.cpsImages)) {
-                msg.extra.cpsImages = Array.isArray(msg.extra.cpsImages) ? msg.extra.cpsImages : [];
+            if (auto && !manualMode) {
+                // R8: only mark swipe as done after storyboard yielded valid drawable items (real submission).
+                msg.extra.cpsAutoDoneSwipe = swipeId;
+                msg.extra.cpsAutoDoneSig = curSig;
+                ctx.saveChatDebounced?.();
             }
+            msg.extra.cpsImages = Array.isArray(msg.extra.cpsImages) ? msg.extra.cpsImages : [];
 
             // Insert progressive skeleton placeholders first
             const placeholders = items.map((entry) => {
@@ -1410,10 +2139,19 @@ export const chatIllustrationMethods = {
                     swipeId,
                     createdAt: Date.now(),
                 };
-                msg.extra.cpsImages.push(ph);
                 return { ph, entry };
             });
-            this.renderChatMessageIllustrations(mesId);
+            const planningIndex = planningId
+                ? msg.extra.cpsImages.findIndex((x) => x?.id === planningId)
+                : -1;
+            if (planningIndex >= 0) {
+                // R8.1: replace the planning skeleton in place with draw skeletons.
+                planningId = '';
+                msg.extra.cpsImages.splice(planningIndex, 1, ...placeholders.map((p) => p.ph));
+            } else {
+                for (const { ph } of placeholders) msg.extra.cpsImages.push(ph);
+            }
+            this.renderChatMessageIllustrations(mesId, { forceRender: Boolean(forceRender) });
 
             // Generate each image progressively via existing ComfyUI queue
             const taskProfileId = resolveProfileIdForTask('chatIllustration');
@@ -1437,28 +2175,62 @@ export const chatIllustrationMethods = {
                             if (!target) return;
                             target.loading = false;
                             target.historyId = res?.historyId || res?.record?.id || '';
+                            // R8.2 cross-device: persist server disk path so illustrations survive cleared IndexedDB / other devices.
+                            target.diskPath = res?.diskPath || res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || '';
                             target.seed = res?.seed ?? -1;
                             target.profileId = res?.profileId || res?.record?.profileId || taskProfileId || '';
                             target.rawPrompt = entry.rawPrompt || target.rawPrompt || '';
                             target.width = res?.width || res?.record?.gen?.width || 0;
                             target.height = res?.height || res?.record?.gen?.height || 0;
                             ctx.saveChatDebounced?.();
-                            this.renderChatMessageIllustrations(mesId);
+                            this.renderChatMessageIllustrations(mesId, { forceRender: Boolean(forceRender) });
                         },
                     });
                 } catch (err) {
                     const idx = msg.extra.cpsImages.findIndex((x) => x.id === ph.id);
                     if (idx >= 0) msg.extra.cpsImages.splice(idx, 1);
                     rollbackAutoDone();
-                    this.renderChatMessageIllustrations(mesId);
+                    this.renderChatMessageIllustrations(mesId, { forceRender: Boolean(forceRender) });
                     this.reportError?.(err, '生成正文插图失败');
                 }
             }
         } catch (error) {
+            if (dropPlanningEntry()) {
+                try { this.renderChatMessageIllustrations(mesId, { forceRender: true }); } catch { /* ignore */ }
+            }
             rollbackAutoDone();
+            if (auto && !manualMode) {
+                console.warn('[CPS] auto illustration failed:', error);
+                try { toast(`自动插图生成失败：${String(error?.message || error).slice(0, 80)}`, 'warning'); } catch { /* ignore */ }
+            } else if (manualMode) {
+                try { toast(`本段补画失败：${String(error?.message || error).slice(0, 80)}`, 'warning'); } catch { /* ignore */ }
+            }
             this.reportError?.(error, '规划正文插图失败');
         } finally {
+            if (planningId) {
+                try {
+                    const list = msg?.extra?.cpsImages;
+                    const idx = Array.isArray(list) ? list.findIndex((x) => x?.id === planningId) : -1;
+                    planningId = '';
+                    if (idx >= 0) {
+                        list.splice(idx, 1);
+                        this.renderChatMessageIllustrations(mesId, { forceRender: true });
+                    }
+                } catch { /* ignore */ }
+            }
             this._chatIllustRunning?.delete(key);
+            if (this._chatIllustBusy instanceof Map) this._chatIllustBusy.delete(key);
+            restoreTriggerBtn();
+            // Reset the freshly rendered "+" button too (re-render replaced the original triggerBtn node).
+            try {
+                if (typeof document !== 'undefined') {
+                    document.querySelectorAll(`.mes[mesid="${Number(mesId)}"] .cps-chat-illust-add.is-busy`).forEach((b) => {
+                        b.disabled = false;
+                        b.classList.remove('is-busy');
+                        b.innerHTML = '<i class="fa-solid fa-plus"></i>';
+                    });
+                }
+            } catch { /* ignore */ }
         }
     },
 
@@ -1511,15 +2283,16 @@ export const chatIllustrationMethods = {
                 </label>
                 <div class="cps-trigger-copy">
                     <b>启用聊天自然插图</b>
-                    <span class="cps-meta">也可在工作台顶栏点击快捷开关灯随时启停。</span>
+                    <span class="cps-meta">总开关同时控制楼层插图与楼层漫画入口与自动生成；关闭时两者均隐藏、零请求。也可在工作台顶栏点击快捷开关灯随时启停。</span>
                 </div>
             </div>
             <div class="cps-settings-grid cps-settings-grid-3">
                 <div class="cps-field">
                     <label for="cps-ci-trigger">触发时机</label>
                     <select id="cps-ci-trigger" class="cps-input cps-select" data-ci-bind="triggerMode">
-                        <option value="manual" ${cfg.triggerMode === 'manual' ? 'selected' : ''}>手动点击楼层画笔图标</option>
-                        <option value="auto" ${cfg.triggerMode === 'auto' ? 'selected' : ''}>AI 回复完成后自动生成</option>
+                        <option value="manual" ${cfg.triggerMode === 'manual' ? 'selected' : ''}>手动点击楼层画笔/漫画图标</option>
+                        <option value="auto" ${cfg.triggerMode === 'auto' ? 'selected' : ''}>AI 回复完成后自动生成正文插图</option>
+                        <option value="auto_comic" ${cfg.triggerMode === 'auto_comic' ? 'selected' : ''}>AI 回复完成后自动生成多宫格漫画</option>
                     </select>
                 </div>
                 <div class="cps-field">
@@ -1562,8 +2335,7 @@ export const chatIllustrationMethods = {
                 <div class="cps-field">
                     <label for="cps-ci-comic-count">漫画默认格数</label>
                     <select id="cps-ci-comic-count" class="cps-input cps-select" data-ci-bind="comicPanelCount">
-                        <option value="4" ${Number(cfg.comicPanelCount) !== 6 ? 'selected' : ''}>4 格漫画（默认）</option>
-                        <option value="6" ${Number(cfg.comicPanelCount) === 6 ? 'selected' : ''}>6 格漫画</option>
+                        ${[2, 4, 6, 8, 10].map((n) => `<option value="${n}" ${Number(cfg.comicPanelCount) === n ? 'selected' : ''}>${n} 格漫画${n === 4 ? '（默认）' : ''}</option>`).join('')}
                     </select>
                 </div>
                 <div class="cps-field">
@@ -1578,8 +2350,17 @@ export const chatIllustrationMethods = {
                 <div class="cps-field">
                     <label for="cps-ci-comic-mode">漫画默认渲染模式</label>
                     <select id="cps-ci-comic-mode" class="cps-input cps-select" data-ci-bind="comicRenderMode">
-                        <option value="panels" ${cfg.comicRenderMode !== 'single' ? 'selected' : ''}>模式 A：逐格高清分镜 + Canvas 合成（默认）</option>
-                        <option value="single" ${cfg.comicRenderMode === 'single' ? 'selected' : ''}>模式 B：单图极速四宫格 + Canvas 气泡叠加</option>
+                        <option value="panels" ${cfg.comicRenderMode === 'panels' ? 'selected' : ''}>模式 A：逐格高清分镜 + Canvas 合成（默认）</option>
+                        <option value="single" ${cfg.comicRenderMode === 'single' ? 'selected' : ''}>模式 B：单图极速分页 + Canvas 气泡叠加</option>
+                        <option value="native" ${cfg.comicRenderMode === 'native' ? 'selected' : ''}>模式 C：MOSS 原生连贯漫画（自带中文对白与拟声词）</option>
+                    </select>
+                </div>                </div>
+                <div class="cps-field">
+                    <label for="cps-ci-comic-aspect-strategy">逐格尺寸策略</label>
+                    <select id="cps-ci-comic-aspect-strategy" class="cps-input cps-select" data-ci-bind="comicAspectStrategy">
+                        <option value="auto-layout" ${cfg.comicAspectStrategy !== 'ai' && cfg.comicAspectStrategy !== 'profile' ? 'selected' : ''}>自动贴合版式格子比例（推荐）</option>
+                        <option value="ai" ${cfg.comicAspectStrategy === 'ai' ? 'selected' : ''}>由分镜 AI 决定比例</option>
+                        <option value="profile" ${cfg.comicAspectStrategy === 'profile' ? 'selected' : ''}>统一使用漫画档案默认尺寸</option>
                     </select>
                 </div>
             </div>

@@ -1650,6 +1650,8 @@ export async function restoreDatabaseBackup(backup, { includeHistory = true, pre
                 width: Number(image.width) || null,
                 height: Number(image.height) || null,
                 mime: image.mime || 'image/png',
+                // R8.2 cross-device: keep server disk path through backup restore / normalization.
+                diskPath: String(image.diskPath || '').trim(),
                 blob: image.dataUrl ? await dataUrlToBlob(image.dataUrl) : (image.blob || null),
                 thumbBlob: image.thumbDataUrl ? await dataUrlToBlob(image.thumbDataUrl) : (image.thumbBlob || null),
             });

@@ -289,6 +289,7 @@ export const playLibraryMethods = {
 
     async initPlayLibraryBridge() {
         await loadPlayTranslationCache();
+        this._playLibraryBridgeReady = true;
         this.invalidateAtIndexCache?.();
     },
 

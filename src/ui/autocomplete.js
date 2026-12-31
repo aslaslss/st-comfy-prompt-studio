@@ -63,17 +63,18 @@ export const autocompleteMethods = {
             clearTimeout(ac.timer);
             ac.timer = null;
         }
+        const el = target && typeof target.value === 'string' ? target.value : '';
+        const caret = target && typeof target.selectionStart === 'number' ? target.selectionStart : el.length;
+        const isAtTarget = target.id === 'cps-editor-text' || target.id?.startsWith?.('cps-slot-') || target.matches?.('[data-cps-at-textarea="1"]');
+        const atCtx = isAtTarget ? analyzeAtCompletion(el, caret).active : false;
         if (!this.uiState().autoMatch && !(this.ac && this.ac.open && this.ac.mode === 'at')) {
             // @ 联想不依赖标签自动匹配开关：交给 updateAutocomplete 判断是否处于 @ 上下文。
-            const el = target && typeof target.value === 'string' ? target.value : '';
-            const caret = target && typeof target.selectionStart === 'number' ? target.selectionStart : el.length;
-            const atCtx = (target.id === 'cps-editor-text' || target.id?.startsWith?.('cps-slot-') || target.matches?.('[data-cps-at-textarea="1"]'))
-                ? analyzeAtCompletion(el, caret).active : false;
             if (!atCtx) {
                 this.closeAutocomplete();
                 return;
             }
         }
+        if (atCtx) this.ensureAtDataReady?.(target);
         if (!this.tagsLoaded && typeof this.ensureTagsLoaded === 'function') {
             this.ensureTagsLoaded({ render: false }).then(() => {
                 if (this.ac.open && !this.destroyed && document.activeElement === target) {
@@ -85,6 +86,37 @@ export const autocompleteMethods = {
             ac.timer = null;
             this.updateAutocomplete(target);
         }, Math.max(0, Number(delay) || 0));
+    },
+
+    /**
+     * R8.2: when opening @ autocomplete before the workbench has loaded wardrobe/play bridge,
+     * lazily load both once with a shared lock, then refresh the popup if focus is still on the target.
+     */
+    ensureAtDataReady(target) {
+        const needWardrobe = (!Array.isArray(this.characters) || !this.characters.length)
+            && (!Array.isArray(this.outfits) || !this.outfits.length)
+            && !this._acWardrobeLoading && !this._acWardrobeAttempted;
+        const needPlay = !this._playLibraryBridgeReady && !this._acPlayBridgeLoading && !this._acPlayBridgeAttempted;
+        if (!needWardrobe && !needPlay) return false;
+        if (this._acAtDataLoading) return true;
+        this._acAtDataLoading = true;
+        if (needWardrobe) { this._acWardrobeLoading = true; this._acWardrobeAttempted = true; }
+        if (needPlay) { this._acPlayBridgeLoading = true; this._acPlayBridgeAttempted = true; }
+        Promise.all([
+            needWardrobe && typeof this.reloadWardrobeData === 'function' ? this.reloadWardrobeData().catch(() => {}) : Promise.resolve(),
+            needPlay && typeof this.initPlayLibraryBridge === 'function' ? this.initPlayLibraryBridge().catch(() => {}) : Promise.resolve(),
+        ]).finally(() => {
+            this._acAtDataLoading = false;
+            this._acWardrobeLoading = false;
+            this._acPlayBridgeLoading = false;
+            try { this.invalidateAtIndexCache?.(); } catch { /* ignore */ }
+            try {
+                if (target && target.isConnected !== false && typeof document !== 'undefined' && document.activeElement === target) {
+                    this.updateAutocomplete(target);
+                }
+            } catch { /* ignore */ }
+        });
+        return true;
     },
 
     revokeAutocompleteThumbUrls() {
@@ -235,6 +267,7 @@ export const autocompleteMethods = {
         if (isMainOrSlot) {
             const atInfo = analyzeAtCompletion(text, caret);
             if (atInfo.active) {
+                this.ensureAtDataReady?.(target);
                 const index = this.getAtIndex ? this.getAtIndex() : null;
                 const rules = getEngineRules();
                 const smartMatch = rules.atSlotSmartMatch !== false;

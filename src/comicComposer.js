@@ -20,36 +20,111 @@ export const COMIC_FILTERS = Object.freeze({
 });
 
 export const COMIC_RENDER_MODES = Object.freeze({
-    panels: { label: '逐格高清分镜 + Canvas 合成（默认）' },
-    single: { label: '单图极速四宫格 + Canvas 气泡叠加' },
+    panels: { label: '模式 A：逐格高清分镜 + Canvas 合成（默认）' },
+    single: { label: '模式 B：单图极速分页 + Canvas 气泡叠加' },
+    native: { label: '模式 C：MOSS 原生连贯漫画（自带中文对白与拟声词）' },
 });
 
 export const PANEL_ASPECTS = Object.freeze({
+    '21:9': { w: 1344, h: 576 },
+    '16:9': { w: 1280, h: 768 },
+    '3:2': { w: 1216, h: 832 },
+    '4:3': { w: 1152, h: 896 },
     '1:1': { w: 1024, h: 1024 },
     '3:4': { w: 896, h: 1152 },
-    '4:3': { w: 1152, h: 896 },
-    '16:9': { w: 1280, h: 768 },
+    '2:3': { w: 832, h: 1216 },
 });
+
+export const MAX_COMIC_PANELS = 10;
+
+export function clampComicPanelCount(panelCount = 4) {
+    const n = Math.round(Number(panelCount) || 4);
+    return Math.max(2, Math.min(MAX_COMIC_PANELS, n));
+}
+
+/** Pick the nearest 64px-aligned generation aspect for a layout slot rect. */
+export function pickNearestPanelAspect(rectW, rectH) {
+    const ratio = Math.max(0.1, Number(rectW) || 1) / Math.max(0.1, Number(rectH) || 1);
+    let best = '1:1';
+    let bestDiff = Infinity;
+    for (const [key, dim] of Object.entries(PANEL_ASPECTS)) {
+        const diff = Math.abs(Math.log(ratio / (dim.w / dim.h)));
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            best = key;
+        }
+    }
+    return best;
+}
+
+/** Human-readable per-panel slot descriptions injected into comicUser {{panel_slots}}. */
+export function describeLayoutPanelSlots(layout, panelCount = 4, width = 1200, height = 0) {
+    const count = clampComicPanelCount(panelCount);
+    const normLayout = normalizeComicLayout(layout, count);
+    const size = height ? { width, height } : computeComicCanvasSize(normLayout, count);
+    const rects = computeComicPanelRects(normLayout, count, size.width, size.height);
+    const shapeDesc = (key) => {
+        if (key === '21:9') return '21:9 panoramic horizontal strip — frame horizontally, keep heads/eyes centered vertically';
+        if (key === '16:9') return '16:9 wide establishing shot';
+        if (key === '3:2') return '3:2 wide';
+        if (key === '4:3') return '4:3 landscape';
+        if (key === '1:1') return '1:1 square';
+        if (key === '3:4') return '3:4 vertical portrait';
+        if (key === '2:3') return '2:3 tall vertical portrait';
+        return key;
+    };
+    return rects.map((r, idx) => {
+        const aspect = pickNearestPanelAspect(r.w, r.h);
+        return `Panel ${idx + 1}: ${shapeDesc(aspect)} (preferred aspect ${aspect})`;
+    }).join('; ');
+}
+
+/** Page partition used by mode B (single-image comic pages) and mode C (native comic). */
+export function partitionComicPages(panelCount = 4, { maxPerPage = 4 } = {}) {
+    const count = clampComicPanelCount(panelCount);
+    const pages = [];
+    if (count <= maxPerPage) {
+        pages.push({ start: 0, count });
+    } else if (count === 6 && maxPerPage === 4) {
+        pages.push({ start: 0, count: 3 }, { start: 3, count: 3 });
+    } else {
+        let start = 0;
+        while (start < count) {
+            const remain = count - start;
+            let size = Math.min(maxPerPage, remain);
+            if (remain === 5) size = 3; // avoid 4+1 orphan page for 5/9-like leftovers
+            pages.push({ start, count: size });
+            start += size;
+        }
+    }
+    return pages;
+}
 
 export function normalizeComicLayout(layout, panelCount = 4) {
     const l = String(layout || '').trim();
-    if (l === 'grid-2x2') return 'grid-2x2';
-    if (l === 'grid-2x3') return panelCount >= 5 ? 'grid-2x3' : 'grid-2x2';
+    const count = clampComicPanelCount(panelCount);
+    if (l === 'grid-2x2' || l === 'grid-2x3' || l === 'grid-2xN') return count >= 5 ? 'grid-2x3' : 'grid-2x2';
     if (l === 'manga-page') return 'manga-page';
     if (l === 'webtoon-strip') return 'webtoon-strip';
-    return Number(panelCount) >= 5 ? 'grid-2x3' : 'grid-2x2';
+    return count >= 5 ? 'grid-2x3' : 'grid-2x2';
 }
 
 export function computeComicCanvasSize(layout, panelCount = 4) {
-    const count = Math.max(1, Math.min(6, Number(panelCount) || 4));
+    const count = clampComicPanelCount(panelCount);
     if (layout === 'webtoon-strip') {
         return { width: 900, height: 420 + count * 420 };
     }
-    if (layout === 'grid-2x3') {
-        return { width: 1200, height: count >= 5 ? 1700 : 1200 };
-    }
     if (layout === 'manga-page') {
-        return { width: 1200, height: count >= 5 ? 1700 : 1320 };
+        if (count <= 4) return { width: 1200, height: 1320 };
+        if (count <= 6) return { width: 1200, height: 1700 };
+        if (count <= 8) return { width: 1200, height: 2320 };
+        return { width: 1200, height: 2940 };
+    }
+    if (layout === 'grid-2x3') {
+        const rows = Math.ceil(count / 2);
+        if (count <= 4) return { width: 1200, height: 1200 };
+        if (count <= 6) return { width: 1200, height: 1700 };
+        return { width: 1200, height: Math.max(2200, rows * 600) };
     }
     return { width: 1200, height: 1200 };
 }
@@ -59,20 +134,30 @@ export function computeComicCanvasSize(layout, panelCount = 4) {
  * Layouts intentionally mimic comic page rhythm with irregular manga splits.
  */
 export function computeComicPanelRects(layout, panelCount = 4, width = 1200, height = 1200, { margin = 22, gutter = 18 } = {}) {
-    const count = Math.max(1, Math.min(6, Number(panelCount) || 4));
+    const count = Math.max(1, Math.min(MAX_COMIC_PANELS, Number(panelCount) || 4));
     const innerW = Math.max(100, width - margin * 2);
     const innerH = Math.max(100, height - margin * 2);
-    const unit = (f) => f;
-    let norm = [];
+    const finishGrid = (cols, rows) => {
+        const cw = (innerW - gutter * (cols - 1)) / cols;
+        const ch = (innerH - gutter * (rows - 1)) / rows;
+        const out = [];
+        for (let i = 0; i < count; i += 1) {
+            const c = i % cols, r = Math.floor(i / cols);
+            out.push({ x: Math.round(margin + c * (cw + gutter)), y: Math.round(margin + r * (ch + gutter)), w: Math.round(cw), h: Math.round(ch) });
+        }
+        return out;
+    };
     if (layout === 'webtoon-strip') {
         const h = (innerH - gutter * (count - 1)) / count;
-        for (let i = 0; i < count; i += 1) {
-            norm.push({ x: 0, y: i * (h + gutter), w: innerW, h });
-        }
-        return norm.map((r) => ({ ...r, x: Math.round(r.x + margin), y: Math.round(r.y + margin), w: Math.round(r.w), h: Math.round(r.h) }));
+        const out = [];
+        for (let i = 0; i < count; i += 1) out.push({ x: margin, y: Math.round(margin + i * (h + gutter)), w: innerW, h: Math.round(h) });
+        return out;
     }
     if (layout === 'manga-page') {
-        if (count <= 4) {
+        let norm = [];
+        if (count <= 2) {
+            norm = [{ x: 0, y: 0, w: 1, h: 0.49 }, { x: 0, y: 0.51, w: 1, h: 0.49 }].slice(0, count);
+        } else if (count <= 4) {
             norm = [
                 { x: 0, y: 0, w: 0.58, h: 0.45 },
                 { x: 0.6, y: 0, w: 0.4, h: 0.45 },
@@ -81,61 +166,59 @@ export function computeComicPanelRects(layout, panelCount = 4, width = 1200, hei
                 { x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
                 { x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
             ].slice(0, count);
-        } else {
+        } else if (count <= 6) {
+            // R8: 6-panel row 3 height relaxed 0.28 -> 0.33 to avoid ultra-thin strips
             norm = [
                 { x: 0, y: 0, w: 0.6, h: 0.36 },
                 { x: 0.62, y: 0, w: 0.38, h: 0.36 },
-                { x: 0, y: 0.38, w: 1, h: 0.28 },
-                { x: 0, y: 0.68, w: 0.38, h: 0.32 },
-                { x: 0.4, y: 0.68, w: 0.3, h: 0.32 },
-                { x: 0.72, y: 0.68, w: 0.28, h: 0.32 },
+                { x: 0, y: 0.38, w: 1, h: 0.33 },
+                { x: 0, y: 0.73, w: 0.38, h: 0.27 },
+                { x: 0.4, y: 0.73, w: 0.3, h: 0.27 },
+                { x: 0.72, y: 0.73, w: 0.28, h: 0.27 },
+            ].slice(0, count);
+        } else if (count <= 8) {
+            norm = [
+                { x: 0, y: 0, w: 0.58, h: 0.28 },
+                { x: 0.6, y: 0, w: 0.4, h: 0.28 },
+                { x: 0, y: 0.3, w: 0.38, h: 0.34 },
+                { x: 0.4, y: 0.3, w: 0.6, h: 0.34 },
+                { x: 0, y: 0.66, w: 0.6, h: 0.34 },
+                { x: 0.62, y: 0.66, w: 0.38, h: 0.16 },
+                { x: 0.62, y: 0.84, w: 0.38, h: 0.16 },
+                { x: 0.0, y: 0.0, w: 0.5, h: 0.5 },
+            ].slice(0, count);
+        } else {
+            const rows = [
+                [0, 0.26, [0.58, 0.4]],
+                [0.28, 0.24, [0.38, 0.6]],
+                [0.54, 0.22, [0.28, 0.30, 0.34]],
+                [0.78, 0.22, [0.22, 0.36, 0.34]],
             ];
-        }
-    } else if (layout === 'grid-2x3' && count > 4) {
-        const cols = 2, rows = Math.ceil(count / cols);
-        const cw = (innerW - gutter * (cols - 1)) / cols;
-        const ch = (innerH - gutter * (rows - 1)) / rows;
-        for (let i = 0; i < count; i += 1) {
-            const c = i % cols, r = Math.floor(i / cols);
-            norm.push({ x: margin + c * (cw + gutter), y: margin + r * (ch + gutter), w: cw, h: ch });
-        }
-        return norm.map((r) => ({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) }));
-    } else {
-        const cols = 2, rows = 2;
-        const cw = (innerW - gutter * (cols - 1)) / cols;
-        const ch = (innerH - gutter * (rows - 1)) / rows;
-        for (let i = 0; i < Math.min(count, 4); i += 1) {
-            const c = i % cols, r = Math.floor(i / cols);
-            norm.push({ x: margin + c * (cw + gutter), y: margin + r * (ch + gutter), w: cw, h: ch });
-        }
-        // Extra panels (5th/6th in a square grid) split the last cell into two columns
-        if (count > 4) {
-            const last = norm[3];
-            const smallW = (last.w - gutter) / 2;
-            norm[3] = { ...last, w: last.w, h: last.h };
-            // Use bottom-right region split vertically for 5th/6th
-            norm.length = 3;
-            const third = (last.h - gutter) / 2;
-            norm.push({ x: last.x, y: last.y, w: last.w, h: third });
-            norm.push({ x: last.x, y: last.y + third + gutter, w: last.w, h: third });
-            if (count >= 6) {
-                const fifth = norm[4];
-                norm[4] = { x: fifth.x, y: fifth.y, w: smallW, h: fifth.h };
-                norm.push({ x: fifth.x + smallW + gutter, y: fifth.y, w: smallW, h: fifth.h });
-                norm.length = 6;
+            const slots = 2 + 2 + 3 + 3;
+            norm = [];
+            for (let r = 0; r < rows.length && norm.length < slots; r += 1) {
+                const [y, h, widths] = rows[r];
+                let x = 0;
+                for (const w of widths) {
+                    norm.push({ x, y, w, h });
+                    x += w + 0.02;
+                }
             }
+            norm = norm.slice(0, count);
         }
-        return norm.map((r) => ({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) }));
+        const gap = gutter / innerW;
+        const gapY = gutter / innerH;
+        return norm.map((r) => ({
+            x: Math.round(margin + r.x * innerW + (r.x > 0 ? gap / 2 * innerW : 0)),
+            y: Math.round(margin + r.y * innerH + (r.y > 0 ? gapY / 2 * innerH : 0)),
+            w: Math.round(r.w * innerW - (r.x > 0 && r.x + r.w < 0.999 ? gap / 2 * innerW : 0) - (r.w < 1 && r.x === 0 ? gap / 2 * innerW : 0)),
+            h: Math.round(r.h * innerH - (r.y > 0 && r.y + r.h < 0.999 ? gapY / 2 * innerH : 0) - (r.h < 1 && r.y === 0 ? gapY / 2 * innerH : 0)),
+        }));
     }
-    // manga-page normalized rects
-    const gap = gutter / innerW;
-    const gapY = gutter / innerH;
-    return norm.map((r) => ({
-        x: Math.round(margin + r.x * innerW + (r.x > 0 ? gap / 2 * innerW : 0)),
-        y: Math.round(margin + r.y * innerH + (r.y > 0 ? gapY / 2 * innerH : 0)),
-        w: Math.round(r.w * innerW - (r.x > 0 && r.x + r.w < 1 ? gap / 2 * innerW : 0) - (r.w < 1 && r.x === 0 ? gap / 2 * innerW : 0)),
-        h: Math.round(r.h * innerH - (r.y > 0 && r.y + r.h < 1 ? gapY / 2 * innerH : 0) - (r.h < 1 && r.y === 0 ? gapY / 2 * innerH : 0)),
-    }));
+    // grid-2xN family: 2 columns, 1..5 rows
+    if (count <= 2) return finishGrid(1, count);
+    if (count <= 4) return finishGrid(2, 2);
+    return finishGrid(2, Math.ceil(count / 2));
 }
 
 export function findPanelIndexAtPoint(x, y, rects = []) {
@@ -357,7 +440,7 @@ export function drawComicSfx(ctx, sfx, panelRect) {
     ctx.restore();
 }
 
-function drawImageCover(ctx, img, x, y, w, h) {
+function drawImageCover(ctx, img, x, y, w, h, cropAlign = 'top') {
     if (!img) {
         ctx.fillStyle = '#e5e7eb';
         ctx.fillRect(x, y, w, h);
@@ -369,7 +452,9 @@ function drawImageCover(ctx, img, x, y, w, h) {
     const dw = iw * scale;
     const dh = ih * scale;
     const dx = x + (w - dw) / 2;
-    const dy = y + (h - dh) / 2;
+    // R8: default vertical crop anchor 28% from top (prevents decapitating heads); 'center'=0.5, 'bottom'=0.72
+    const frac = cropAlign === 'center' ? 0.5 : cropAlign === 'bottom' ? 0.72 : 0.28;
+    const dy = y - (dh - h) * frac;
     ctx.save();
     ctx.beginPath();
     ctx.rect(x, y, w, h);
@@ -429,11 +514,106 @@ export function renderComicPage(canvas, {
     singleImage = null,
     renderMode = 'panels',
     title = '',
+    cropAlign = 'top',
+    singleImages = null,
+    pagePanelCounts = null,
+    pageImages = null,
 } = {}) {
     if (!canvas || typeof canvas.getContext !== 'function') return { ok: false, reason: 'no-canvas' };
     const ctx = canvas.getContext('2d');
     if (!ctx) return { ok: false, reason: 'no-ctx' };
-    const count = Math.max(1, Math.min(6, panels.length || 4));
+    // R8 mode C: native comic pages (generated with baked Chinese text) — vertically stack pages, never overlay bubbles.
+    const nativePages = Array.isArray(pageImages) ? pageImages.filter(Boolean) : (renderMode === 'native' && singleImage ? [singleImage] : []);
+    if (renderMode === 'native' && nativePages.length) {
+        const pageW = 1024;
+        const dims = nativePages.map((img) => {
+            const iw = img.naturalWidth || img.width || pageW;
+            const ih = img.naturalHeight || img.height || pageW;
+            return { w: pageW, h: Math.max(256, Math.round(pageW * ih / Math.max(1, iw))) };
+        });
+        const totalH = dims.reduce((sum, d) => sum + d.h, 0);
+        canvas.width = pageW;
+        canvas.height = totalH;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, pageW, totalH);
+        const counts = Array.isArray(pagePanelCounts) && pagePanelCounts.length === nativePages.length
+            ? pagePanelCounts
+            : nativePages.map((_, pi) => {
+                const pagePanels = panels.filter((p) => Number(p?.pageIndex) === pi);
+                return Number(pagePanels[0]?.pageCount) || pagePanels.length || 4;
+            });
+        const rects = [];
+        let y = 0;
+        nativePages.forEach((img, i) => {
+            const ph = dims[i].h;
+            ctx.drawImage(img, 0, y, pageW, ph);
+            // R8.2: native pages also expose real per-panel global rects (2-panel last page = 2x1, not 2x2).
+            const pc = Math.max(1, Math.min(4, Number(counts[i]) || 4));
+            const cols = pc <= 1 ? 1 : 2;
+            const rows = pc <= 2 ? 1 : 2;
+            const qw = pageW / cols;
+            const qh = ph / rows;
+            for (let k = 0; k < pc; k += 1) {
+                rects.push({
+                    x: (k % cols) * qw,
+                    y: y + Math.floor(k / cols) * qh,
+                    w: qw,
+                    h: qh,
+                });
+            }
+            y += ph;
+        });
+        return { ok: true, width: pageW, height: totalH, rects, layout: 'native', pages: dims.length };
+    }
+    // R8 mode B multi-page (e.g. 6 panels = 3+3 pages) stacked vertically
+    const singlePages = Array.isArray(singleImages) ? singleImages.filter(Boolean) : (Array.isArray(pageImages) ? pageImages.filter(Boolean) : []);
+    if (renderMode === 'single' && singlePages.length > 1) {
+        const counts = Array.isArray(pagePanelCounts) && pagePanelCounts.length === singlePages.length
+            ? pagePanelCounts
+            : singlePages.map(() => 4);
+        const pageW = 1200;
+        const pageDims = singlePages.map((img) => {
+            const iw = img.naturalWidth || img.width || pageW;
+            const ih = img.naturalHeight || img.height || pageW;
+            return { w: pageW, h: Math.max(400, Math.round(pageW * ih / Math.max(1, iw))) };
+        });
+        const totalH = pageDims.reduce((sum, d) => sum + d.h, 0);
+        canvas.width = pageW;
+        canvas.height = totalH;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, pageW, totalH);
+        let cursorY = 0;
+        let panelOffset = 0;
+        const multiRects = [];
+        singlePages.forEach((img, pageIdx) => {
+            const pc = Math.max(1, Math.min(4, Number(counts[pageIdx]) || 4));
+            const cols = pc <= 1 ? 1 : 2;
+            // R8.2: 2-panel last page (e.g. 10-page = 4+4+2) is a 2x1 strip, never 2 rows.
+            const rows = pc <= 2 ? 1 : 2;
+            const ph = pageDims[pageIdx].h;
+            ctx.drawImage(img, 0, cursorY, pageW, ph);
+            applyComicFilter(ctx, filter, 0, cursorY, pageW, ph);
+            const qw = pageW / cols;
+            const qh = ph / rows;
+            for (let i = 0; i < pc; i += 1) {
+                const quadRect = {
+                    x: (i % cols) * qw,
+                    y: cursorY + Math.floor(i / cols) * qh,
+                    w: qw,
+                    h: qh,
+                };
+                multiRects.push(quadRect);
+                if (!showBubbles) continue;
+                const p = panels[panelOffset + i] || {};
+                for (const b of p.bubbles || []) drawComicBubble(ctx, b, quadRect);
+                if (p.sfx && (p.sfx.text || typeof p.sfx === 'string')) drawComicSfx(ctx, p.sfx, quadRect);
+            }
+            cursorY += ph;
+            panelOffset += pc;
+        });
+        return { ok: true, width: pageW, height: totalH, rects: multiRects, layout: 'multi-single', pages: singlePages.length };
+    }
+    const count = Math.max(1, Math.min(MAX_COMIC_PANELS, panels.length || 4));
     const normLayout = normalizeComicLayout(layout, count);
     const size = computeComicCanvasSize(normLayout, count);
     canvas.width = size.width;
@@ -455,7 +635,7 @@ export function renderComicPage(canvas, {
     const useSingle = renderMode === 'single' && singleImage;
     if (useSingle) {
         // Single four-panel image already contains grid; overlay bubbles per quadrant
-        drawImageCover(ctx, singleImage, 0, 0, size.width, size.height);
+        drawImageCover(ctx, singleImage, 0, 0, size.width, size.height, cropAlign);
         applyComicFilter(ctx, filter, 0, 0, size.width, size.height);
         if (showBubbles) {
             const halfW = size.width / 2;
@@ -476,7 +656,7 @@ export function renderComicPage(canvas, {
     }
     rects.forEach((r, idx) => {
         const img = images[idx] || null;
-        drawImageCover(ctx, img, r.x, r.y, r.w, r.h);
+        drawImageCover(ctx, img, r.x, r.y, r.w, r.h, cropAlign);
         applyComicFilter(ctx, filter, r.x, r.y, r.w, r.h);
         // Crisp comic panel border
         ctx.save();
@@ -520,6 +700,11 @@ export const comicComposer = {
     COMIC_FILTERS,
     COMIC_RENDER_MODES,
     PANEL_ASPECTS,
+    MAX_COMIC_PANELS,
+    clampComicPanelCount,
+    pickNearestPanelAspect,
+    describeLayoutPanelSlots,
+    partitionComicPages,
     normalizeComicLayout,
     computeComicCanvasSize,
     computeComicPanelRects,

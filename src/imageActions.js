@@ -29,7 +29,7 @@ import {
 } from './wardrobe.js';
 import { getSTContext } from './stIntegration.js';
 import { getProfiles, resolveProfileIdForTask } from './profileManager.js';
-import { resolveImageBlob } from './diskStorage.js';
+import { resolveImageBlob, deleteImageFromSillyTavernDisk } from './diskStorage.js';
 import { getPhoneCoreApi, saveImageToPhoneModal } from './v25Features.js';
 import { toast, openModal, copyText, formatDateTime, createImageThumbnail } from './uiKit.js';
 import { htmlValue } from './ui/helpers.js';
@@ -640,6 +640,10 @@ export const imageActionMethods = {
                                 <span class="cps-help">默认沿用该图记录/所属任务档案，可随时切换其它档案换画风重绘。</span>
                             </div>
                         </div>
+                        ${fallbackChar && !hasSnap ? `<div class="cps-field">
+                            <label class="cps-check"><input type="checkbox" id="cps-qe-sync-char-appearance"><span>同时把修改后的提示词写回角色永久外貌</span></label>
+                            <span class="cps-help">默认仅更新封面（coverBlob / coverThumbBlob / coverHistoryId），不会改动角色库永久外貌。</span>
+                        </div>` : ''}
                         <div class="cps-btn-row cps-btn-row-wrap">
                             ${hasSnap ? `<button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-qe="restore"><i class="fa-solid fa-arrow-up-right-from-square"></i>完整回填到工作台</button>` : ''}
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-qe="cover-char"><i class="fa-solid fa-user"></i>设为人物封面</button>
@@ -703,6 +707,8 @@ export const imageActionMethods = {
             const replaceInPlace = modal.body.querySelector('#cps-qe-replace')?.value === 'replace';
             const chosenProfile = String(modal.body.querySelector('#cps-qe-profile')?.value || '').trim();
             const overrideProfileId = chosenProfile || resolveProfileIdForTask(taskKey) || undefined;
+            // R8.2: default is cover-only; only write permanent character appearance when explicitly checked.
+            const syncCharAppearance = Boolean(modal.body.querySelector('#cps-qe-sync-char-appearance')?.checked);
             modal.close();
 
             const notifyRegen = (res) => {
@@ -749,9 +755,12 @@ export const imageActionMethods = {
                                 const thumb = await createImageThumbnail(res.images[0].blob).catch(() => res.images[0].blob);
                                 await saveCharacter(normalizeCharacter({
                                     ...fallbackChar,
-                                    appearance: nextPrompt,
+                                    // R8.2: permanent appearance is only overwritten when the explicit checkbox is ticked.
+                                    ...(syncCharAppearance ? { appearance: nextPrompt } : {}),
                                     coverBlob: res.images[0].blob,
                                     coverThumbBlob: thumb,
+                                    coverHistoryId: res?.historyId || res?.record?.id || fallbackChar.coverHistoryId || '',
+                                    coverDiskPath: res?.diskPath || res?.record?.images?.[0]?.diskPath || fallbackChar.coverDiskPath || '',
                                     updatedAt: new Date().toISOString(),
                                 }));
                                 await this.reloadWardrobeData?.().catch(() => {});
@@ -793,6 +802,13 @@ export const imageActionMethods = {
         let removedChatEntry = null;
         let removedChatIndex = -1;
         const ctx = getSTContext();
+        // R8.2: remember server disk files so they are deleted only after the 5s undo window expires without undo.
+        const diskPathsToClean = new Set();
+        const rememberDiskPath = (p) => {
+            const v = String(p || '').trim();
+            if (v) diskPathsToClean.add(v);
+        };
+        for (const img of deletedRecord?.images || []) rememberDiskPath(img?.diskPath);
 
         // 1. Delete from IndexedDB history
         if (historyId) {
@@ -809,6 +825,7 @@ export const imageActionMethods = {
                 removedChatIndex = list.findIndex((img) => (chatImageId && img.id === chatImageId) || (historyId && img.historyId === historyId));
                 if (removedChatIndex >= 0) {
                     removedChatEntry = list.splice(removedChatIndex, 1)[0];
+                    rememberDiskPath(removedChatEntry?.diskPath);
                     ctx.saveChatDebounced?.();
                 }
             }
@@ -841,10 +858,19 @@ export const imageActionMethods = {
         onChanged?.();
 
         // 5-second undo toast
+        let undoClicked = false;
+        const cleanupTimer = setTimeout(() => {
+            if (undoClicked) return;
+            for (const dp of diskPathsToClean) {
+                Promise.resolve(deleteImageFromSillyTavernDisk(dp)).catch(() => {});
+            }
+        }, 5100);
         toast('已删除图片（5 秒内可撤销）。', 'info', {
             duration: 5000,
             actionLabel: '撤销删除',
             onAction: async () => {
+                undoClicked = true;
+                clearTimeout(cleanupTimer);
                 if (deletedRecord) {
                     await addHistory(deletedRecord).catch(() => {});
                     this.historyCount = (this.historyCount || 0) + 1;

@@ -3204,6 +3204,9 @@ html body.cps-light-theme .cps-chat-illust-wrap{background:rgba(255,255,255,0.9)
 html body.cps-light-theme .cps-chat-illust-head{background:rgba(15,23,42,0.04);border-bottom-color:rgba(15,23,42,0.08)}
 .cps-chat-illust-collapse{flex:1 1 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;justify-content:flex-start;border:0;background:transparent;color:inherit;font:inherit;font-weight:600;text-align:left;cursor:pointer;min-height:24px;padding:0}
 .cps-chat-illust-add{flex:0 0 auto;width:24px;height:24px;padding:0;border-radius:6px;border:1px solid rgba(148,163,184,0.36);background:rgba(255,255,255,0.06);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.cps-chat-illust-add.is-busy{cursor:progress;opacity:0.72;color:var(--cps-accent,#c77d4b);pointer-events:none}
+.cps-chat-illust-card.is-planning .cps-chat-illust-skeleton{animation-duration:1.1s}
+.cps-rp-comic-menu{min-width:176px}
 .cps-chat-illust-grid{padding:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
 .cps-chat-illust-wrap.is-collapsed .cps-chat-illust-grid{display:none}
 .cps-chat-illust-card{position:relative;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,0.12);background:rgba(12,14,20,0.72);display:flex;flex-direction:column}
@@ -3259,7 +3262,8 @@ html body.cps-light-theme .cps-chat-illust-cap{color:rgba(40,48,64,0.86)}
 /* === Perf: Single-page collapsible settings + opaque shell === */
 #cps-root .cps-shell,#cps-root.cps-overlay .cps-shell,.cps-overlay .cps-shell{background:#0e131e;background-color:#0e131e;}
 #cps-root.cps-theme-light .cps-shell,.cps-overlay.cps-theme-light .cps-shell,#cps-root.cps-overlay.cps-theme-light .cps-shell{background:#f4f7fc;background-color:#f4f7fc;}
-.cps-settings-section{contain:layout style;content-visibility:auto;contain-intrinsic-size:auto 64px;}
+.cps-settings-section{contain:layout style}
+.cps-settings-section.is-collapsed{content-visibility:auto;contain-intrinsic-size:auto 64px}
 .cps-settings-anchors{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px 0;padding:8px 10px;border-radius:10px;background:var(--cps-panel-2);border:1px solid var(--cps-line);}
 .cps-settings-jump-btn{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:7px;border:1px solid var(--cps-line);background:var(--cps-panel);color:var(--cps-muted);font-size:12px;font-weight:500;cursor:pointer;line-height:1.2;}
 .cps-settings-jump-btn:hover,.cps-settings-jump-btn.is-active{color:var(--cps-ink);background:var(--cps-accent-soft);border-color:var(--cps-accent);font-weight:600;}

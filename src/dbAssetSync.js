@@ -1107,7 +1107,7 @@ export const dbAssetSyncMethods = {
                     const rowsText = pendingList.map((c, idx) => (
                         `${idx + 1}. 姓名：${c.name}\n性别：${c.gender || '未知'}\n中文外貌与身材：${c.pendingZhAppearance}\n简介：${c.summary || '无'}`
                     )).join('\n\n');
-                    const userPrompt = `请将以下角色的中文外貌与身材描述严格拆分为英文双字段输出（appearance：流畅自然的英文头面外貌短语，只写永久性脸型、发型发色、瞳色、眉睫、肤色肤质与资料明确提到的永久标记，约 30~50 词，严禁身材与服装；body：流畅自然的英文身材短语，只写体格体型、身高体重印象、肩宽、胸腰臀腿比例与资料明确提到的永久身体标记，约 15~30 词，严禁头面与服装；严禁互相混写、严禁中文/下划线/权重语法、严禁凭空发明资料未提的痣/疤痕/纹身，严格按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n${rowsText}`;
+                    const userPrompt = `请将以下角色的中文外貌与身材描述严格拆分为英文双字段输出（appearance：流畅自然的英文头面外貌短语，只写永久性脸型、发型发色、瞳色、眉睫、肤色肤质与资料明确提到的永久标记，约 30~50 词，严禁身材与服装；body：流畅自然的英文身材短语，只写体格体型、视觉身高感（如 petite/tall/slender/voluptuous，禁写 168cm/55kg 等纯数字）、肩颈线条、胸的大小与形状、腰、臀、腿形与资料明确提到的永久身体标记（禁写默认 bare feet / feet / hands 等手脚词），约 15~30 词，严禁头面与服装；严禁互相混写、严禁中文/下划线/权重语法、严禁凭空发明资料未提的痣/疤痕/纹身，严格按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n${rowsText}`;
                     stats.llmCalls += 1;
                     const routeCfg = resolveFeatureAiRoute('extractWardrobe').config;
                     const rawReply = typeof llmOverride === 'function'
@@ -1248,7 +1248,7 @@ export const dbAssetSyncMethods = {
         }
         const style = this.resolveDbSyncStyle();
         const systemPrompt = buildExtractSystemPrompt({ style, types: ['character'] });
-        const userPrompt = `请将以下角色的中文描述严格拆分为英文双字段（appearance 为流畅自然的英文头面外貌短语，只写脸型、发型发色、瞳色、眉睫、肤色肤质与资料明确提到的永久标记；body 为流畅自然的英文身材短语，只写体格体型、身高体重印象、胸腰臀腿比例与资料明确提到的永久身体标记；严禁混写、中文/下划线/权重语法与服装词，严禁凭空发明资料未提的痣/疤痕/纹身，按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${zhSource}\n简介：${target.summary || '无'}`;
+        const userPrompt = `请将以下角色的中文描述严格拆分为英文双字段（appearance 为流畅自然的英文头面外貌短语，只写脸型、发型发色、瞳色、眉睫、肤色肤质与资料明确提到的永久标记；body 为流畅自然的英文身材短语，只写体格体型、视觉身高感（禁写 168cm / 55kg 等纯数字）、胸腰臀腿比例与资料明确提到的永久身体标记；严禁混写、中文/下划线/权重语法与服装词，严禁凭空发明资料未提的痣/疤痕/纹身，按系统 JSON Schema 输出 characters 数组，每项含 name、appearance、body）：\n\n1. 姓名：${target.name}\n性别：${target.gender || '未知'}\n中文外貌与身材：${zhSource}\n简介：${target.summary || '无'}`;
         const routeCfg = resolveFeatureAiRoute('extractWardrobe').config;
         const rawReply = typeof llmOverride === 'function'
             ? await llmOverride({ systemPrompt, userPrompt, style, target })

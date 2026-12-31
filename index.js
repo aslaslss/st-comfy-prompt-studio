@@ -41,6 +41,8 @@ let menuRetries = 0;
 let appReadyHandler = null;
 let documentReadyHandler = null;
 let lazyTriggerHandler = null;
+let lazyChatChangedHandler = null;
+let suppressAutoBootOnce = false;
 let lazyAcuBound = false;
 let lazyAcuRetryTimer = null;
 let idleBootHandle = null;
@@ -219,9 +221,24 @@ function tryBindLazyAcuCallback() {
     }
 }
 
+function getLatestAiMesId() {
+    const ctx = getContext();
+    const chat = ctx?.chat || [];
+    for (let i = chat.length - 1; i >= 0; i -= 1) {
+        if (chat[i] && !chat[i].is_user && String(chat[i].mes || '').trim()) return i;
+    }
+    return -1;
+}
+
+function isAutoIllustrationMode() {
+    const cfg = getChatIllustrationSettings?.() || {};
+    return cfg.enabled === true && (cfg.triggerMode === 'auto' || cfg.triggerMode === 'auto_comic');
+}
+
 function bindLazyHostTriggers() {
     if (!active) return;
     const chatIllustOn = Boolean(getChatIllustrationSettings?.()?.enabled);
+    const chatAutoOn = isAutoIllustrationMode();
     const rpFloatOn = Boolean(getRpFloatWindowSettings?.()?.enabled);
     const dbCfg = getDbSyncSettings?.() || {};
     const dbAutoSyncOn = dbCfg.enabled !== false && dbCfg.autoSync !== false;
@@ -250,17 +267,42 @@ function bindLazyHostTriggers() {
     const evTypes = ctx?.eventTypes || ctx?.event_types || {};
     if (es && typeof es.on === 'function') {
         lazyTriggerHandler = () => {
-            if (!active || getStudio()?.booted) return;
-            if (getChatIllustrationSettings?.()?.enabled) {
+            if (!active) return;
+            if (getStudio()?.booted) {
+                // R8: studio booted — complement host listeners so first-round auto illustrations are never dropped.
+                if (isAutoIllustrationMode()) {
+                    const lastId = getLatestAiMesId();
+                    if (lastId >= 0) getStudio()?.scheduleAutoIllustForMessage?.(lastId, { delayMs: 600, source: 'lazy_trigger' });
+                }
+                return;
+            }
+            if (getChatIllustrationSettings?.()?.enabled || chatAutoOn) {
+                scheduleIdleLazyBoot();
+                return;
+            }
+            if (!lazyAcuBound) tryBindLazyAcuCallback();
+        };
+        // R8.2: CHAT_CHANGED never auto-generates old chats; it only wakes a cold host to rehydrate existing illustrations.
+        lazyChatChangedHandler = () => {
+            if (!active) return;
+            const app = getStudio();
+            if (app?.booted) {
+                try { app.remountAllChatIllustrations?.(); } catch { /* ignore */ }
+                return;
+            }
+            if (getChatIllustrationSettings?.()?.enabled || chatAutoOn) {
+                suppressAutoBootOnce = true;
                 scheduleIdleLazyBoot();
                 return;
             }
             if (!lazyAcuBound) tryBindLazyAcuCallback();
         };
         const msgEvt = evTypes.MESSAGE_RECEIVED || 'message_received';
+        const genEvt = evTypes.GENERATION_ENDED || 'generation_ended';
         const chatEvt = evTypes.CHAT_CHANGED || 'chat_id_changed';
         try { es.on(msgEvt, lazyTriggerHandler); } catch { /* ignore */ }
-        try { es.on(chatEvt, lazyTriggerHandler); } catch { /* ignore */ }
+        try { es.on(genEvt, lazyTriggerHandler); } catch { /* ignore */ }
+        try { es.on(chatEvt, lazyChatChangedHandler); } catch { /* ignore */ }
     }
 }
 
@@ -282,6 +324,10 @@ function scheduleIdleWarmup() {
             if (!app.mounted) {
                 app.settings = app.settings || initSettings();
                 app.mount();
+            }
+            // R8: mount chat illustration host right after idle warmup so cold-start auto events are not lost.
+            if (isAutoIllustrationMode()) {
+                try { app.initChatIllustrationHost?.(); } catch { /* ignore */ }
             }
         } catch {
             // 静默预热失败不影响后续手动打开
@@ -328,6 +374,19 @@ async function bootStatus() {
         await app.boot();
         updateEntryStatus();
         syncMainStyleState();
+        const suppressAuto = suppressAutoBootOnce;
+        suppressAutoBootOnce = false;
+        if (isAutoIllustrationMode()) {
+            try { app.initChatIllustrationHost?.(); } catch { /* ignore */ }
+            if (!suppressAuto) {
+                const lastId = getLatestAiMesId();
+                if (lastId >= 0) {
+                    setTimeout(() => {
+                        try { getStudio()?.scheduleAutoIllustForMessage?.(lastId, { delayMs: 600, source: 'boot' }); } catch { /* ignore */ }
+                    }, 120);
+                }
+            }
+        }
         try {
             if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
                 window.dispatchEvent(new CustomEvent('cps:bridge-ready', {
@@ -399,11 +458,17 @@ function removeEntryPoints() {
     }
     if (ctx?.eventSource && lazyTriggerHandler) {
         const evTypes = ctx.eventTypes || ctx.event_types || {};
-        for (const ev of [evTypes.MESSAGE_RECEIVED || 'message_received', evTypes.CHAT_CHANGED || 'chat_id_changed']) {
+        for (const ev of [evTypes.MESSAGE_RECEIVED || 'message_received', evTypes.GENERATION_ENDED || 'generation_ended']) {
             ctx.eventSource.removeListener?.(ev, lazyTriggerHandler);
             ctx.eventSource.off?.(ev, lazyTriggerHandler);
         }
         lazyTriggerHandler = null;
+    }
+    if (ctx?.eventSource && lazyChatChangedHandler) {
+        const ev = ctx.eventTypes?.CHAT_CHANGED || ctx.event_types?.CHAT_CHANGED || 'chat_id_changed';
+        ctx.eventSource.removeListener?.(ev, lazyChatChangedHandler);
+        ctx.eventSource.off?.(ev, lazyChatChangedHandler);
+        lazyChatChangedHandler = null;
     }
     for (const overlay of document.querySelectorAll('.cps-dialog-overlay, .cps-modal-overlay, .cps-v25-modal-overlay, .cps-sheet-wrap, .cps-dir-popover, .cps-aa-overlay, .cps-lightbox-overlay')) {
         overlay.remove();
