@@ -2210,6 +2210,36 @@ export function normalizeChatIllustrationSettings(input) {
             : autoComicOnReply
                 ? 'auto_comic'
                 : 'manual';
+    const comicArtStyle = typeof raw.comicArtStyle === 'string' && raw.comicArtStyle.trim()
+        ? raw.comicArtStyle.trim().slice(0, 64)
+        : 'profile';
+    const comicKeepTriggerToken = raw.comicKeepTriggerToken !== false;
+    const comicCustomArtStyles = (Array.isArray(raw.comicCustomArtStyles) ? raw.comicCustomArtStyles : [])
+        .filter((st) => st && typeof st === 'object' && typeof st.id === 'string' && st.id.trim())
+        .slice(0, 40)
+        .map((st) => ({
+            id: st.id.trim().slice(0, 64),
+            label: String(st.label || '自定义画风').trim().slice(0, 40) || '自定义画风',
+            pre: String(st.pre || ''),
+            post: String(st.post || ''),
+            negative: String(st.negative || ''),
+            pageShell: String(st.pageShell || ''),
+            nativeSuffix: String(st.nativeSuffix || ''),
+            storyboardHint: String(st.storyboardHint || ''),
+            skipAdultBody: st.skipAdultBody === true,
+        }));
+    const comicStyleOverrides = {};
+    if (isPlainObject(raw.comicStyleOverrides)) {
+        for (const [key, val] of Object.entries(raw.comicStyleOverrides)) {
+            if (!key || !isPlainObject(val)) continue;
+            const entry = {};
+            for (const field of ['pre', 'post', 'negative']) {
+                if (typeof val[field] === 'string') entry[field] = val[field];
+            }
+            if (typeof val.label === 'string' && val.label) entry.label = val.label;
+            if (Object.keys(entry).length) comicStyleOverrides[String(key)] = entry;
+        }
+    }
     return {
         enabled: raw.enabled === true,
         triggerMode,
@@ -2229,6 +2259,10 @@ export function normalizeChatIllustrationSettings(input) {
         comicFilter: ['color', 'manga', 'film'].includes(String(raw.comicFilter || '')) ? String(raw.comicFilter) : 'color',
         comicShowBubbles: raw.comicShowBubbles !== false,
         comicAspectStrategy: ['auto-layout', 'ai', 'profile'].includes(raw.comicAspectStrategy) ? raw.comicAspectStrategy : 'auto-layout',
+        comicArtStyle,
+        comicKeepTriggerToken,
+        comicCustomArtStyles,
+        comicStyleOverrides,
         referenceSelectedPlays: raw.referenceSelectedPlays === true,
     };
 }

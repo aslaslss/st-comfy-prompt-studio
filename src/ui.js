@@ -391,6 +391,31 @@ import { DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, DEFAULT_CHAT_ILLUSTRATION_USER
 
 let activeApp = null;
 
+
+/**
+ * R8.4: strips anti-text negative-style phrases from positive prompts when mode C requests
+ * baked native Chinese dialogue. Pure helper, never mutates stored presets.
+ */
+function stripAntiTextPhrasesForNativeComic(text) {
+    let out = String(text || '');
+    if (!out.trim()) return '';
+    out = out
+        .replace(/(?:,\s*)?\b(?:pure\s+artwork\s+with\s+)?no\s+(?:text(?:\s+or\s+speech\s+bubbles?)?|speech\s+bubbles?|dialogue|captions?|letters?)(?:\s+(?:or|and)\s+(?:text|speech\s+bubbles?|dialogue|captions?|letters?))*\b/gi, '')
+        .replace(/\btextless\b/gi, '')
+        .replace(/\bwithout\s+text\b/gi, '')
+        .replace(/\bno\s+comic\s+text\b/gi, '');
+    // also catch compound "pure artwork with no text or speech bubbles" if spacing/typos vary
+    out = out
+        .replace(/(?:,\s*)?\bpure\s+artwork\s+with\s+no\s+[^,]+/gi, '')
+        .replace(/\s*,\s*,+/g, ', ')
+        .replace(/,\s*,+/g, ', ')
+        .replace(/\s+,\s*/g, ', ')
+        .replace(/^\s*,\s*|\s*,\s*$/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    return out;
+}
+
 export class PromptStudioApp {
     constructor() {
         this.root = null;
@@ -6598,6 +6623,32 @@ export class PromptStudioApp {
         if (!profileSnapshot) throw new Error('没有可用的配置档案。');
         if (!fixedSnapshot) throw new Error('当前档案没有绑定固定提示词预设。');
         if (!workflowRecord) throw new Error('当前档案没有绑定工作流。请先导入 ComfyUI 导出的 API JSON。');
+        // R8.4: request-scoped art style fixed prompt overrides (never mutates saved profile/fixed preset).
+        const keepProfileTriggerToken = options.keepProfileTriggerToken !== false;
+        const hasOverrideFixedPre = typeof options.overrideFixedPre === 'string';
+        const hasOverrideFixedPost = typeof options.overrideFixedPost === 'string';
+        if (hasOverrideFixedPre || hasOverrideFixedPost) {
+            const originalPre = String(fixedSnapshot.pre || '');
+            if (hasOverrideFixedPre) {
+                let nextPre = String(options.overrideFixedPre || '').trim().replace(/^[,，\s]+|[,，\s]+$/g, '');
+                if (keepProfileTriggerToken) {
+                    const firstFrag = originalPre.split(/[,，]/).map((x) => x.trim()).filter(Boolean)[0] || '';
+                    if (firstFrag && firstFrag.length <= 24 && /^(?:<lora:[^>]+>|[A-Za-z0-9_-]+)$/.test(firstFrag)) {
+                        if (!nextPre.toLowerCase().includes(firstFrag.toLowerCase())) {
+                            nextPre = nextPre ? `${firstFrag}, ${nextPre}` : firstFrag;
+                        }
+                    }
+                }
+                fixedSnapshot.pre = nextPre;
+            }
+            if (hasOverrideFixedPost) {
+                fixedSnapshot.post = String(options.overrideFixedPost || '').trim().replace(/^[,，\s]+|[,，\s]+$/g, '');
+            }
+        }
+        if (options.allowNativeComicText === true) {
+            fixedSnapshot.pre = stripAntiTextPhrasesForNativeComic(fixedSnapshot.pre);
+            fixedSnapshot.post = stripAntiTextPhrasesForNativeComic(fixedSnapshot.post);
+        }
         const workflowValidation = validateWorkflowJson(workflowRecord.json);
         if (!workflowValidation.ok) throw new Error(`当前工作流不可用：${workflowValidation.error}`);
         const workflow = deepClone(workflowValidation.workflow);
@@ -6694,7 +6745,17 @@ export class PromptStudioApp {
                 editorText: effectiveEditorText,
                 characterName,
             });
-            const editorTagsForGeneration = parsePrompt(triggerResult.replacedEditorText || effectiveEditorText);
+            // R8.4 mode C: keep raw Chinese dialogue / quotes intact — never comma-split or strip quotes via parsePrompt().
+            const editorTagsForGeneration = options.allowNativeComicText === true
+                ? [{
+                    id: 'cps_native_raw',
+                    text: String(triggerResult.replacedEditorText || effectiveEditorText || ''),
+                    weight: 1,
+                    lastWeight: 1,
+                    enabled: true,
+                    isLora: false,
+                }]
+                : parsePrompt(triggerResult.replacedEditorText || effectiveEditorText);
             const enabledLoris = (profileSnapshot.loras || []).map((lora) => ({ ...lora }));
             // Character-bound LoRAs: auto-enabled when the character has the switch on.
             for (const characterId of loraCharacterIds) {
@@ -6764,6 +6825,10 @@ export class PromptStudioApp {
                     .map((token) => token.trim())
                     .filter((token) => token && !stripRe.test(token))
                     .join(', ');
+            }
+            // R8.4.1: final safety pass after assemblePrompts — trigger appendPre / appendPost may re-introduce anti-text phrases.
+            if (options.allowNativeComicText === true) {
+                assembled.positive = stripAntiTextPhrasesForNativeComic(assembled.positive);
             }
             // R8.2: floor illustrations/comics already control solo vs multi in the storyboard assembler — skip workbench Solo Lock for them.
             const soloShieldSkipSources = ['comic-single', 'comic-native', 'chat-illustration', 'comic-panel'];

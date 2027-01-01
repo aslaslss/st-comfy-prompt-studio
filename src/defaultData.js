@@ -204,6 +204,10 @@ export const DEFAULT_CHAT_ILLUSTRATION = {
     comicRenderMode: 'panels',
     comicFilter: 'color',
     comicShowBubbles: true,
+    comicArtStyle: 'profile',
+    comicKeepTriggerToken: true,
+    comicCustomArtStyles: [],
+    comicStyleOverrides: {},
     referenceSelectedPlays: false,
 };
 

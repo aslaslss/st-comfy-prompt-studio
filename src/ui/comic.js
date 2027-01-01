@@ -49,6 +49,7 @@ import {
     COMIC_LAYOUTS,
     COMIC_FILTERS,
     COMIC_RENDER_MODES,
+    COMIC_ART_STYLES,
     PANEL_ASPECTS,
     normalizeComicLayout,
     clampComicPanelCount,
@@ -59,6 +60,9 @@ import {
     findPanelIndexAtPoint,
     renderComicPage,
     canvasToBlob,
+    listComicArtStyles,
+    resolveComicArtStyle,
+    buildComicStyleGenerateOptions,
 } from '../comicComposer.js';
 
 const FORBID_TEXT = 'no text, no speech bubbles, no watermark';
@@ -239,6 +243,8 @@ export const comicMethods = {
         filter = 'color',
         showBubbles = true,
         profileId = '',
+        artStyle = '',
+        directorNote = '',
     } = {}) {
         const cleanText = sanitizeStoryMessageForStoryboard(text);
         if (!cleanText) throw new Error('没有可改编成漫画的剧情正文。');
@@ -249,6 +255,12 @@ export const comicMethods = {
         const merged = await this.loadComicMergedContext();
         const style = merged.style;
         const cfg = getChatIllustrationSettings();
+        const effArtStyleId = String(artStyle || cfg.comicArtStyle || 'profile');
+        const art = resolveComicArtStyle(effArtStyleId, {
+            customArtStyles: cfg.comicCustomArtStyles || [],
+            styleOverrides: cfg.comicStyleOverrides || {},
+        });
+        const cleanDirectorNote = String(directorNote || '').trim();
         const customPrompts = getSettings?.()?.customPrompts || {};
         const sysBase = String(customPrompts['chatIllustration:comicSystem'] || '').trim()
             || COMFY_PROMPT_DEFAULTS['chatIllustration:comicSystem']
@@ -262,7 +274,6 @@ export const comicMethods = {
             comic_layout: LAYOUT_DESC[normLayout] || normLayout,
             comic_mode: mode === 'single' ? 'mode B single-image paginated comic page' : mode === 'native' ? 'mode C native MOSS comic with baked Chinese bubbles & SFX' : 'mode A individual high-res panel renders composited by Canvas',
             panel_slots: describeLayoutPanelSlots(normLayout, count),
-            panel_count: count,
             style: String(style || 'moss').toUpperCase(),
             style_hint: merged.styleHint,
             characters: this.buildComicCharacterIndex(merged.characters),
@@ -276,9 +287,16 @@ export const comicMethods = {
             const playHint = buildSelectedPlayPromptHint();
             if (playHint) userPrompt = `${userPrompt}\n\n${playHint}`;
         }
+        // R8.4: inject art style direction so the storyboard AI adapts staging to the chosen visual style.
+        if (art.storyboardHint) {
+            userPrompt = `${userPrompt}\n\n[ART STYLE DIRECTION]\n${art.storyboardHint}`;
+        }
+        if (cleanDirectorNote) {
+            userPrompt = `${userPrompt}\n\n[DIRECTOR NOTE]\n${cleanDirectorNote}`;
+        }
         let routeMax = 0;
         try {
-            const route = resolveFeatureAiRoute('chatIllustration');
+            const route = resolveFeatureAiRoute('chatComic');
             routeMax = Number(route?.config?.maxTokens) || 0;
         } catch { routeMax = 0; }
         const floor = count >= 8 ? 8192 : count >= 6 ? 6144 : 4096;
@@ -306,6 +324,8 @@ export const comicMethods = {
                 style,
                 soloLock: merged.soloLock,
                 contextText: cleanText,
+                artStyle: effArtStyleId,
+                artStyleResolved: art,
             });
             return {
                 ...p,
@@ -328,6 +348,8 @@ export const comicMethods = {
             renderMode: mode,
             filter: COMIC_FILTERS[filter] ? filter : 'color',
             showBubbles: showBubbles !== false,
+            artStyle: effArtStyleId,
+            directorNote: cleanDirectorNote,
             profileId: String(resolvedProfileId || ''),
             createdAt: Date.now(),
             sourceText: cleanText,
@@ -343,6 +365,13 @@ export const comicMethods = {
     async generateComicImageForPanel(comic, panelIndex, { overrideRawText = null, profileId = '' } = {}) {
         const panel = comic?.panels?.[panelIndex];
         if (!panel) return;
+        const cfg = getChatIllustrationSettings();
+        const effArtStyleId = String(comic?.artStyle || cfg.comicArtStyle || 'profile');
+        const art = resolveComicArtStyle(effArtStyleId, {
+            customArtStyles: cfg.comicCustomArtStyles || [],
+            styleOverrides: cfg.comicStyleOverrides || {},
+        });
+        const styleGenOptions = buildComicStyleGenerateOptions(art, cfg.comicKeepTriggerToken !== false);
         const isManualEdit = overrideRawText !== null || panel.manualRawEdited === true;
         const hasStructuredSubjects = !isManualEdit && Array.isArray(panel.subjects) && panel.subjects.length > 0;
         let rawText = overrideRawText !== null ? String(overrideRawText || '') : String(panel.rawSlotPrompt || panel.prompt || '');
@@ -363,6 +392,8 @@ export const comicMethods = {
                     style: merged.style,
                     soloLock: merged.soloLock,
                     contextText: comic?.sourceText || '',
+                    artStyle: effArtStyleId,
+                    artStyleResolved: art,
                 });
                 positive = String(built.prompt || '');
                 structuredCharIds = Array.isArray(built.characterIds) ? built.characterIds : [];
@@ -429,6 +460,7 @@ export const comicMethods = {
             disableDynamicState: true,
             source: 'comic-panel',
             taskType: 'comic',
+            ...styleGenOptions,
         });
         const imgBlob = res?.images?.[0]?.blob || null;
         panel.status = 'ready';
@@ -470,6 +502,13 @@ export const comicMethods = {
     async generateComicSingleImage(comic, { profileId = '', onProgress = null } = {}) {
         const merged = await this.loadComicMergedContext();
         const isNative = comic.renderMode === 'native';
+        const cfg = getChatIllustrationSettings();
+        const effArtStyleId = String(comic.artStyle || cfg.comicArtStyle || 'profile');
+        const art = resolveComicArtStyle(effArtStyleId, {
+            customArtStyles: cfg.comicCustomArtStyles || [],
+            styleOverrides: cfg.comicStyleOverrides || {},
+        });
+        const styleGenOptions = buildComicStyleGenerateOptions(art, cfg.comicKeepTriggerToken !== false);
         const builder = isNative ? buildNativeComicPagePrompt : buildComicSinglePrompt;
         const built = builder(comic.panels || [], {
             characters: merged.characters,
@@ -479,6 +518,8 @@ export const comicMethods = {
             style: merged.style,
             soloLock: merged.soloLock,
             contextText: comic.sourceText || '',
+            artStyle: effArtStyleId,
+            artStyleResolved: art,
         });
         comic.single = { status: 'loading', native: isNative, prompt: built.prompt, pages: [], historyId: '', diskPath: '', seed: -1 };
         const pages = Array.isArray(built.pages) && built.pages.length ? built.pages : [{ prompt: built.prompt, start: 0, count: (comic.panels || []).length }];
@@ -506,6 +547,7 @@ export const comicMethods = {
                 disableDynamicState: true,
                 source: isNative ? 'comic-native' : 'comic-single',
                 taskType: 'comic',
+                ...styleGenOptions,
             });
             const pageBlob = res?.images?.[0]?.blob || null;
             const pageHistoryId = res?.historyId || res?.record?.id || '';
@@ -549,6 +591,107 @@ export const comicMethods = {
             blob: outPages[0]?.blob || null,
         };
         return comic.single;
+    },
+
+    /** R8.4: regenerate one single/native comic page only, leaving every other page untouched. */
+    async regenerateComicPage(comic, pageIdx, { profileId = '' } = {}) {
+        if (!comic || !Array.isArray(comic?.single?.pages)) return null;
+        const isNative = comic.renderMode === 'native';
+        if (!isNative && comic.renderMode !== 'single') return null;
+        const targetIdx = Number(pageIdx);
+        if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= comic.single.pages.length) return null;
+        const merged = await this.loadComicMergedContext();
+        const cfg = getChatIllustrationSettings();
+        const effArtStyleId = String(comic.artStyle || cfg.comicArtStyle || 'profile');
+        const art = resolveComicArtStyle(effArtStyleId, {
+            customArtStyles: cfg.comicCustomArtStyles || [],
+            styleOverrides: cfg.comicStyleOverrides || {},
+        });
+        const styleGenOptions = buildComicStyleGenerateOptions(art, cfg.comicKeepTriggerToken !== false);
+        const builder = isNative ? buildNativeComicPagePrompt : buildComicSinglePrompt;
+        const built = builder(comic.panels || [], {
+            characters: merged.characters,
+            outfits: merged.outfits,
+            customKeywords: merged.customKeywords,
+            currentCardKey: merged.cardKey,
+            style: merged.style,
+            soloLock: merged.soloLock,
+            contextText: comic.sourceText || '',
+            artStyle: effArtStyleId,
+            artStyleResolved: art,
+        });
+        const builtPages = Array.isArray(built.pages) ? built.pages : [];
+        const pg = builtPages.find((item) => Number(item.pageIndex) === targetIdx) || builtPages[targetIdx];
+        if (!pg) return null;
+        const oldPage = comic.single.pages[targetIdx] || {};
+        const pageCount = Number(pg.count) || Number(oldPage.count) || 4;
+        const effProfile = resolveProfileIdForTask('comic', profileId || comic.profileId || '') || undefined;
+        const dims = isNative
+            ? this.resolveNativeComicPageDims(comic, pageCount, effProfile || '')
+            : { w: 1024, h: 1024 };
+        const res = await this.generate?.({
+            overridePositive: pg.prompt,
+            overrideSeed: -1,
+            overrideWidth: dims.w,
+            overrideHeight: dims.h,
+            overrideProfileId: effProfile,
+            allowNativeComicText: isNative,
+            characterIds: (built.characterIds || []).filter((id) => Boolean(this.activeCharacter?.(id))),
+            outfitIds: [],
+            silentPreview: true,
+            silentExternal: true,
+            returnResult: true,
+            disableDynamicState: true,
+            source: isNative ? 'comic-native' : 'comic-single',
+            taskType: 'comic',
+            ...styleGenOptions,
+        });
+        const pageBlob = res?.images?.[0]?.blob || null;
+        const pageHistoryId = res?.historyId || res?.record?.id || '';
+        const pageSeed = Number.isInteger(Number(res?.seed)) ? Number(res.seed) : -1;
+        const pageDiskPath = res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || res?.diskPath || '';
+        const start = Number(pg.start) || Number(oldPage.start) || 0;
+        const nextPage = {
+            ...oldPage,
+            pageIndex: targetIdx,
+            start,
+            count: pageCount,
+            prompt: pg.prompt,
+            blob: pageBlob,
+            historyId: pageHistoryId,
+            diskPath: pageDiskPath,
+            seed: pageSeed,
+            width: Number(res?.width) || dims.w,
+            height: Number(res?.height) || dims.h,
+        };
+        comic.single.pages[targetIdx] = nextPage;
+        for (let i = 0; i < pageCount; i += 1) {
+            const panel = comic.panels?.[start + i];
+            if (!panel) continue;
+            panel.status = 'ready';
+            panel.pageIndex = targetIdx;
+            panel.pageStart = start;
+            panel.pageCount = pageCount;
+            panel.seed = pageSeed;
+            panel.historyId = pageHistoryId;
+            panel.diskPath = pageDiskPath;
+            panel.blob = null;
+        }
+        // drop stale image-element caches for the replaced page
+        if (this._comicImageEls instanceof Map) {
+            for (const key of [oldPage.historyId, oldPage.diskPath, pageHistoryId, pageDiskPath]) {
+                if (key) this._comicImageEls.delete(String(key));
+            }
+        }
+        const firstPage = comic.single.pages[0] || nextPage;
+        comic.single.status = 'ready';
+        comic.single.native = isNative;
+        comic.single.prompt = built.prompt;
+        comic.single.historyId = firstPage.historyId || '';
+        comic.single.diskPath = firstPage.diskPath || '';
+        comic.single.seed = firstPage.seed ?? -1;
+        comic.single.blob = firstPage.blob || null;
+        return nextPage;
     },
 
     async renderComicImages(comic, { profileId = '', onProgress = null } = {}) {
@@ -1158,6 +1301,10 @@ export const comicMethods = {
                 renderMode: cfg.comicRenderMode === 'single' ? 'single' : cfg.comicRenderMode === 'native' ? 'native' : 'panels',
                 filter: COMIC_FILTERS[cfg.comicFilter] ? cfg.comicFilter : 'color',
                 showBubbles: cfg.comicShowBubbles !== false,
+                artStyle: String(cfg.comicArtStyle || 'profile'),
+                directorNote: '',
+                showStyleEditor: false,
+                regenPage: null,
                 profileId: '',
                 comic: null,
                 linkedMesId: null,
@@ -1196,9 +1343,56 @@ export const comicMethods = {
         st.filter = COMIC_FILTERS[comic.filter] ? comic.filter : 'color';
         st.showBubbles = comic.showBubbles !== false;
         st.profileId = comic.profileId || '';
+        const cfg = getChatIllustrationSettings();
+        st.artStyle = String(comic.artStyle || cfg.comicArtStyle || 'profile');
+        st.directorNote = String(comic.directorNote || '');
         this.switchTab?.('comic');
         this.renderComicWorkshop?.();
         toast('已载入漫画工坊，可逐格微调重绘。', 'success');
+    },
+
+    /** R8.4: write workshop edits back to the linked chat floor (or pin to the latest valid AI floor). */
+    async syncWorkshopComicBackToMessage() {
+        const st = this.getComicWorkshopState();
+        const comic = st.comic;
+        if (!comic) {
+            toast('工坊里还没有漫画可同步。', 'warning');
+            return false;
+        }
+        const ctx = getSTContext();
+        const chat = ctx?.chat || [];
+        let targetMesId = null;
+        if (st.linkedMesId !== null && st.linkedMesId !== undefined && chat[Number(st.linkedMesId)]) {
+            targetMesId = Number(st.linkedMesId);
+        } else {
+            for (let i = chat.length - 1; i >= 0; i -= 1) {
+                const msg = chat[i];
+                if (!msg) continue;
+                const elig = isEligibleStoryMessage(msg, { manual: true });
+                if (elig.ok) { targetMesId = i; break; }
+            }
+        }
+        if (targetMesId === null) {
+            toast('当前聊天中没有可写入的有效 AI 楼层。', 'warning');
+            return false;
+        }
+        const msg = chat[targetMesId];
+        msg.extra = msg.extra || {};
+        msg.extra.cpsComics = Array.isArray(msg.extra.cpsComics) ? msg.extra.cpsComics : [];
+        const idx = msg.extra.cpsComics.findIndex((c) => c && c.id === comic.id);
+        const swipeId = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
+        if (comic.swipeId === undefined || comic.swipeId === null) comic.swipeId = swipeId;
+        msg.extra.cpsForceShow = true;
+        if (idx >= 0) msg.extra.cpsComics[idx] = comic;
+        else msg.extra.cpsComics.push(comic);
+        st.linkedMesId = targetMesId;
+        ctx.saveChatDebounced?.();
+        this.renderChatMessageComics(targetMesId, { forceRender: true });
+        try {
+            await this.renderComicWorkshop?.();
+        } catch { /* ignore */ }
+        toast(`已同步更新到第 ${targetMesId} 楼漫画卡片`, 'success');
+        return true;
     },
 
     renderComicWorkshop() {
@@ -1211,6 +1405,45 @@ export const comicMethods = {
         const layoutOptions = Object.entries(COMIC_LAYOUTS).map(([k, v]) => `<option value="${k}" ${st.layout === k ? 'selected' : ''}>${v.label}</option>`).join('');
         const modeOptions = Object.entries(COMIC_RENDER_MODES).map(([k, v]) => `<option value="${k}" ${st.renderMode === k ? 'selected' : ''}>${v.label}</option>`).join('');
         const filterOptions = Object.entries(COMIC_FILTERS).map(([k, v]) => `<option value="${k}" ${st.filter === k ? 'selected' : ''}>${v.label}</option>`).join('');
+        const comicStyles = listComicArtStyles(cfg.comicCustomArtStyles || []);
+        let curArtStyleId = String(st.artStyle || cfg.comicArtStyle || 'profile');
+        if (!comicStyles.some((x) => x.id === curArtStyleId)) curArtStyleId = 'profile';
+        const curArt = resolveComicArtStyle(curArtStyleId, {
+            customArtStyles: cfg.comicCustomArtStyles || [],
+            styleOverrides: cfg.comicStyleOverrides || {},
+        });
+        const artStyleOptions = comicStyles.map((x) => `<option value="${htmlValue(x.id)}" ${curArtStyleId === x.id ? 'selected' : ''}>${htmlValue(x.label || x.id)}</option>`).join('');
+        const isCustomArtStyle = curArt.custom === true || !Object.prototype.hasOwnProperty.call(COMIC_ART_STYLES, curArtStyleId);
+        const styleEditorHtml = st.showStyleEditor ? `
+            <div class="cps-comic-ws-styleeditor" data-comic-style-editor-panel>
+                <div class="cps-comic-ws-styleeditor-head">
+                    <label class="cps-check cps-check-compact"><input type="checkbox" data-comic-style-editor="keepTriggerToken" ${cfg.comicKeepTriggerToken !== false ? 'checked' : ''}><span>保留档案开头触发词（如 s2msun9）</span></label>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-comic-style-reset>恢复本画风默认</button>
+                    <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-comic-style-save>另存为新画风</button>
+                    ${isCustomArtStyle ? '<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-comic-style-delete>删除此自定义画风</button>' : ''}
+                </div>
+                <div class="cps-comic-ws-styleeditor-grid">
+                    <label><span>正面前置 pre</span><textarea class="cps-input cps-textarea-sm" rows="2" data-comic-style-editor="pre">${htmlValue(curArt.pre || '')}</textarea></label>
+                    <label><span>正面后置 post</span><textarea class="cps-input cps-textarea-sm" rows="2" data-comic-style-editor="post">${htmlValue(curArt.post || '')}</textarea></label>
+                    <label><span>负面词 negative</span><textarea class="cps-input cps-textarea-sm" rows="2" data-comic-style-editor="negative">${htmlValue(curArt.negative || '')}</textarea></label>
+                </div>
+                <div class="cps-meta">仅本次生图请求临时生效，不修改已保存档案固定提示词；改完即时用于整套绘制、单格重绘与单页重绘。</div>
+            </div>` : '';
+        const directorNoteHtml = `
+            <div class="cps-comic-ws-director">
+                <input type="text" id="cps-comic-ws-director" class="cps-input cps-input-sm" data-comic-ws="directorNote" placeholder="导演临时要求（可选，仅对本次分镜生效，如：做成Q版搞笑日常 / 聚焦亲密互动 / 最后一格留反转）" value="${htmlValue(st.directorNote || '')}">
+                <div class="cps-comic-director-chips">
+                    ${['Q版搞笑日常', '聚焦亲密互动', '节奏紧凑反转', '保留原文金句'].map((t) => `<button type="button" class="cps-comic-chip" data-comic-director-fill="${htmlValue(t)}">${htmlValue(t)}</button>`).join('')}
+                </div>
+            </div>`;
+        const pagesBarHtml = (comic && (st.renderMode === 'single' || st.renderMode === 'native') && Array.isArray(comic.single?.pages) && comic.single.pages.length)
+            ? `<div class="cps-comic-ws-pagesbar">${comic.single.pages.map((pg, pi) => {
+                const pStart = Number(pg.start) || 0;
+                const pCnt = Number(pg.count) || 0;
+                const busyPage = st.regenPage === pi;
+                return `<div class="cps-comic-page-pill"><span>第 ${pi + 1} 页（格 ${pStart + 1}–${pStart + Math.max(1, pCnt)}）</span><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-comic-ws-regen-page="${pi}" ${busyPage || st.busy ? 'disabled' : ''}>${busyPage ? '<i class="fa-solid fa-spinner fa-spin"></i> 重绘中…' : '↻ 重绘本页'}</button></div>`;
+            }).join('')}</div>`
+            : '';
         const taskComicProfileId = resolveProfileIdForTask('comic');
         const taskComicProfileName = profiles.find((p) => p.id === taskComicProfileId)?.name || '当前档案';
         const profileOptions = [`<option value="">跟随剧情漫画专用档案（${htmlValue(taskComicProfileName)}）</option>`].concat(profiles.map((p) => `<option value="${htmlValue(p.id)}" ${st.profileId === p.id ? 'selected' : ''}>${htmlValue(p.name)}</option>`)).join('');
@@ -1259,13 +1492,17 @@ export const comicMethods = {
                     <div class="cps-card-head"><div class="cps-card-heading"><b>🎬 漫画工坊 · 分镜脚本</b><span class="cps-meta">自由粘贴剧情或载入最新楼层，支持 4/6 格、逐格高清或极速单图</span></div></div>
                     <div class="cps-comic-ws-inputbar">
                         <textarea id="cps-comic-workshop-input" class="cps-input cps-textarea" rows="5" placeholder="粘贴任意剧情文本，或点击「载入最新楼层正文」…">${htmlValue(st.inputText || '')}</textarea>
+                        ${directorNoteHtml}
                         <div class="cps-comic-ws-controls">
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-comic-ws-load-latest><i class="fa-solid fa-download"></i>载入最新楼层正文</button>
                             <div class="cps-inline-field"><span>格数</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="panelCount">${[2, 4, 6, 8, 10].map((n) => `<option value="${n}" ${st.panelCount === n ? 'selected' : ''}>${n} 格</option>`).join('')}</select></div>
                             <div class="cps-inline-field"><span>渲染模式</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="renderMode">${modeOptions}</select></div>
+                            <div class="cps-inline-field"><span>画风</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="artStyle">${artStyleOptions}</select></div>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-comic-ws-toggle-style-editor>✏️ 调画风词</button>
                             <div class="cps-inline-field"><span>目标档案</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="profileId">${profileOptions}</select></div>
                             <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-comic-ws-generate ${st.busy ? 'disabled' : ''}><i class="fa-solid fa-wand-magic-sparkles"></i>AI 生成分镜脚本</button>
                         </div>
+                        ${styleEditorHtml}
                         <div class="cps-comic-ws-status cps-meta" id="cps-comic-ws-status">${htmlValue(st.statusText || '')}</div>
                     </div>
                 </section>
@@ -1278,13 +1515,15 @@ export const comicMethods = {
                         <div class="cps-card-head"><div class="cps-card-heading"><b>实时成片预览</b><span class="cps-meta">点击画布任意一格可选中对应分镜编辑</span></div></div>
                         <div class="cps-comic-ws-previewbar">
                             <div class="cps-inline-field"><span>版式</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="layout">${layoutOptions}</select></div>
-                            <div class="cps-inline-field"><span>滤镜</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="filter">${filterOptions}</select></div>
+                            <div class="cps-inline-field"><span>后期滤镜</span><select class="cps-input cps-select cps-select-sm" data-comic-ws="filter">${filterOptions}</select></div>
                             <label class="cps-check cps-check-compact"><input type="checkbox" data-comic-ws="showBubbles" ${st.showBubbles ? 'checked' : ''}><span>显示中文气泡</span></label>
                         </div>
+                        ${pagesBarHtml}
                         <div class="cps-comic-ws-canvaswrap">
                             <canvas id="cps-comic-workshop-canvas" class="cps-comic-canvas cps-comic-workshop-canvas"></canvas>
                         </div>
                         <div class="cps-comic-ws-exportbar">
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-comic-ws-sync-floor>${st.linkedMesId !== null && st.linkedMesId !== undefined ? '🔄 同步回原楼层' : '📌 贴到最新 AI 楼层'}</button>
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-comic-ws-export><i class="fa-solid fa-file-export"></i>导出高清 PNG</button>
                             <button type="button" class="cps-btn cps-btn-ghost cps-btn-sm" data-comic-ws-save-history><i class="fa-solid fa-clock-rotate-left"></i>存入 Comfy 历史图库</button>
                         </div>
@@ -1316,6 +1555,13 @@ export const comicMethods = {
         rootEl.querySelectorAll('[data-comic-ws]').forEach((el) => {
             const key = el.dataset.comicWs;
             const handler = () => {
+                if (key === 'artStyle') {
+                    st.artStyle = String(el.value || 'profile');
+                    if (st.comic) st.comic.artStyle = st.artStyle;
+                    if (st.linkedMesId !== null) getSTContext()?.saveChatDebounced?.();
+                    this.renderComicWorkshop?.();
+                    return;
+                }
                 if (el.type === 'checkbox') st[key] = Boolean(el.checked);
                 else if (key === 'panelCount') st[key] = clampComicPanelCount(Number(el.value));
                 else if (key === 'profileId') st[key] = String(el.value || '');
@@ -1330,8 +1576,102 @@ export const comicMethods = {
                 this.renderComicWorkshopPreview?.();
             };
             el.addEventListener('change', handler);
-            if (el.tagName === 'SELECT' && (key === 'layout' || key === 'filter')) el.addEventListener('change', handler);
         });
+        // R8.4: director note live binding + quick-fill chips
+        rootEl.querySelectorAll('[data-comic-ws="directorNote"]').forEach((inp) => {
+            inp.addEventListener('input', () => { st.directorNote = inp.value; });
+        });
+        rootEl.querySelectorAll('[data-comic-director-fill]').forEach((btn) => {
+            btn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                const note = String(btn.dataset.comicDirectorFill || '');
+                st.directorNote = note;
+                const inp = rootEl.querySelector('[data-comic-ws="directorNote"]');
+                if (inp) inp.value = note;
+            });
+        });
+        rootEl.querySelector('[data-comic-ws-toggle-style-editor]')?.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            st.showStyleEditor = !st.showStyleEditor;
+            this.renderComicWorkshop();
+        });
+        {
+            const styleId = String(st.artStyle || getChatIllustrationSettings().comicArtStyle || 'profile');
+            const applyStyleOverride = (field, value) => {
+                const cfgNow = getChatIllustrationSettings();
+                const ovMap = { ...(cfgNow.comicStyleOverrides || {}) };
+                const cur = { ...(ovMap[styleId] || {}) };
+                cur[field] = value;
+                ovMap[styleId] = cur;
+                saveChatIllustrationSettings({ comicStyleOverrides: ovMap });
+            };
+            rootEl.querySelectorAll('[data-comic-style-editor]').forEach((el) => {
+                const field = el.dataset.comicStyleEditor;
+                if (field === 'keepTriggerToken') {
+                    el.addEventListener('change', () => {
+                        saveChatIllustrationSettings({ comicKeepTriggerToken: Boolean(el.checked) });
+                        toast(el.checked ? '后续漫画请求将保留档案开头触发词。' : '后续漫画请求不再自动保留档案触发词。', 'info');
+                    });
+                    return;
+                }
+                el.addEventListener('input', () => applyStyleOverride(field, el.value));
+                el.addEventListener('change', () => applyStyleOverride(field, el.value));
+            });
+            rootEl.querySelector('[data-comic-style-reset]')?.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                const cfgNow = getChatIllustrationSettings();
+                const ovMap = { ...(cfgNow.comicStyleOverrides || {}) };
+                delete ovMap[styleId];
+                saveChatIllustrationSettings({ comicStyleOverrides: ovMap });
+                this.renderComicWorkshop();
+                toast('已恢复本画风默认词（未触发重绘）。', 'success');
+            });
+            rootEl.querySelector('[data-comic-style-delete]')?.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                const cfgNow = getChatIllustrationSettings();
+                const customStyles = (cfgNow.comicCustomArtStyles || []).filter((x) => x && x.id !== styleId);
+                const ovMap = { ...(cfgNow.comicStyleOverrides || {}) };
+                delete ovMap[styleId];
+                saveChatIllustrationSettings({ comicCustomArtStyles: customStyles, comicStyleOverrides: ovMap });
+                st.artStyle = 'profile';
+                if (st.comic) st.comic.artStyle = 'profile';
+                this.renderComicWorkshop();
+                toast('已删除该自定义画风并切回跟随档案默认。', 'success');
+            });
+            rootEl.querySelector('[data-comic-style-save]')?.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                const cfgNow = getChatIllustrationSettings();
+                const listNow = listComicArtStyles(cfgNow.comicCustomArtStyles || []);
+                const curArtNow = resolveComicArtStyle(styleId, {
+                    customArtStyles: cfgNow.comicCustomArtStyles || [],
+                    styleOverrides: cfgNow.comicStyleOverrides || {},
+                });
+                const customCount = listNow.filter((x) => x.custom).length + 1;
+                const newId = `custom_${Date.now().toString(36)}`;
+                const label = `自定义画风 ${customCount}`;
+                const customStyles = [
+                    ...(cfgNow.comicCustomArtStyles || []),
+                    {
+                        id: newId,
+                        label,
+                        pre: curArtNow.pre || '',
+                        post: curArtNow.post || '',
+                        negative: curArtNow.negative || '',
+                        pageShell: curArtNow.pageShell || '',
+                        nativeSuffix: curArtNow.nativeSuffix || '',
+                        storyboardHint: curArtNow.storyboardHint || '',
+                        skipAdultBody: curArtNow.skipAdultBody === true,
+                    },
+                ];
+                const ovMap = { ...(cfgNow.comicStyleOverrides || {}) };
+                delete ovMap[newId];
+                saveChatIllustrationSettings({ comicCustomArtStyles: customStyles, comicStyleOverrides: ovMap });
+                st.artStyle = newId;
+                if (st.comic) st.comic.artStyle = newId;
+                this.renderComicWorkshop();
+                toast(`已另存为新画风「${label}」。`, 'success');
+            });
+        }
         rootEl.querySelector('[data-comic-ws-generate]')?.addEventListener('click', async (ev) => {
             ev.preventDefault();
             if (st.busy) return;
@@ -1352,6 +1692,8 @@ export const comicMethods = {
                     filter: st.filter,
                     showBubbles: st.showBubbles,
                     profileId: st.profileId,
+                    artStyle: st.artStyle,
+                    directorNote: st.directorNote,
                 });
                 st.comic = comic;
                 st.linkedMesId = null;
@@ -1519,6 +1861,38 @@ export const comicMethods = {
                 ta?.focus({ preventScroll: true });
             });
         }
+        // R8.4: per-page redraw for mode B / mode C
+        rootEl.querySelectorAll('[data-comic-ws-regen-page]').forEach((btn) => {
+            btn.addEventListener('click', async (ev) => {
+                ev.preventDefault();
+                const pi = Number(btn.dataset.comicWsRegenPage);
+                const comic = st.comic;
+                if (!comic || st.busy) return;
+                st.busy = true;
+                st.regenPage = pi;
+                st.statusText = `正在重绘第 ${pi + 1} 页…`;
+                this.renderComicWorkshop();
+                try {
+                    await this.withBusy(`重绘第 ${pi + 1} 页…`, () => this.regenerateComicPage(comic, pi, { profileId: st.profileId }));
+                    st.statusText = `第 ${pi + 1} 页已重绘（其他页保持不变）。`;
+                    st.busy = false;
+                    st.regenPage = null;
+                    if (st.linkedMesId !== null) getSTContext()?.saveChatDebounced?.();
+                    this.renderComicWorkshop();
+                    await this.renderComicWorkshopPreview?.();
+                } catch (err) {
+                    st.busy = false;
+                    st.regenPage = null;
+                    st.statusText = `第 ${pi + 1} 页重绘失败：${err?.message || err}`;
+                    this.renderComicWorkshop();
+                    this.reportError?.(err, `重绘第 ${pi + 1} 页失败`);
+                }
+            });
+        });
+        rootEl.querySelector('[data-comic-ws-sync-floor]')?.addEventListener('click', async (ev) => {
+            ev.preventDefault();
+            await this.syncWorkshopComicBackToMessage?.();
+        });
         rootEl.querySelector('[data-comic-ws-export]')?.addEventListener('click', async (ev) => {
             ev.preventDefault();
             await this.exportComicWorkshopPng?.();

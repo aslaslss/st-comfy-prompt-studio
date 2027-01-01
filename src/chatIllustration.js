@@ -34,7 +34,7 @@ import {
     resolveFeatureAiRoute,
 } from './stIntegration.js';
 import { loadShujukuTables, extractDirectDatabaseAssets } from './loreDatabaseAdapter.js';
-import { partitionComicPages } from './comicComposer.js';
+import { partitionComicPages, getComicArtStyle, resolveComicArtStyle, listComicArtStyles } from './comicComposer.js';
 import { buildSelectedPlayPromptHint } from './playLibraryBridge.js';
 import { setComfyPrompt, resetComfyPrompt } from './promptHub.js';
 import { extractJsonObject } from './extractPrompts.js';
@@ -430,8 +430,21 @@ export function assembleComicPanelPrompt(panel, {
     soloLock = false,
     extraForbidText = true,
     contextText = '',
+    artStyle = 'profile',
+    artStyleResolved = null,
 } = {}) {
-    const built = assembleStoryboardItemPrompt(panel, { characters, outfits, customKeywords, currentCardKey, style, soloLock, contextText });
+    const art = artStyleResolved || getComicArtStyle(artStyle);
+    const skipAdultBody = art?.skipAdultBody === true || String(artStyle || '') === 'chibi';
+    const built = assembleStoryboardItemPrompt(panel, {
+        characters,
+        outfits,
+        customKeywords,
+        currentCardKey,
+        style,
+        soloLock,
+        contextText,
+        includeBody: skipAdultBody ? false : undefined,
+    });
     let prompt = String(built.prompt || '').trim();
     const forbid = 'no text, no speech bubbles, no watermark';
     if (extraForbidText && !prompt.toLowerCase().includes('no text')) {
@@ -451,9 +464,15 @@ function buildComicPageCorePrompt(panels = [], {
     contextText = '',
     pageOffset = 0,
     nativeText = false,
+    artStyle = 'profile',
+    artStyleResolved = null,
+    customArtStyles = [],
+    styleOverrides = {},
 } = {}) {
     const list = Array.isArray(panels) ? panels : [];
     const n = Math.max(1, list.length);
+    const art = artStyleResolved || resolveComicArtStyle(artStyle, { customArtStyles, styleOverrides });
+    const skipAdultBody = art?.skipAdultBody === true || String(artStyle || '') === 'chibi';
     const entries = collectAtEntries({ characters, outfits, customKeywords, currentCardKey });
     const outfitById = new Map((outfits || []).map((o) => [String(o.id), o]));
     const allChars = new Map();
@@ -492,7 +511,9 @@ function buildComicPageCorePrompt(panels = [], {
         const camera = expandClean(p?.camera || '');
         const envRaw = p?.environment || '';
         const actionsJoined = subjectsRaw.map((s) => String(s?.action || '')).join(' ');
-        const indoor = INDOOR_SCENE_RE.test(`${p?.scenePrompt || ''} ${envRaw} ${camera} ${actionsJoined}`);
+        // R8.4.1: workshop manual prompt edits must win in single/native page rebuilds (expands @角色/@服装 too).
+        const manualRawPrompt = p?.manualRawEdited === true ? String(p?.rawSlotPrompt || '').trim() : '';
+        const indoor = INDOOR_SCENE_RE.test(`${p?.scenePrompt || ''} ${envRaw} ${camera} ${actionsJoined} ${manualRawPrompt}`);
         const allowRain = RAIN_MENTION_RE.test(String(contextText || ''));
         const environment = expandClean(envRaw, { indoor, allowRain });
         const lightingMood = expandClean(p?.lightingMood || '', { indoor, allowRain });
@@ -500,7 +521,10 @@ function buildComicPageCorePrompt(panels = [], {
         if (p?.matchedOutfitId && outfitById.has(p.matchedOutfitId)) pageOutfit = stripCjk(outfitPromptText(outfitById.get(p.matchedOutfitId)));
         else if (p?.outfitText) pageOutfit = expandClean(p.outfitText, { indoor, allowRain });
         const clauses = [];
-        if (subjectsRaw.length) {
+        if (manualRawPrompt) {
+            const manualVisual = expandClean(manualRawPrompt, { indoor, allowRain });
+            if (manualVisual) clauses.push(manualVisual);
+        } else if (subjectsRaw.length) {
             for (const sub of subjectsRaw) {
                 if (!sub || typeof sub !== 'object') continue;
                 const role = String(sub.role || 'character').trim() || 'character';
@@ -541,18 +565,41 @@ function buildComicPageCorePrompt(panels = [], {
     }).filter(Boolean);
     const visuals = [];
     for (const c of allChars.values()) {
-        const v = composeCharacterVisualPrompt(c, { includeBody: true });
+        const v = composeCharacterVisualPrompt(c, { includeBody: !skipAdultBody });
         if (v) visuals.push(v);
     }
+    // R8.4: unlisted supporting subjects with appearanceFallback (e.g. male supporting role) must also be anchored once globally,
+    // otherwise every panel degrades into a faceless "the man" and changes face between panels.
+    const fallbackSeen = new Set();
+    for (const p of list) {
+        for (const sub of Array.isArray(p?.subjects) ? p.subjects : []) {
+            if (!sub || typeof sub !== 'object') continue;
+            if (String(sub.role || 'character').trim() === 'protagonist_foreground') continue;
+            if (findLibraryCharForSubject(sub, characters)) continue;
+            const cleanFallback = expandClean(sub.appearanceFallback || '');
+            if (!cleanFallback) continue;
+            const ref = shortReferentForSubject(sub, null);
+            const key = ref.toLowerCase();
+            if (fallbackSeen.has(key)) continue;
+            fallbackSeen.add(key);
+            visuals.push(`${ref}: ${cleanFallback}`);
+        }
+    }
+    const shellLine = String(art?.pageShell || '').trim().replace(/\{n\}/g, String(n));
+    const defaultShell = nativeText
+        ? `cohesive ${n}-panel full-color comic page with clean panel borders and consistent character designs, reading left to right top to bottom`
+        : `clean ${n}-panel comic page layout divided by crisp black borders and white gutters, reading left to right top to bottom`;
+    const nativeSuffix = String(art?.nativeSuffix || '').trim()
+        || 'crisp native Chinese dialogue inside clean white speech bubbles and vivid colored comic sound-effect lettering, high-resolution inked comic art, no watermark';
     const coreParts = nativeText
         ? [
-            `cohesive ${n}-panel full-color comic page with clean panel borders and consistent character designs, reading left to right top to bottom`,
+            shellLine || defaultShell,
             visuals.length ? `consistent characters across all panels: ${visuals.join('; ')}` : '',
             panelBits.join(' | '),
-            'crisp native Chinese dialogue inside clean white speech bubbles and vivid colored comic sound-effect lettering, high-resolution inked comic art, no watermark',
+            nativeSuffix,
         ]
         : [
-            `clean ${n}-panel comic page layout divided by crisp black borders and white gutters, reading left to right top to bottom`,
+            shellLine || defaultShell,
             visuals.length ? `consistent characters across all panels: ${visuals.join('; ')}` : '',
             panelBits.join(' | '),
         ];
@@ -778,12 +825,15 @@ export function assembleStoryboardItemPrompt(item, {
     style = 'moss',
     soloLock = false,
     contextText = '',
+    includeBody: includeBodyOverride = undefined,
 } = {}) {
     const entries = collectAtEntries({ characters, outfits, customKeywords, currentCardKey });
     const charById = new Map((characters || []).map((c) => [String(c.id), c]));
     const outfitById = new Map((outfits || []).map((o) => [String(o.id), o]));
 
-    const includeBody = !isFaceCloseupPromptText(`${String(item?.scenePrompt || '')} ${String(item?.camera || '')}`);
+    const includeBody = includeBodyOverride === false
+        ? false
+        : !isFaceCloseupPromptText(`${String(item?.scenePrompt || '')} ${String(item?.camera || '')}`);
 
     // R8 2.2: structured subjects[] path (per-character binding, MOSS prose; backward-compatible flat items fall through).
     if (Array.isArray(item?.subjects) && item.subjects.length) {
@@ -2423,7 +2473,23 @@ export const chatIllustrationMethods = {
             </div>
             <div class="cps-settings-grid cps-settings-grid-3">
                 <div class="cps-field">
-                    <label for="cps-ci-comic-filter">漫画画风滤镜</label>
+                    <label for="cps-ci-comic-art-style">默认漫画画风</label>
+                    <select id="cps-ci-comic-art-style" class="cps-input cps-select" data-ci-bind="comicArtStyle">
+                        ${listComicArtStyles(cfg.comicCustomArtStyles || []).map((st) => `<option value="${htmlValue(st.id)}" ${String(cfg.comicArtStyle || 'profile') === st.id ? 'selected' : ''}>${htmlValue(st.label || st.id)}</option>`).join('')}
+                    </select>
+                </div>
+                <div class="cps-field cps-field-note">
+                    <label>画风说明</label>
+                    <span class="cps-meta">画风在生图请求时临时替换正/负面固定词（保留档案开头触发词），绝不改写已保存档案；工坊内可逐画风微调。</span>
+                </div>
+                <div class="cps-field cps-field-note">
+                    <label>台词与分镜</label>
+                    <span class="cps-meta">模式 C 会自动保留中文双引号台词与标点，并同步剥离防文字短语。</span>
+                </div>
+            </div>
+            <div class="cps-settings-grid cps-settings-grid-3">
+                <div class="cps-field">
+                    <label for="cps-ci-comic-filter">后期色调滤镜（Canvas 实时预览，不重绘）</label>
                     <select id="cps-ci-comic-filter" class="cps-input cps-select" data-ci-bind="comicFilter">
                         <option value="color" ${cfg.comicFilter === 'color' ? 'selected' : ''}>彩漫</option>
                         <option value="manga" ${cfg.comicFilter === 'manga' ? 'selected' : ''}>黑白日漫网点</option>
