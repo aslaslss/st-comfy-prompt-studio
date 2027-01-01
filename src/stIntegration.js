@@ -14,8 +14,10 @@ import {
     getTranslationSettings,
     getApiProfiles,
     getAiRoutingSettings,
+    getAiPromptPresetSettings,
     normalizeTranslationSettings,
 } from './profileManager.js';
+import { BUILTIN_PROMPT_FRAMING, BUILTIN_PREFILL_MESSAGES } from './promptDefaults.js';
 import {
     buildStoryPromptSystemPrompt,
     buildStoryPromptUserPrompt,
@@ -167,6 +169,18 @@ export function getLatestChatMessageText() {
     return '';
 }
 
+/** R8.3: strip reasoning/draft/table noise blocks (including unclosed tail) before excerpting chat. */
+export function stripStoryNoiseBlocks(text) {
+    let s = String(text || '');
+    for (const tag of ['think', 'thought', 'thinking', 'reasoning', 'draft', 'cot', 'plan', 'tableEdit', 'UpdateVariable', 'details']) {
+        const closed = new RegExp(`<${tag}(?:\\s[^>]*)?>[\\s\\S]*?<\\/${tag}>`, 'gi');
+        s = s.replace(closed, ' ');
+        const open = new RegExp(`<${tag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
+        s = s.replace(open, ' ');
+    }
+    return s;
+}
+
 export function getRecentChatExcerpt(count = 6, { maxChars = 9000 } = {}) {
     const ctx = getSTContext();
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
@@ -177,7 +191,7 @@ export function getRecentChatExcerpt(count = 6, { maxChars = 9000 } = {}) {
         if (!message || typeof message.mes !== 'string' || !message.mes.trim()) continue;
         if (message.is_system) continue;
         const speaker = message.is_user ? (ctx.name1 || 'User') : (message.name || getCharacterName());
-        const text = stripHtml(message.mes).slice(0, 1400);
+        const text = stripHtml(stripStoryNoiseBlocks(message.mes)).slice(0, 1400);
         picked.push({ speaker, text, isUser: Boolean(message.is_user) });
     }
     picked.reverse();
@@ -368,9 +382,29 @@ export const AI_FEATURES = Object.freeze([
         hint: '解析酒馆 AI 回复，规划自然插图位置与分镜提示词（严禁改写已有角色外貌）。',
     },
     {
+        key: 'chatComic',
+        label: '剧情多宫格漫画分镜',
+        hint: '将剧情改编为多宫格漫画分镜，可独立指定高输出 / 低审查模型。',
+    },
+    {
         key: 'extractWardrobe',
-        label: '角色与衣柜提取',
-        hint: '从世界书或龙血玄黄数据库提取人衣分离的角色与服装预设。',
+        label: '世界书 / 角色卡提取',
+        hint: '从世界书或 TavernDB 数据库提取人衣分离的角色与服装预设。',
+    },
+    {
+        key: 'dbAssetSync',
+        label: '数据库外貌 / 穿搭自动转译',
+        hint: 'TavernDB 数据库角色与穿搭条目的自动中译英转译。',
+    },
+    {
+        key: 'vlmVision',
+        label: '以图反推建角与拆衣',
+        hint: '多模态视觉模型：上传参考图反推角色外貌、身材与服装。',
+    },
+    {
+        key: 'playLibraryTranslate',
+        label: '状态栏 458 玩法库构图转译',
+        hint: '将状态栏玩法库条目转译为 Comfy 构图动作提示词。',
     },
     {
         key: 'translateRewrite',
@@ -393,6 +427,257 @@ export const AI_FEATURES = Object.freeze([
         hint: '主页全能管家，支持检索本地 Tag、预设库与可选酒馆世界书并直接修改插件内容。',
     },
 ]);
+
+const ST_PRESET_HOST_PLACEHOLDER_IDS = new Set([
+    'chatHistory',
+    'worldInfoBefore',
+    'worldInfoAfter',
+    'worldInfo',
+    'personaDescription',
+    'charDescription',
+    'charPersonality',
+    'scenario',
+    'dialogueExamples',
+]);
+
+function getStChatPresetContainers() {
+    const out = [];
+    const push = (obj) => { if (obj && typeof obj === 'object' && !out.includes(obj)) out.push(obj); };
+    try {
+        const ctx = getSTContext();
+        push(ctx?.chatCompletionSettings);
+        push(ctx?.oaiSettings);
+        push(ctx?.oai_settings);
+    } catch {}
+    try { push(typeof window !== 'undefined' ? window?.oai_settings : null); } catch {}
+    try { push(typeof window !== 'undefined' ? window?.chatCompletionSettings : null); } catch {}
+    try { push(typeof globalThis !== 'undefined' ? globalThis?.oai_settings : null); } catch {}
+    return out;
+}
+
+function getStPresetMapFromContainer(container) {
+    if (!container || typeof container !== 'object') return null;
+    for (const key of ['preset_settings_openai', 'presetSettingsOpenai', 'presets']) {
+        const map = container[key];
+        if (map && typeof map === 'object' && !Array.isArray(map)) return map;
+    }
+    return null;
+}
+
+function getStActivePresetNameFromContainers() {
+    for (const c of getStChatPresetContainers()) {
+        for (const key of ['preset_name', 'presetName', 'current_preset_name', 'activePresetName']) {
+            const val = c?.[key];
+            if (typeof val === 'string' && val.trim()) return val.trim();
+        }
+    }
+    return '';
+}
+
+function getStPromptManager() {
+    try {
+        const ctx = getSTContext();
+        if (ctx && typeof ctx.getPresetManager === 'function') {
+            const pm = ctx.getPresetManager('openai');
+            if (pm) return pm;
+        }
+    } catch { /* ignore */ }
+    return null;
+}
+
+/**
+ * Lists available SillyTavern Chat Completion preset names and the active preset.
+ * Tolerates multiple host layouts (PresetManager, oai_settings, chatCompletionSettings).
+ */
+export async function listSillyTavernChatPresets() {
+    const names = new Set();
+    const containers = getStChatPresetContainers();
+    for (const c of containers) {
+        const map = getStPresetMapFromContainer(c);
+        if (map) {
+            for (const [name, val] of Object.entries(map)) {
+                if (val && typeof val === 'object') names.add(String(name));
+            }
+        }
+    }
+    let active = getStActivePresetNameFromContainers();
+    const pm = getStPromptManager();
+    if (pm) {
+        try {
+            let list = null;
+            if (typeof pm.getPresetList === 'function') list = await pm.getPresetList();
+            else if (typeof pm.getPresetListSync === 'function') list = pm.getPresetListSync();
+            if (Array.isArray(list)) {
+                for (const item of list) {
+                    const n = typeof item === 'string' ? item : (item?.name || item?.presetName || '');
+                    if (n) names.add(String(n));
+                }
+            }
+        } catch { /* ignore */ }
+        try {
+            if (!active && typeof pm.getActivePresetName === 'function') active = String(await pm.getActivePresetName() || '').trim();
+            if (!active && typeof pm.getPresetName === 'function') active = String(await pm.getPresetName() || '').trim();
+            if (!active && typeof pm.activePreset === 'string') active = pm.activePreset.trim();
+            if (!active && pm.activePreset?.name) active = String(pm.activePreset.name).trim();
+        } catch { /* ignore */ }
+    }
+    const presets = Array.from(names).sort((a, b) => a.localeCompare(b, 'zh'));
+    return {
+        ok: presets.length > 0,
+        presets,
+        active,
+        error: presets.length ? '' : '未检测到酒馆 Chat Completion 预设（请检查酒馆版本或预设容器）',
+    };
+}
+
+function normalizeStPromptOrder(promptOrder) {
+    const list = [];
+    const eat = (arr) => {
+        if (!Array.isArray(arr)) return;
+        for (const item of arr) {
+            if (!item || typeof item !== 'object') continue;
+            const identifier = String(item.identifier || item.id || '').trim();
+            if (!identifier) continue;
+            list.push({ identifier, enabled: item.enabled !== false });
+        }
+    };
+    if (Array.isArray(promptOrder)) {
+        if (promptOrder.some((x) => x && typeof x === 'object' && (x.identifier || x.id))) eat(promptOrder);
+        else {
+            const groups = promptOrder.filter((g) => g && typeof g === 'object' && Array.isArray(g.order));
+            if (groups.length) {
+                const preferred = groups.find((g) => String(g.character_id) === '100001') || groups[0];
+                eat(preferred.order);
+            }
+        }
+    }
+    return list;
+}
+
+async function readStPresetObject(presetName = '') {
+    const wanted = String(presetName || '').trim();
+    let active = getStActivePresetNameFromContainers();
+    const pm = getStPromptManager();
+    if (!active && pm) {
+        try {
+            if (typeof pm.getActivePresetName === 'function') active = String(await pm.getActivePresetName() || '').trim();
+            else if (typeof pm.activePreset === 'string') active = pm.activePreset.trim();
+            else if (pm.activePreset?.name) active = String(pm.activePreset.name).trim();
+        } catch { /* ignore */ }
+    }
+    const nameToUse = wanted || active;
+    for (const c of getStChatPresetContainers()) {
+        const map = getStPresetMapFromContainer(c);
+        if (map) {
+            if (nameToUse && map[nameToUse] && typeof map[nameToUse] === 'object') return { preset: map[nameToUse], name: nameToUse };
+            if (!nameToUse) {
+                const first = Object.entries(map).find(([, v]) => v && typeof v === 'object');
+                if (first) return { preset: first[1], name: first[0] };
+            }
+        }
+    }
+    if (pm && nameToUse) {
+        for (const method of ['getPreset', 'getCompletionPresetByName', 'readPreset', 'getPresetByName']) {
+            if (typeof pm[method] !== 'function') continue;
+            try {
+                const res = await pm[method](nameToUse);
+                if (res && typeof res === 'object') return { preset: res, name: nameToUse };
+            } catch { /* try next */ }
+        }
+    }
+    return { preset: null, name: nameToUse };
+}
+
+/**
+ * Extracts pure instruction text blocks from a SillyTavern Chat Completion preset.
+ * Filters host context placeholders and markers; orders blocks by prompt_order.
+ */
+export async function extractSillyTavernPresetBlocks(presetName = '') {
+    const { preset, name } = await readStPresetObject(presetName);
+    if (!preset) {
+        return { ok: false, presetName: name || String(presetName || ''), blocks: [], error: '未找到指定的酒馆 Chat Completion 预设' };
+    }
+    const prompts = Array.isArray(preset.prompts) ? preset.prompts : [];
+    const order = normalizeStPromptOrder(preset.prompt_order);
+    const orderIndex = new Map(order.map((o, i) => [o.identifier, { enabled: o.enabled, idx: i }]));
+    const blocks = [];
+    prompts.forEach((p, idx) => {
+        if (!p || typeof p !== 'object') return;
+        const identifier = String(p.identifier || p.id || '').trim();
+        if (!identifier) return;
+        if (ST_PRESET_HOST_PLACEHOLDER_IDS.has(identifier) || /^worldInfo/i.test(identifier)) return;
+        if (p.marker === true) return;
+        const content = String(p.content ?? '').trim();
+        if (!content) return;
+        const ord = orderIndex.get(identifier);
+        blocks.push({
+            id: identifier,
+            identifier,
+            name: String(p.name || identifier),
+            role: String(p.role || 'system'),
+            content,
+            enabled: ord ? ord.enabled : p.enabled !== false,
+            order: ord ? ord.idx : 1000 + idx,
+        });
+    });
+    blocks.sort((a, b) => a.order - b.order);
+    return { ok: true, presetName: name, blocks, error: '' };
+}
+
+/**
+ * Resolves the global framing preset for a feature key. Returns inactive when
+ * the master switch is off or the feature is not in scopes.
+ */
+export async function resolveGlobalPromptFraming({ featureKey = '', skip = false } = {}) {
+    const preset = getAiPromptPresetSettings();
+    const inactive = {
+        active: false,
+        enabled: preset.enabled === true,
+        mode: preset.mode,
+        systemPrefix: '',
+        prefillMessages: [],
+        sendSafetySettings: null,
+        useStLive: false,
+    };
+    if (skip || !preset.enabled) return inactive;
+    if (!featureKey || !preset.scopes || preset.scopes[featureKey] !== true) return inactive;
+    if (preset.mode === 'st_live') {
+        return { ...inactive, active: true, mode: 'st_live', useStLive: true };
+    }
+    let text = '';
+    let prefill = [];
+    if (preset.source === 'builtin_storyboard') {
+        text = BUILTIN_PROMPT_FRAMING.builtin_storyboard || '';
+    } else if (preset.source === 'builtin_prefill') {
+        text = BUILTIN_PROMPT_FRAMING.builtin_prefill || '';
+        prefill = BUILTIN_PREFILL_MESSAGES.map((item) => ({ ...item }));
+    } else if (preset.source === 'st_preset') {
+        const info = await extractSillyTavernPresetBlocks(preset.stPresetName);
+        if (info.ok) {
+            const selected = Array.isArray(preset.stSelectedBlockIds) ? preset.stSelectedBlockIds : [];
+            let picked;
+            if (selected.length) {
+                const wanted = new Set(selected);
+                picked = info.blocks.filter((b) => wanted.has(b.identifier) || wanted.has(b.id));
+            } else {
+                picked = info.blocks.filter((b) => b.enabled);
+            }
+            text = picked.map((b) => String(b.content || '').trim()).filter(Boolean).join('\n\n');
+        }
+    } else if (preset.source === 'custom') {
+        text = String(preset.customText || '').trim();
+    }
+    const systemPrefix = String(text || '').trim();
+    return {
+        active: Boolean(systemPrefix || prefill.length),
+        enabled: true,
+        mode: 'curated',
+        systemPrefix,
+        prefillMessages: prefill,
+        sendSafetySettings: preset.sendGeminiSafetyNone ? true : null,
+        useStLive: false,
+    };
+}
 
 function apiProfileToConfig(profile, baseTr) {
     if (!profile) return baseTr;
@@ -1616,6 +1901,7 @@ export async function requestAiCompletion({
     prefillMessages = null,
     strictMaxTokens = false,
     images = null,
+    skipGlobalFraming = false,
 } = {}) {
     if (signal?.aborted) {
         throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
@@ -1631,13 +1917,39 @@ export async function requestAiCompletion({
     const user = String(userPrompt ?? '').trim();
     const prompt = [system, user].filter(Boolean).join('\n\n');
 
+    // R8.3 global framing preset injection (curated prefix or st_live main LLM pass-through)
+    const framing = await resolveGlobalPromptFraming({ featureKey, skip: skipGlobalFraming });
+    let finalSystem = system;
+    let finalPrefill = prefillMessages;
+    let finalSendSafety = effectiveSendSafety;
+    let forceStLive = false;
+    if (framing.active) {
+        if (framing.useStLive) {
+            if (!(Array.isArray(images) && images.length)) forceStLive = true;
+        } else {
+            if (framing.systemPrefix) finalSystem = `${framing.systemPrefix}\n\n${system}`.trim();
+            if (Array.isArray(framing.prefillMessages) && framing.prefillMessages.length) {
+                finalPrefill = [...framing.prefillMessages, ...(Array.isArray(prefillMessages) ? prefillMessages : [])];
+            }
+            if (framing.sendSafetySettings === true) finalSendSafety = true;
+        }
+    }
+    const framedPrompt = [finalSystem, user].filter(Boolean).join('\n\n');
+
     const executeOnce = async () => {
         if (signal?.aborted) {
             throw new IntegrationError('已取消 AI 请求。', { code: 'aborted' });
         }
+        if (forceStLive) {
+            const liveResult = await generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+            if (signal?.aborted) {
+                throw new IntegrationError('已取消提取。', { code: 'aborted' });
+            }
+            return liveResult;
+        }
         if (provider === 'api') {
             return callSecondaryApi({
-                systemPrompt: system,
+                systemPrompt: finalSystem,
                 userPrompt: user,
                 temperature,
                 maxTokens,
@@ -1645,11 +1957,11 @@ export async function requestAiCompletion({
                 config: cfg,
                 hooks,
                 taskName,
-                sendSafetySettings: effectiveSendSafety,
+                sendSafetySettings: finalSendSafety,
                 signal,
                 stream,
                 thinkingMode,
-                prefillMessages,
+                prefillMessages: finalPrefill,
                 strictMaxTokens,
                 images,
             });
@@ -1657,7 +1969,7 @@ export async function requestAiCompletion({
         if (Array.isArray(images) && images.length) {
             throw new IntegrationError('识图多模态功能需要走副 API 视觉模型，请在「设置 → AI 路由」中将该功能路由到副 API。', { code: 'vlm-needs-api' });
         }
-        const result = await generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+        const result = await generateWithSTLLM(framedPrompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
         if (signal?.aborted) {
             throw new IntegrationError('已取消提取。', { code: 'aborted' });
         }
@@ -1699,7 +2011,7 @@ export async function requestAiCompletion({
                 } catch {
                     // ignore hook errors
                 }
-                return generateWithSTLLM(prompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
+                return generateWithSTLLM(framedPrompt, { responseLength: resolveResponseLength(responseLength, maxTokens), quietName });
             }
             throw error;
         }

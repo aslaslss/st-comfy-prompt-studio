@@ -1002,7 +1002,7 @@ export function evaluateTriggers(triggersOrRules, context = {}) {
 /* -------------------------------------------------------------------------- */
 
 function cleanPart(value) {
-    return String(value ?? '').trim().replace(/^,\s*/, '').replace(/,\s*$/, '');
+    return String(value ?? '').trim().replace(/^[,，\s]+/, '').replace(/[,，\s]+$/, '');
 }
 
 function joinPromptParts(parts) {
@@ -1010,6 +1010,7 @@ function joinPromptParts(parts) {
         .map(cleanPart)
         .filter(Boolean)
         .join(', ')
+        .replace(/(^|[^\d])\.\s*,\s*/g, '$1, ')
         .replace(/,\s*,+/g, ', ')
         .replace(/[\t ]+/g, ' ')
         .replace(/,\s*$/, '')

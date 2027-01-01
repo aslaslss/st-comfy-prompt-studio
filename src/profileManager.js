@@ -7,6 +7,9 @@
  * presets, history and image blobs) belongs to IndexedDB (db.js).
  */
 import {
+    AI_ROUTING_FEATURE_KEYS,
+    DEFAULT_AI_PROMPT_PRESET,
+    DEFAULT_AI_PROMPT_PRESET_SCOPES,
     DEFAULT_AI_ROUTING,
     DEFAULT_API_PROFILE,
     DEFAULT_CHAT_ILLUSTRATION,
@@ -326,9 +329,9 @@ export function normalizeExtractPrefs(input) {
     const sceneCatMode = allowedCatModes.includes(source.sceneCatMode) ? source.sceneCatMode : 'auto';
     const rawSceneCustom = cleanList(source.sceneCustomCats).map((c) => ({ indoor: 'modern_indoor', outdoor: 'modern_outdoor', camera: 'lighting' }[c] || c)).filter((c) => allowedSceneCats.includes(c));
     const sceneCustomCats = rawSceneCustom.length ? rawSceneCustom : ['indoor', 'outdoor', 'lighting', 'fantasy'];
-    const allowedJailbreakPresets = ['standard_nsfw', 'strong_override', 'custom'];
+    const allowedJailbreakPresets = ['global', 'standard_nsfw', 'strong_override', 'custom'];
     const jailbreakEnabled = source.jailbreakEnabled !== false;
-    const jailbreakPresetId = allowedJailbreakPresets.includes(source.jailbreakPresetId) ? source.jailbreakPresetId : 'standard_nsfw';
+    const jailbreakPresetId = allowedJailbreakPresets.includes(source.jailbreakPresetId) ? source.jailbreakPresetId : 'global';
     let jailbreakCustomPrompt = String(source.jailbreakCustomPrompt ?? '');
     if (jailbreakPresetId !== 'custom' && LEGACY_JAILBREAK_PROMPT_RE.test(jailbreakCustomPrompt)) {
         jailbreakCustomPrompt = '';
@@ -887,6 +890,7 @@ function buildDefaultSettings() {
         apiProfiles: { [defaultApiProfile.id]: defaultApiProfile },
         activeApiProfileId: defaultApiProfile.id,
         aiRouting: deepClone(DEFAULT_AI_ROUTING),
+        aiPromptPreset: normalizeAiPromptPresetSettings(null),
         customKeywords: deepClone(DEFAULT_CUSTOM_KEYWORDS),
         chatIllustration: deepClone(DEFAULT_CHAT_ILLUSTRATION),
         taskProfiles: normalizeTaskProfiles(null),
@@ -1216,6 +1220,7 @@ export function initSettings({ force = false } = {}) {
         seedFromTranslation: !isPlainObject(current?.apiProfiles) || !Object.keys(current.apiProfiles).length,
     });
     merged.aiRouting = normalizeAiRouting(current?.aiRouting ?? merged.aiRouting);
+    merged.aiPromptPreset = normalizeAiPromptPresetSettings(current?.aiPromptPreset ?? merged.aiPromptPreset);
     merged.customKeywords = normalizeCustomKeywords(current?.customKeywords ?? merged.customKeywords);
     merged.chatIllustration = normalizeChatIllustrationSettings(current?.chatIllustration ?? merged.chatIllustration);
     merged.taskProfiles = normalizeTaskProfiles(current?.taskProfiles ?? merged.taskProfiles);
@@ -2037,15 +2042,7 @@ export function importApiProfileBundle(input, { activate = true } = {}) {
     return { profiles: imported.map((item) => item.profile), active };
 }
 
-const AI_ROUTING_FEATURE_KEYS = [
-    'storyPrompt',
-    'chatIllustration',
-    'extractWardrobe',
-    'translateRewrite',
-    'stylePolishSplit',
-    'aiCompose',
-    'aiAssistant',
-];
+const AI_ROUTING_KEYS = AI_ROUTING_FEATURE_KEYS;
 
 export function normalizeAiRouting(input) {
     const raw = isPlainObject(input) ? input : {};
@@ -2055,7 +2052,7 @@ export function normalizeAiRouting(input) {
     const maxRetries = allowedRetries.includes(parsedRetry) ? parsedRetry : 1;
     const rawFeatures = isPlainObject(raw.features) ? raw.features : {};
     const features = {};
-    for (const key of AI_ROUTING_FEATURE_KEYS) {
+    for (const key of AI_ROUTING_KEYS) {
         const entry = isPlainObject(rawFeatures[key]) ? rawFeatures[key] : {};
         features[key] = {
             target: String(entry.target || 'default').trim() || 'default',
@@ -2080,7 +2077,7 @@ export function saveAiRoutingSettings(patch = {}) {
     const mergedFeatures = { ...current.features };
     if (isPlainObject(patch.features)) {
         for (const [key, val] of Object.entries(patch.features)) {
-            if (!AI_ROUTING_FEATURE_KEYS.includes(key)) continue;
+            if (!AI_ROUTING_KEYS.includes(key)) continue;
             mergedFeatures[key] = { ...mergedFeatures[key], ...(isPlainObject(val) ? val : {}) };
         }
     }
@@ -2092,6 +2089,63 @@ export function saveAiRoutingSettings(patch = {}) {
     saveSettingsSoon();
     notifySettingsChange('ai-routing');
     return settings.aiRouting;
+}
+
+export function normalizeAiPromptPresetSettings(input) {
+    const src = isPlainObject(input) ? input : {};
+    const mode = ['curated', 'st_live'].includes(src.mode) ? src.mode : 'curated';
+    const source = ['builtin_storyboard', 'builtin_prefill', 'st_preset', 'custom'].includes(src.source)
+        ? src.source
+        : 'builtin_storyboard';
+    const scopesIn = isPlainObject(src.scopes) ? src.scopes : {};
+    const scopes = {};
+    for (const key of AI_ROUTING_FEATURE_KEYS) {
+        scopes[key] = scopesIn[key] === undefined
+            ? Boolean(DEFAULT_AI_PROMPT_PRESET_SCOPES[key])
+            : scopesIn[key] === true;
+    }
+    const selected = Array.isArray(src.stSelectedBlockIds)
+        ? Array.from(new Set(src.stSelectedBlockIds.map((x) => String(x || '').trim()).filter(Boolean)))
+        : [];
+    return {
+        enabled: src.enabled === true,
+        mode,
+        source,
+        stPresetName: String(src.stPresetName || '').trim(),
+        stSelectedBlockIds: selected,
+        customText: String(src.customText ?? ''),
+        sendGeminiSafetyNone: src.sendGeminiSafetyNone !== false,
+        scopes,
+    };
+}
+
+export function getAiPromptPresetSettings() {
+    const settings = getSettings();
+    if (!settings) return normalizeAiPromptPresetSettings(null);
+    if (!isPlainObject(settings.aiPromptPreset)) {
+        settings.aiPromptPreset = normalizeAiPromptPresetSettings(null);
+    }
+    return settings.aiPromptPreset;
+}
+
+export function saveAiPromptPresetSettings(patch = {}) {
+    const settings = getSettings();
+    if (!settings) return normalizeAiPromptPresetSettings(patch);
+    const src = isPlainObject(patch) ? patch : {};
+    const merged = {
+        ...normalizeAiPromptPresetSettings(settings.aiPromptPreset),
+        ...src,
+    };
+    if (isPlainObject(src.scopes)) {
+        merged.scopes = {
+            ...getAiPromptPresetSettings().scopes,
+            ...src.scopes,
+        };
+    }
+    settings.aiPromptPreset = normalizeAiPromptPresetSettings(merged);
+    saveSettingsSoon();
+    notifySettingsChange('ai-prompt-preset');
+    return settings.aiPromptPreset;
 }
 
 export function normalizeCustomKeywords(list) {
@@ -2145,9 +2199,22 @@ export function normalizeChatIllustrationSettings(input) {
     const userPrompt = (!legacyUser.trim() || legacyUser.includes('Character Library (id | name | aliases):'))
         ? def.userPrompt
         : legacyUser;
+    const legacyTriggerMode = ['auto', 'auto_comic'].includes(raw.triggerMode) ? raw.triggerMode : 'manual';
+    const hasIndependentAuto = raw.autoIllustOnReply !== undefined || raw.autoComicOnReply !== undefined;
+    const autoIllustOnReply = hasIndependentAuto ? raw.autoIllustOnReply === true : legacyTriggerMode === 'auto';
+    const autoComicOnReply = hasIndependentAuto ? raw.autoComicOnReply === true : legacyTriggerMode === 'auto_comic';
+    const triggerMode = autoIllustOnReply && autoComicOnReply
+        ? 'auto_comic'
+        : autoIllustOnReply
+            ? 'auto'
+            : autoComicOnReply
+                ? 'auto_comic'
+                : 'manual';
     return {
         enabled: raw.enabled === true,
-        triggerMode: ['auto', 'auto_comic'].includes(raw.triggerMode) ? raw.triggerMode : 'manual',
+        triggerMode,
+        autoIllustOnReply,
+        autoComicOnReply,
         layoutMode: raw.layoutMode === 'gallery' ? 'gallery' : 'inline',
         countMode: ['1', '2', '3', 'custom', 'smart'].includes(String(raw.countMode || '')) ? String(raw.countMode) : '1',
         customCount: clampNumber(raw.customCount, 1, 4, 1),
@@ -2177,10 +2244,17 @@ export function getChatIllustrationSettings() {
 
 export function saveChatIllustrationSettings(patch = {}) {
     const settings = getSettings();
-    settings.chatIllustration = normalizeChatIllustrationSettings({
+    const src = isPlainObject(patch) ? patch : {};
+    const merged = {
         ...getChatIllustrationSettings(),
-        ...(isPlainObject(patch) ? patch : {}),
-    });
+        ...src,
+    };
+    // Backward compatibility: legacy callers patching only `triggerMode` must migrate both independent toggles.
+    if (src.triggerMode !== undefined && src.autoIllustOnReply === undefined && src.autoComicOnReply === undefined) {
+        merged.autoIllustOnReply = src.triggerMode === 'auto';
+        merged.autoComicOnReply = src.triggerMode === 'auto_comic';
+    }
+    settings.chatIllustration = normalizeChatIllustrationSettings(merged);
     saveSettingsSoon();
     notifySettingsChange('chat-illustration');
     return settings.chatIllustration;
@@ -2389,6 +2463,7 @@ export function replaceSettings(nextSettings) {
     settings.randomRules = normalizeRandomRules(nextSettings?.randomRules || settings.randomRules);
     settings.translation = normalizeTranslationSettings(settings.translation);
     settings.aiRouting = normalizeAiRouting(nextSettings?.aiRouting ?? settings.aiRouting);
+    settings.aiPromptPreset = normalizeAiPromptPresetSettings(nextSettings?.aiPromptPreset ?? settings.aiPromptPreset);
     settings.customKeywords = normalizeCustomKeywords(nextSettings?.customKeywords ?? settings.customKeywords);
     settings.chatIllustration = normalizeChatIllustrationSettings(nextSettings?.chatIllustration ?? settings.chatIllustration);
     settings.extractPrefs = normalizeExtractPrefs(nextSettings?.extractPrefs ?? settings.extractPrefs);
@@ -2458,8 +2533,18 @@ export function getRpFloatWindowSettings() {
 
 export function saveRpFloatWindowSettings(patch = {}) {
     const settings = getSettings();
-    settings.rpFloatWindow = normalizeRpFloatWindowSettings({ ...settings.rpFloatWindow, ...(isPlainObject(patch) ? patch : {}) });
+    const src = isPlainObject(patch) ? patch : {};
+    const merged = { ...settings.rpFloatWindow, ...src };
+    if (src.edge !== undefined || src.position !== undefined) {
+        const edge = (src.edge !== undefined ? src.edge : src.position) === 'left' ? 'left' : 'right';
+        merged.position = edge;
+        merged.edge = edge;
+        if (src.x === undefined) merged.x = null;
+        if (src.y === undefined) merged.y = null;
+    }
+    settings.rpFloatWindow = normalizeRpFloatWindowSettings(merged);
     saveSettingsSoon();
+    try { getStoreContext()?.saveSettings?.(); } catch { /* ignore */ }
     notifySettingsChange('rp-float-window');
     return settings.rpFloatWindow;
 }

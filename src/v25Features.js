@@ -815,7 +815,7 @@ export function openVlmImageBuilderModal(app) {
                 const res = await requestAiCompletion({
                     systemPrompt: sysPrompt,
                     userPrompt: `请将这张参考图拆解为「人物外貌 appearance」「身材 body」与「服装穿搭」三段英文提示词（风格：${style}），严格只返回 JSON。`,
-                    featureKey: 'extract',
+                    featureKey: 'vlmVision',
                     images: [currentDataUrl],
                     stream: false,
                     temperature: 0.2,
@@ -1070,17 +1070,25 @@ function clampRpCoords(x, y, width, height) {
     };
 }
 
+let rpFloatRuntimeCollapsed = true;
+
+export function removeRpFloatWindow() {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('#cps-rp-float, .cps-rp-float').forEach((el) => el.remove());
+}
+
 export function renderRpFloatWindow(app) {
     const existing = document.getElementById('cps-rp-float');
     const cfg = getRpFloatWindowSettings();
     if (!cfg.enabled) {
-        if (existing) existing.remove();
+        removeRpFloatWindow();
         return;
     }
+    const collapsedNow = rpFloatRuntimeCollapsed === true;
     const host = existing || document.createElement('div');
     host.id = 'cps-rp-float';
     const isLight = app?.uiState?.()?.theme === 'light' || document.body?.classList?.contains('cps-light-theme');
-    host.className = `cps-rp-float is-${cfg.position || 'right'}${cfg.collapsed ? ' is-collapsed' : ' is-expanded'}${isLight ? ' is-light' : ''}`;
+    host.className = `cps-rp-float is-${cfg.position || 'right'}${collapsedNow ? ' is-collapsed' : ' is-expanded'}${isLight ? ' is-light' : ''}`;
     host.style.opacity = String(cfg.opacity ?? 0.92);
 
     const dynCfg = getDynamicStateSettings();
@@ -1090,7 +1098,7 @@ export function renderRpFloatWindow(app) {
     const workspaces = getWorldWorkspaces();
     const activeWsId = getActiveWorldWorkspace()?.id || '';
 
-    if (cfg.collapsed) {
+    if (collapsedNow) {
         host.innerHTML = `<button type="button" class="cps-rp-float-ball" data-rp="expand" title="展开跑团绘图轻浮窗（可拖动到屏幕任意位置）" aria-label="展开跑团绘图轻浮窗">🎨${dynCfg.enabled ? '<span class="cps-rp-dyn-dot" title="动态状态叠加已开启"></span>' : ''}</button>`;
     } else {
         host.innerHTML = `
@@ -1144,8 +1152,8 @@ export function renderRpFloatWindow(app) {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
     const rect = host.getBoundingClientRect();
-    const w = rect.width || (cfg.collapsed ? 44 : 268);
-    const h = rect.height || (cfg.collapsed ? 44 : 240);
+    const w = rect.width || (collapsedNow ? 44 : 268);
+    const h = rect.height || (collapsedNow ? 44 : 240);
     let targetX = cfg.x;
     let targetY = cfg.y;
     if (targetX === null || targetY === null) {
@@ -1226,13 +1234,15 @@ export function renderRpFloatWindow(app) {
             const act = btn.getAttribute('data-rp');
             if (act === 'collapse') {
                 const r = host.getBoundingClientRect();
-                saveRpFloatWindowSettings({ collapsed: true, x: Math.round(r.left), y: Math.round(r.top) });
+                rpFloatRuntimeCollapsed = true;
+                saveRpFloatWindowSettings({ x: Math.round(r.left), y: Math.round(r.top) });
                 renderRpFloatWindow(curApp);
                 return;
             }
             if (act === 'expand') {
                 const r = host.getBoundingClientRect();
-                saveRpFloatWindowSettings({ collapsed: false, x: Math.round(r.left), y: Math.round(r.top) });
+                rpFloatRuntimeCollapsed = false;
+                saveRpFloatWindowSettings({ x: Math.round(r.left), y: Math.round(r.top) });
                 renderRpFloatWindow(curApp);
                 return;
             }

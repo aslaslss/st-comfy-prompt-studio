@@ -1510,7 +1510,7 @@ export const wardrobeMethods = {
         const coverFrame = detailEl.querySelector('#cps-character-cover-frame');
         if (coverFrame) {
             const cover = this.characterCoverInfo(character);
-            if (cover?.blob) {
+            if (cover?.blob || cover?.diskPath) {
                 bindUnifiedImageGestures(coverFrame, {
                     selector: '.cps-detail-cover-img',
                     onTap: () => this.openUnifiedLightbox({

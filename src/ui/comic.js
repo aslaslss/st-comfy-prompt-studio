@@ -30,6 +30,7 @@ import {
     parseComicResponse,
     assembleStoryboardItemPrompt,
     assembleComicPanelPrompt,
+    buildStoryboardCharacterIndex,
     buildComicSinglePrompt,
     buildNativeComicPagePrompt,
     buildRawPromptFromItem,
@@ -108,12 +109,8 @@ export const comicMethods = {
     },
 
     buildComicCharacterIndex(characters = []) {
-        if (!characters.length) return '(empty)';
-        return characters.map((c) => {
-            const arr = [String(c.id || ''), String(c.name || ''), String(c.gender || ''), `aliases: ${(c.aliases || [c.name]).join('/')}`];
-            if (c.currentOutfitHint) arr.push(`outfit: ${c.currentOutfitHint}`);
-            return arr.join(' | ');
-        }).join('\n');
+        // R8.3: reuse storyboard [LOCKED_EN]/[ZH_ONLY] labelled index for consistent look & outfit locking.
+        return buildStoryboardCharacterIndex(characters || []);
     },
 
     buildComicOutfitIndex(outfits = []) {
@@ -290,8 +287,8 @@ export const comicMethods = {
             userPrompt,
             temperature: 0.55,
             maxTokens: Math.max(floor, routeMax || floor),
-            taskName: count >= 6 ? '六格剧情漫画分镜' : '四格剧情漫画分镜',
-            featureKey: 'chatIllustration',
+            taskName: `${count}格剧情漫画分镜`,
+            featureKey: 'chatComic',
             hooks: this.aiHooks?.(),
         });
         const parsed = parseComicResponse(raw, { panelCount: count });
@@ -326,7 +323,7 @@ export const comicMethods = {
         });
         return {
             id: makeId('comic'),
-            title: parsed.title || (count >= 6 ? '六格剧情漫画' : '四格剧情漫画'),
+            title: parsed.title || `${count}格剧情漫画`,
             layout: normLayout,
             renderMode: mode,
             filter: COMIC_FILTERS[filter] ? filter : 'color',
@@ -693,8 +690,8 @@ export const comicMethods = {
             const hasSuccess = Array.isArray(extraNow.cpsComics)
                 && extraNow.cpsComics.some((c) => c && !c.loading && String(c.status || '') !== 'error' && Number(c.swipeId) === swipeId);
             if (hasSuccess) return;
-            const doneSwipe = Number(extraNow.cpsAutoDoneSwipe);
-            const doneSig = String(extraNow.cpsAutoDoneSig || '');
+            const doneSwipe = Number(extraNow.cpsAutoComicDoneSwipe);
+            const doneSig = String(extraNow.cpsAutoComicDoneSig || '');
             if (Number.isInteger(doneSwipe) && doneSwipe === swipeId) {
                 if (!doneSig || doneSig === curSig) return;
                 const doneLen = Number(String(doneSig).split(':')[0]) || 0;
@@ -736,7 +733,7 @@ export const comicMethods = {
         ctx.saveChatDebounced?.();
         this.renderChatMessageComics(mesId);
         try {
-            const comic = await this.withBusy(count >= 6 ? '构思六格漫画分镜…' : '构思四格漫画分镜…', () => this.generateComicScript({
+            const comic = await this.withBusy(`构思${count}格漫画分镜…`, () => this.generateComicScript({
                 text: msg.mes,
                 panelCount: count,
                 layout: useLayout,
@@ -749,8 +746,8 @@ export const comicMethods = {
             const idx = msg.extra.cpsComics.findIndex((c) => c.id === placeholder.id);
             if (idx >= 0) msg.extra.cpsComics[idx] = comic;
             if (auto) {
-                msg.extra.cpsAutoDoneSwipe = swipeId;
-                msg.extra.cpsAutoDoneSig = curSig;
+                msg.extra.cpsAutoComicDoneSwipe = swipeId;
+                msg.extra.cpsAutoComicDoneSig = curSig;
             }
             ctx.saveChatDebounced?.();
             this.renderChatMessageComics(mesId);
@@ -765,11 +762,11 @@ export const comicMethods = {
             this.renderChatMessageComics(mesId);
             toast(`漫画已生成：${comic.title} · ${comic.panels.length} 格`, 'success');
         } catch (err) {
-            if (auto && Number(msg.extra?.cpsAutoDoneSwipe) === swipeId) {
+            if (auto && Number(msg.extra?.cpsAutoComicDoneSwipe) === swipeId) {
                 const hasReady = Array.isArray(msg.extra.cpsComics) && msg.extra.cpsComics.some((c) => c && Number(c.swipeId) === swipeId && !c.loading && String(c.status || '') !== 'error');
                 if (!hasReady) {
-                    delete msg.extra.cpsAutoDoneSwipe;
-                    delete msg.extra.cpsAutoDoneSig;
+                    delete msg.extra.cpsAutoComicDoneSwipe;
+                    delete msg.extra.cpsAutoComicDoneSig;
                 }
             }
             if (auto) {
@@ -1179,7 +1176,7 @@ export const comicMethods = {
             return;
         }
         const st = this.getComicWorkshopState();
-        st.inputText = String(msg.mes || '');
+        st.inputText = sanitizeStoryMessageForStoryboard(msg.mes || '');
         st.comic = null;
         st.linkedMesId = null;
         this.switchTab?.('comic');
@@ -1193,7 +1190,7 @@ export const comicMethods = {
         st.comic = comic;
         st.linkedMesId = mesId;
         st.inputText = String(comic.sourceText || '');
-        st.panelCount = (comic.panels || []).length >= 5 ? 6 : 4;
+        st.panelCount = clampComicPanelCount((comic.panels || []).length || 4);
         st.layout = normalizeComicLayout(comic.layout, st.panelCount);
         st.renderMode = comic.renderMode === 'single' ? 'single' : comic.renderMode === 'native' ? 'native' : 'panels';
         st.filter = COMIC_FILTERS[comic.filter] ? comic.filter : 'color';

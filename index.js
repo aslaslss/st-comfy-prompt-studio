@@ -21,6 +21,7 @@ import {
 } from './src/profileManager.js';
 import { wipeDatabase, closeDatabase } from './src/db.js';
 import { toast } from './src/uiKit.js';
+import { removeRpFloatWindow } from './src/v25Features.js';
 import {
     ensureHostLiteStyle,
     removeHostLiteStyle,
@@ -232,7 +233,10 @@ function getLatestAiMesId() {
 
 function isAutoIllustrationMode() {
     const cfg = getChatIllustrationSettings?.() || {};
-    return cfg.enabled === true && (cfg.triggerMode === 'auto' || cfg.triggerMode === 'auto_comic');
+    if (cfg.enabled !== true) return false;
+    const wantIllust = cfg.autoIllustOnReply !== undefined ? cfg.autoIllustOnReply === true : cfg.triggerMode === 'auto';
+    const wantComic = cfg.autoComicOnReply !== undefined ? cfg.autoComicOnReply === true : cfg.triggerMode === 'auto_comic';
+    return wantIllust || wantComic;
 }
 
 function bindLazyHostTriggers() {
@@ -448,6 +452,7 @@ function removeEntryPoints() {
     }
     document.getElementById(MENU_CONTAINER_ID)?.remove();
     document.getElementById(SETTINGS_CARD_ID)?.remove();
+    try { removeRpFloatWindow(); } catch { /* ignore */ }
     documentReadyHandler && document.removeEventListener('DOMContentLoaded', documentReadyHandler);
     documentReadyHandler = null;
     const ctx = getContext();

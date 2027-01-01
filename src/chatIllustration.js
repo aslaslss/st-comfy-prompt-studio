@@ -36,6 +36,7 @@ import {
 import { loadShujukuTables, extractDirectDatabaseAssets } from './loreDatabaseAdapter.js';
 import { partitionComicPages } from './comicComposer.js';
 import { buildSelectedPlayPromptHint } from './playLibraryBridge.js';
+import { setComfyPrompt, resetComfyPrompt } from './promptHub.js';
 import { extractJsonObject } from './extractPrompts.js';
 import { composeDirectorPrompt, applySoloShield } from './directorEngine.js';
 import { collectAtEntries, expandAtKeywords, enforceBilingualAliases } from './atKeywordEngine.js';
@@ -515,7 +516,7 @@ function buildComicPageCorePrompt(panels = [], {
                 let outfitText = expandClean(sub.outfit || '', { indoor, allowRain });
                 if (!outfitText && subjectsRaw.length === 1 && pageOutfit) outfitText = pageOutfit;
                 const action = expandClean(sub.action || '', { indoor, allowRain });
-                const outfitClause = outfitText ? (/^nude\b/i.test(outfitText) ? 'nude' : `wearing ${outfitText}`) : '';
+                const outfitClause = outfitText ? formatSubjectOutfitClause(outfitText) : '';
                 clauses.push([ref, position, outfitClause, action].filter(Boolean).join(', '));
             }
         } else {
@@ -912,6 +913,16 @@ function sanitizeStorySceneText(scene, { indoor = false, allowRain = false } = {
     return s.replace(/\s{2,}/g, ' ').replace(/,\s*,/g, ', ').replace(/^[,\s]+|[,\s]+$/g, '').trim();
 }
 
+export const NUDE_OUTFIT_RE = /^(?:(?:completely|totally|fully|entirely|half|semi)\s+)?(?:nude|naked|unclothed|undressed|topless|bottomless|bare(?:\s+chest|\s+chested)?)\b/i;
+
+/** R8.3: never prefix 'wearing' before nude/naked/toppless states. */
+export function formatSubjectOutfitClause(outfitText, { isTagStyle = false } = {}) {
+    const text = String(outfitText || '').trim().replace(/^(?:wearing|dressed in|clad in)\s+/i, '').trim();
+    if (!text) return '';
+    if (NUDE_OUTFIT_RE.test(text)) return text;
+    return isTagStyle ? `wearing ${text}` : `wearing ${text}`;
+}
+
 function cleanupFinalPromptText(text, { characters = [], referents = null, keepCjk = false } = {}) {
     let s = String(text || '');
     s = s.replace(STYLE_NOISE_RE, '');
@@ -931,6 +942,7 @@ function cleanupFinalPromptText(text, { characters = [], referents = null, keepC
     if (!keepCjk) s = s.replace(/[\u4e00-\u9fff]+/g, ' ');
     // Remove stacked bare referents without verbs (e.g. "the woman the man").
     s = s.replace(/\b(the (?:[a-z-]+-haired )?(?:woman|man|person))(?=\s+(?:the (?:[a-z-]+-haired )?(?:woman|man|person))\b)/gi, '');
+    s = s.replace(/(^|[^\d])\.\s*,\s*/g, '$1, ');
     return s.replace(/\s{2,}/g, ' ').replace(/,\s*,/g, ', ').replace(/^[,\s]+|[,\s]+$/g, '').trim();
 }
 
@@ -1031,7 +1043,7 @@ export function assembleStructuredScenePrompt(item, {
     }
     let prompt = '';
     if (isTagStyle) {
-        const tags = [camera, ...subjects.flatMap((sub) => [sub.position, sub.visual, sub.outfit ? (/^nude\b/i.test(sub.outfit) ? sub.outfit : `wearing ${sub.outfit}`) : '', sub.action]), environment, lighting].filter(Boolean);
+        const tags = [camera, ...subjects.flatMap((sub) => [sub.position, sub.visual, sub.outfit ? formatSubjectOutfitClause(sub.outfit, { isTagStyle: true }) : '', sub.action]), environment, lighting].filter(Boolean);
         prompt = tags.join(', ');
     } else {
         const n = subjects.length;
@@ -1044,7 +1056,7 @@ export function assembleStructuredScenePrompt(item, {
             const bits = [];
             if (sub.position) bits.push(sub.position);
             if (sub.visual) bits.push(sub.visual);
-            if (sub.outfit) bits.push(/^nude\b/i.test(sub.outfit) ? 'nude' : `wearing ${sub.outfit}`);
+            if (sub.outfit) bits.push(formatSubjectOutfitClause(sub.outfit));
             if (sub.action) bits.push(sub.action);
             if (bits.length) sentences.push(`${bits.join(', ')}.`);
         }
@@ -1207,6 +1219,22 @@ export function resolveStoryItemCharacters(item, characters = [], entries = null
 /**
  * Methods mixed onto PromptStudioApp.prototype for Chat Natural Inline Illustrations.
  */
+function wantsAutoIllust(cfg) {
+    if (!cfg) return false;
+    if (cfg.autoIllustOnReply !== undefined) return cfg.autoIllustOnReply === true;
+    return cfg.triggerMode === 'auto';
+}
+
+function wantsAutoComic(cfg) {
+    if (!cfg) return false;
+    if (cfg.autoComicOnReply !== undefined) return cfg.autoComicOnReply === true;
+    return cfg.triggerMode === 'auto_comic';
+}
+
+function wantsAnyAuto(cfg) {
+    return Boolean(cfg && cfg.enabled && (wantsAutoIllust(cfg) || wantsAutoComic(cfg)));
+}
+
 export const chatIllustrationMethods = {
     initChatIllustrationHost() {
         if (this._chatIllustBound) return;
@@ -1254,10 +1282,7 @@ export const chatIllustrationMethods = {
         };
 
 
-        const isAutoMode = () => {
-            const mode = getChatIllustrationSettings().triggerMode;
-            return mode === 'auto' || mode === 'auto_comic';
-        };
+        const isAutoMode = () => wantsAnyAuto(getChatIllustrationSettings());
         const onStableEvent = (mesId, source) => {
             if (!isAutoMode()) return;
             const mid = Number(mesId);
@@ -1283,7 +1308,7 @@ export const chatIllustrationMethods = {
             if (!elig.ok) return;
             this.decorateChatMessage(mesId);
             markAutoEligible(mesId);
-            if (cfg.triggerMode === 'auto' || cfg.triggerMode === 'auto_comic') {
+            if (wantsAnyAuto(cfg)) {
                 this.scheduleAutoIllustForMessage?.(Number(mesId), { delayMs: 900, source: typeof source === 'string' ? source : '' });
             }
         };
@@ -1363,6 +1388,23 @@ export const chatIllustrationMethods = {
         if (icon) icon.className = `fa-solid ${enabled ? 'fa-paintbrush' : 'fa-paintbrush'} cps-ci-icon`;
     },
 
+    clearChatIllustrationDom({ keepForceShow = true } = {}) {
+        if (typeof document === 'undefined') return;
+        const ctx = getSTContext();
+        const chat = ctx?.chat || [];
+        const isForcedEl = (el) => {
+            if (!keepForceShow) return false;
+            const mesEl = el?.closest?.('.mes');
+            const mid = Number(mesEl?.getAttribute?.('mesid') ?? el?.dataset?.mesId);
+            if (!Number.isInteger(mid)) return false;
+            return Boolean(chat[mid]?.extra?.cpsForceShow);
+        };
+        document.querySelectorAll('.cps-chat-illust-wrap, .cps-chat-comic-wrap, .cps-chat-illust-trigger, .cps-chat-comic-trigger, .cps-comic-quick-menu').forEach((el) => {
+            if (isForcedEl(el)) return;
+            el.remove();
+        });
+    },
+
     toggleChatIllustMaster() {
         const current = getChatIllustrationSettings().enabled;
         const next = saveChatIllustrationSettings({ enabled: !current });
@@ -1371,7 +1413,7 @@ export const chatIllustrationMethods = {
             this.remountAllChatIllustrations();
             toast('已开启聊天自然插图。', 'success');
         } else {
-            this.clearAllChatIllustrationDom();
+            this.clearChatIllustrationDom({ keepForceShow: true });
             toast('已关闭聊天自然插图（静默模式）。', 'info');
         }
         if (this.uiState?.().activeTab === 'settings') this.renderSettings?.();
@@ -1860,8 +1902,7 @@ export const chatIllustrationMethods = {
      */
     scheduleAutoIllustForMessage(mesId, { delayMs = 900, source = '' } = {}) {
         const cfg = getChatIllustrationSettings();
-        if (!cfg.enabled) return;
-        if (cfg.triggerMode !== 'auto' && cfg.triggerMode !== 'auto_comic') return;
+        if (!wantsAnyAuto(cfg)) return;
         if (String(source || '').toLowerCase() === 'extension') return;
         if (!this._autoIllustTimers) this._autoIllustTimers = new Map();
         const key = String(mesId);
@@ -1895,7 +1936,7 @@ export const chatIllustrationMethods = {
         const run = async () => {
             this._autoIllustTimers.delete(key);
             const latestCfg = getChatIllustrationSettings();
-            if (!latestCfg.enabled || (latestCfg.triggerMode !== 'auto' && latestCfg.triggerMode !== 'auto_comic')) return;
+            if (!wantsAnyAuto(latestCfg)) return;
             const ctx = getSTContext();
             const msg = ctx?.chat?.[Number(mesId)];
             if (!msg || msg.is_user) return;
@@ -1908,30 +1949,39 @@ export const chatIllustrationMethods = {
             const swipeId = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
             const sig = computeStoryFingerprint(elig.cleanText);
             const extra = msg.extra || {};
+            const curLen = elig.cleanText.replace(/\s+/g, '').length;
+            const isDoneFor = (doneSwipeRaw, doneSigRaw) => {
+                const doneSwipe = Number(doneSwipeRaw);
+                const doneSig = String(doneSigRaw || '');
+                if (!Number.isInteger(doneSwipe) || doneSwipe !== swipeId) return false;
+                if (!doneSig || doneSig === sig) return true;
+                const doneLen = Number(String(doneSig).split(':')[0]) || 0;
+                return curLen - doneLen < 60;
+            };
+            const wantIll = latestCfg.autoIllustOnReply !== undefined ? latestCfg.autoIllustOnReply === true : latestCfg.triggerMode === 'auto';
+            const wantComic = latestCfg.autoComicOnReply !== undefined ? latestCfg.autoComicOnReply === true : latestCfg.triggerMode === 'auto_comic';
             const hasImgSuccess = Array.isArray(extra.cpsImages)
                 && extra.cpsImages.some((x) => x && Number(x.swipeId) === swipeId && !x.loading && x.historyId);
-            // R8.2: auto_comic must skip when a ready comic already exists for this swipe (not only when images exist).
             const hasComicSuccess = Array.isArray(extra.cpsComics)
                 && extra.cpsComics.some((c) => c && Number(c.swipeId) === swipeId && !c.loading && String(c.status || '') !== 'error');
-            const hasSuccess = latestCfg.triggerMode === 'auto_comic' ? hasComicSuccess : hasImgSuccess;
-            if (hasSuccess) return;
-            const doneSwipe = Number(extra.cpsAutoDoneSwipe);
-            const doneSig = String(extra.cpsAutoDoneSig || '');
-            if (Number.isInteger(doneSwipe) && doneSwipe === swipeId) {
-                if (!doneSig || doneSig === sig) return;
-                const doneLen = Number(String(doneSig).split(':')[0]) || 0;
-                const curLen = elig.cleanText.replace(/\s+/g, '').length;
-                if (curLen - doneLen < 60) return;
-            }
-            try {
-                if (latestCfg.triggerMode === 'auto_comic') {
-                    await this.triggerComicForMessage?.(Number(mesId), { auto: true, autoSig: sig });
-                } else {
-                    await this.triggerChatIllustrationForMessage(Number(mesId), { auto: true, autoSig: sig });
+            const needIll = wantIll && !hasImgSuccess && !isDoneFor(extra.cpsAutoDoneSwipe, extra.cpsAutoDoneSig);
+            const needComic = wantComic && !hasComicSuccess && !isDoneFor(extra.cpsAutoComicDoneSwipe, extra.cpsAutoComicDoneSig);
+            if (!needIll && !needComic) return;
+            if (needIll) {
+                try {
+                    await this.triggerChatIllustrationForMessage?.(Number(mesId), { auto: true, autoSig: sig });
+                } catch (error) {
+                    console.warn('[CPS] auto illustration failed:', error);
+                    try { toast(`自动插图生成失败：${String(error?.message || error).slice(0, 80)}`, 'warning'); } catch { /* ignore */ }
                 }
-            } catch (error) {
-                console.warn('[CPS] auto schedule failed:', error);
-                try { toast(`自动插图生成失败：${String(error?.message || error).slice(0, 80)}`, 'warning'); } catch { /* ignore */ }
+            }
+            if (needComic) {
+                try {
+                    await this.triggerComicForMessage?.(Number(mesId), { auto: true, autoSig: sig });
+                } catch (error) {
+                    console.warn('[CPS] auto comic failed:', error);
+                    try { toast(`自动漫画生成失败：${String(error?.message || error).slice(0, 80)}`, 'warning'); } catch { /* ignore */ }
+                }
             }
         };
         this._autoIllustTimers.set(key, setTimeout(run, Math.max(0, Number(delayMs) || 900)));
@@ -2274,6 +2324,13 @@ export const chatIllustrationMethods = {
 
     chatIllustrationSettingsSectionHtml() {
         const cfg = getChatIllustrationSettings();
+        const customPromptMap = getSettings?.()?.customPrompts || {};
+        const effectiveSystemPrompt = String(customPromptMap['chatIllustration:system'] || '').trim()
+            || COMFY_PROMPT_DEFAULTS['chatIllustration:system']
+            || DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT;
+        const effectiveUserPrompt = String(customPromptMap['chatIllustration:user'] || '').trim()
+            || COMFY_PROMPT_DEFAULTS['chatIllustration:user']
+            || DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT;
         const varChips = CHAT_ILLUST_TEMPLATE_VARS.map((v) => `<button type="button" class="cps-token-chip" data-action="ci-insert-var" data-var="${htmlValue(v.token)}" title="点击插入变量">${htmlValue(v.token)} <b>${htmlValue(v.label)}</b></button>`).join('');
         return this.settingsSection('chat-illustration', '聊天自然插图与多宫格漫画', '在酒馆 AI 回复中自然嵌入插图与多宫格剧情漫画；关闭时零 DOM 改动、零 AI 请求；绝不污染 chat.mes 上下文。', `
             <div class="cps-trigger-row">
@@ -2287,13 +2344,11 @@ export const chatIllustrationMethods = {
                 </div>
             </div>
             <div class="cps-settings-grid cps-settings-grid-3">
-                <div class="cps-field">
-                    <label for="cps-ci-trigger">触发时机</label>
-                    <select id="cps-ci-trigger" class="cps-input cps-select" data-ci-bind="triggerMode">
-                        <option value="manual" ${cfg.triggerMode === 'manual' ? 'selected' : ''}>手动点击楼层画笔/漫画图标</option>
-                        <option value="auto" ${cfg.triggerMode === 'auto' ? 'selected' : ''}>AI 回复完成后自动生成正文插图</option>
-                        <option value="auto_comic" ${cfg.triggerMode === 'auto_comic' ? 'selected' : ''}>AI 回复完成后自动生成多宫格漫画</option>
-                    </select>
+                <div class="cps-field cps-field-note">
+                    <label>自动生成开关</label>
+                    <label class="cps-check"><input type="checkbox" data-ci-bind="autoIllustOnReply" ${wantsAutoIllust(cfg) ? 'checked' : ''}><span>随正文自动生成插图</span></label>
+                    <label class="cps-check"><input type="checkbox" data-ci-bind="autoComicOnReply" ${wantsAutoComic(cfg) ? 'checked' : ''}><span>随正文自动生成多宫格漫画</span></label>
+                    <span class="cps-meta">两项可独立开启；全关即仅手动点击楼层画笔/漫画图标触发。</span>
                 </div>
                 <div class="cps-field">
                     <label for="cps-ci-layout">排版位置</label>
@@ -2354,7 +2409,9 @@ export const chatIllustrationMethods = {
                         <option value="single" ${cfg.comicRenderMode === 'single' ? 'selected' : ''}>模式 B：单图极速分页 + Canvas 气泡叠加</option>
                         <option value="native" ${cfg.comicRenderMode === 'native' ? 'selected' : ''}>模式 C：MOSS 原生连贯漫画（自带中文对白与拟声词）</option>
                     </select>
-                </div>                </div>
+                </div>
+            </div>
+            <div class="cps-settings-grid cps-settings-grid-3">
                 <div class="cps-field">
                     <label for="cps-ci-comic-aspect-strategy">逐格尺寸策略</label>
                     <select id="cps-ci-comic-aspect-strategy" class="cps-input cps-select" data-ci-bind="comicAspectStrategy">
@@ -2388,11 +2445,11 @@ export const chatIllustrationMethods = {
             </div>
             <div class="cps-field">
                 <label for="cps-ci-sys">分镜 System 提示词</label>
-                <textarea id="cps-ci-sys" class="cps-input cps-textarea-sm" rows="4" data-ci-bind="systemPrompt">${htmlValue(cfg.systemPrompt)}</textarea>
+                <textarea id="cps-ci-sys" class="cps-input cps-textarea-sm" rows="4" data-ci-bind="systemPrompt">${htmlValue(effectiveSystemPrompt)}</textarea>
             </div>
             <div class="cps-field">
                 <label for="cps-ci-user">分镜 User 提示词</label>
-                <textarea id="cps-ci-user" class="cps-input cps-textarea-sm" rows="4" data-ci-bind="userPrompt">${htmlValue(cfg.userPrompt)}</textarea>
+                <textarea id="cps-ci-user" class="cps-input cps-textarea-sm" rows="4" data-ci-bind="userPrompt">${htmlValue(effectiveUserPrompt)}</textarea>
             </div>
             <div class="cps-form-actions cps-form-actions-left">
                 <button type="button" class="cps-btn cps-btn-primary cps-btn-sm" data-action="ci-dry-run"><i class="fa-solid fa-flask"></i>拿最新消息试跑分镜</button>
@@ -2406,6 +2463,8 @@ export const chatIllustrationMethods = {
             systemPrompt: DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT,
             userPrompt: DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT,
         });
+        try { resetComfyPrompt('chatIllustration:system'); resetComfyPrompt('chatIllustration:user'); } catch { /* ignore */ }
+        this.refreshPromptHubCardSummaries?.();
         this.renderSettings?.();
         toast('已恢复聊天自然插图内置默认分镜提示词。', 'success');
     },

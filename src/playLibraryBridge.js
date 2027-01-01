@@ -241,7 +241,7 @@ export async function translatePlayToPrompt(play = {}, targetStyle = 'moss', { h
         temperature: 0.3,
         maxTokens: 800,
         taskName: `转译玩法：${name}`,
-        featureKey: 'stylePolishSplit',
+        featureKey: 'playLibraryTranslate',
         hooks,
     });
     const parsed = parsePlayTranslateResponse(raw);

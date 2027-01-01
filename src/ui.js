@@ -163,6 +163,7 @@ import {
     runUpscaleDetailer,
     openVlmImageBuilderModal,
     renderRpFloatWindow,
+    removeRpFloatWindow,
     buildPromptXRayHtml,
 } from './v25Features.js';
 import {
@@ -383,6 +384,7 @@ import { chatIllustrationMethods } from './chatIllustration.js';
 import { aiAssistantMethods } from './ui/aiAssistant.js';
 import { dbAssetSyncMethods } from './dbAssetSync.js';
 import { promptHubModalMethods } from './ui/promptHubModal.js';
+import { setComfyPrompt } from './promptHub.js';
 import { comicMethods } from './ui/comic.js';
 import { playLibraryMethods } from './playLibraryBridge.js';
 import { DEFAULT_CHAT_ILLUSTRATION_SYSTEM_PROMPT, DEFAULT_CHAT_ILLUSTRATION_USER_PROMPT } from './defaultData.js';
@@ -951,6 +953,7 @@ export class PromptStudioApp {
         }
         this.unbindStCardEvents = null;
         this.destroyChatIllustrationHost?.();
+        try { this.removeRpFloatWindow?.(); } catch { /* ignore */ }
         this.destroyAiAssistantDrawer?.();
         this.destroyDbAssetSync?.();
         if (this.onDocumentPointerDown) document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
@@ -2712,7 +2715,14 @@ export class PromptStudioApp {
         if (target.matches?.('[data-ci-bind]')) {
             if (target.type === 'checkbox' || target.tagName === 'SELECT') return;
             const key = target.dataset.ciBind;
-            if (key) saveChatIllustrationSettings({ [key]: target.value });
+            if (key) {
+                saveChatIllustrationSettings({ [key]: target.value });
+                if (key === 'systemPrompt' || key === 'userPrompt') {
+                    const promptKey = key === 'systemPrompt' ? 'chatIllustration:system' : 'chatIllustration:user';
+                    try { setComfyPrompt(promptKey, String(target.value || '')); } catch { /* ignore */ }
+                    this.refreshPromptHubCardSummaries?.();
+                }
+            }
             return;
         }
         if (target.matches?.('[data-bind]')) {
@@ -2797,11 +2807,17 @@ export class PromptStudioApp {
             if (key) {
                 const val = target.type === 'checkbox' ? Boolean(target.checked) : target.value;
                 saveChatIllustrationSettings({ [key]: val });
+                if (key === 'systemPrompt' || key === 'userPrompt') {
+                    const promptKey = key === 'systemPrompt' ? 'chatIllustration:system' : 'chatIllustration:user';
+                    try { setComfyPrompt(promptKey, String(val || '')); } catch { /* ignore */ }
+                    this.refreshPromptHubCardSummaries?.();
+                }
                 this.updateChatIllustHeaderToggle?.();
                 if (key === 'countMode') {
                     this.renderSettings({ preserveScroll: true });
                 } else if (key === 'enabled') {
                     if (val) this.remountAllChatIllustrations?.();
+                    else this.clearChatIllustrationDom?.({ keepForceShow: true });
                     this.renderSettings({ preserveScroll: true });
                 }
             }
@@ -7503,6 +7519,7 @@ Object.assign(
     promptHubModalMethods,
     {
         renderRpFloatWindow() { return renderRpFloatWindow(this); },
+        removeRpFloatWindow() { return removeRpFloatWindow(); },
         openInpaintModal(imageItem) { return openInpaintModal(this, imageItem); },
         hasUpscaleDetailerConfigured() { return hasUpscaleDetailerConfigured(this); },
         runUpscaleDetailer(imageItem) { return runUpscaleDetailer(this, imageItem); },

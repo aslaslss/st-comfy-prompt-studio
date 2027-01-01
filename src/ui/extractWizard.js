@@ -203,7 +203,7 @@ export const extractWizardMethods = {
                 advancedOpen: false,
                 systemPromptOverride: '',
                 jailbreakEnabled: prefs.jailbreakEnabled !== false,
-                jailbreakPresetId: ['standard_nsfw', 'strong_override', 'custom'].includes(prefs.jailbreakPresetId) ? prefs.jailbreakPresetId : 'standard_nsfw',
+                jailbreakPresetId: ['global', 'standard_nsfw', 'strong_override', 'custom'].includes(prefs.jailbreakPresetId) ? prefs.jailbreakPresetId : 'global',
                 jailbreakCustomPrompt: String(prefs.jailbreakCustomPrompt ?? ''),
                 sendGeminiSafetyNone: prefs.sendGeminiSafetyNone !== false,
                 jailbreakEditorOpen: false,
@@ -531,7 +531,7 @@ export const extractWizardMethods = {
             manualBatches: Number.isFinite(Number(state.manualBatches)) ? Math.max(0, Math.min(25, Math.round(Number(state.manualBatches)))) : 0,
             manualTagLimit: Number.isFinite(Number(state.manualTagLimit)) ? Number(state.manualTagLimit) : 0,
             jailbreakEnabled: state.jailbreakEnabled !== false,
-            jailbreakPresetId: ['standard_nsfw', 'strong_override', 'custom'].includes(state.jailbreakPresetId) ? state.jailbreakPresetId : 'standard_nsfw',
+            jailbreakPresetId: ['global', 'standard_nsfw', 'strong_override', 'custom'].includes(state.jailbreakPresetId) ? state.jailbreakPresetId : 'global',
             jailbreakCustomPrompt: String(state.jailbreakCustomPrompt ?? ''),
             sendGeminiSafetyNone: state.sendGeminiSafetyNone !== false,
             dedupSwitches: normalizeDedupSwitches(state.dedupSwitches),
@@ -1234,8 +1234,8 @@ export const extractWizardMethods = {
 
     formatExtractErrorMessage(state, error) {
         let message = error?.message || String(error);
-        if (error?.code === 'safety-blocked' && state?.jailbreakEnabled !== false && (state?.jailbreakPresetId || 'standard_nsfw') === 'standard_nsfw') {
-            const hint = '建议：切换到「多轮预填破限（专治 Gemini 空回）」或减小单批词池后重试。';
+        if (error?.code === 'safety-blocked' && state?.jailbreakEnabled !== false && (state?.jailbreakPresetId || 'global') === 'standard_nsfw') {
+            const hint = '建议：切换到「内置 B · 多轮 Prefill 结构锁」或减小单批词池后重试。';
             if (!message.includes(hint)) message += ` ${hint}`;
         }
         return message;
@@ -1529,14 +1529,14 @@ export const extractWizardMethods = {
                     <div class="cps-extract-prompt-entry-head cps-jailbreak-head">
                         <span class="cps-extract-prompt-entry-title">
                             <label class="cps-check cps-check-compact cps-jailbreak-switch"><input type="checkbox" data-xcheck="jailbreak-enabled" ${state.jailbreakEnabled !== false ? 'checked' : ''}><span><i class="fa-solid fa-unlock-keyhole" aria-hidden="true"></i><b>内置破限模块与提示词</b></span></label>
-                            <select class="cps-input cps-select cps-select-sm cps-jailbreak-select" data-xfield="jailbreak-preset" aria-label="破限模板">${EXTRACT_JAILBREAK_PRESETS.map((p) => `<option value="${htmlValue(p.id)}" ${(state.jailbreakPresetId || 'standard_nsfw') === p.id ? 'selected' : ''}>${htmlValue(p.label)}</option>`).join('')}</select>
+                            <select class="cps-input cps-select cps-select-sm cps-jailbreak-select" data-xfield="jailbreak-preset" aria-label="破限模板">${EXTRACT_JAILBREAK_PRESETS.map((p) => `<option value="${htmlValue(p.id)}" ${(state.jailbreakPresetId || 'global') === p.id ? 'selected' : ''}>${htmlValue(p.label)}</option>`).join('')}</select>
                             <label class="cps-check cps-check-compact" title="向兼容代理请求体附带 Gemini safety_settings 全 BLOCK_NONE；若代理报 400 自动剥离重发"><input type="checkbox" data-xcheck="jailbreak-safety-none" ${state.sendGeminiSafetyNone !== false ? 'checked' : ''}><span>附带 Gemini BLOCK_NONE</span></label>
                         </span>
                         <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="jailbreak-toggle-editor" aria-expanded="${state.jailbreakEditorOpen ? 'true' : 'false'}">${state.jailbreakEditorOpen ? '收起破限词' : '展开编辑破限词'}</button>
                     </div>
                     ${state.jailbreakEditorOpen ? `<div class="cps-extract-prompt-wrap" id="cps-extract-jailbreak-wrap">
                         <div class="cps-extract-prompt-head"><span class="cps-meta">开启后会前置注入系统提示词，并在用户提示词末尾附带 \`{\` 输出锚点，防止 NSFW 提取被拒答或空回。</span><button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-xaction="jailbreak-reset-prompt"><i class="fa-solid fa-rotate-left"></i>恢复内置默认</button></div>
-                        <textarea id="cps-x-jailbreak" class="cps-input cps-code-editor" rows="5" spellcheck="false" data-xfield="jailbreak-custom" placeholder="在此编辑自定义破限提示词…">${htmlValue(state.jailbreakPresetId === 'custom' ? (state.jailbreakCustomPrompt || '') : resolveExtractJailbreakPrompt({ jailbreakEnabled: true, jailbreakPresetId: state.jailbreakPresetId || 'standard_nsfw', jailbreakCustomPrompt: state.jailbreakCustomPrompt || '' }))}</textarea>
+                        <textarea id="cps-x-jailbreak" class="cps-input cps-code-editor" rows="5" spellcheck="false" data-xfield="jailbreak-custom" placeholder="在此编辑自定义破限提示词…">${htmlValue(state.jailbreakPresetId === 'custom' ? (state.jailbreakCustomPrompt || '') : resolveExtractJailbreakPrompt({ jailbreakEnabled: true, jailbreakPresetId: state.jailbreakPresetId || 'global', jailbreakCustomPrompt: state.jailbreakCustomPrompt || '' }))}</textarea>
                     </div>` : ''}
                 </div>
                 <div class="cps-extract-prompt-entry" id="cps-extract-prompt-entry">
@@ -2003,7 +2003,7 @@ export const extractWizardMethods = {
         }
         if (path === 'jailbreak-preset') {
             if (!state) return;
-            const val = ['standard_nsfw', 'strong_override', 'custom'].includes(target.value) ? target.value : 'standard_nsfw';
+            const val = ['global', 'standard_nsfw', 'strong_override', 'custom'].includes(target.value) ? target.value : 'global';
             state.jailbreakPresetId = val;
             if (val !== 'custom') {
                 const preset = EXTRACT_JAILBREAK_PRESETS.find((p) => p.id === val) || EXTRACT_JAILBREAK_PRESETS[0];
@@ -3120,7 +3120,7 @@ export const extractWizardMethods = {
             return;
         }
         if (action === 'jailbreak-reset-prompt') {
-            const preset = EXTRACT_JAILBREAK_PRESETS.find((p) => p.id === (state.jailbreakPresetId || 'standard_nsfw')) || EXTRACT_JAILBREAK_PRESETS[0];
+            const preset = EXTRACT_JAILBREAK_PRESETS.find((p) => p.id === (state.jailbreakPresetId || 'global')) || EXTRACT_JAILBREAK_PRESETS[0];
             state.jailbreakCustomPrompt = preset.id === 'custom' ? '' : preset.prompt;
             this.persistExtractPrefs(state);
             this.renderExtractConfig(state);
@@ -3312,7 +3312,7 @@ export const extractWizardMethods = {
                         systemPrompt: rawSystemPrompt,
                         userPrompt: rawUserPrompt,
                         jailbreakEnabled: state.jailbreakEnabled !== false,
-                        jailbreakPresetId: state.jailbreakPresetId || 'standard_nsfw',
+                        jailbreakPresetId: state.jailbreakPresetId || 'global',
                         jailbreakCustomPrompt: state.jailbreakCustomPrompt || '',
                     });
                     try {
@@ -3326,6 +3326,7 @@ export const extractWizardMethods = {
                             sendSafetySettings: Boolean(state.sendGeminiSafetyNone !== false),
                             taskName: totalBatches > 1 ? `批量提取预设（第 ${b}/${totalBatches} 批）` : '智能提取预设',
                             featureKey: 'extractWardrobe',
+                            skipGlobalFraming: !(state.jailbreakEnabled !== false && (state.jailbreakPresetId || 'global') === 'global'),
                             responseLength: 2000,
                             quietName: 'Comfy Prompt Studio Extract',
                             hooks: this.extractAiHooks(state),
@@ -3418,7 +3419,7 @@ export const extractWizardMethods = {
                     systemPrompt: rawSystemPrompt,
                     userPrompt: rawUserPrompt,
                     jailbreakEnabled: state.jailbreakEnabled !== false,
-                    jailbreakPresetId: state.jailbreakPresetId || 'standard_nsfw',
+                    jailbreakPresetId: state.jailbreakPresetId || 'global',
                     jailbreakCustomPrompt: state.jailbreakCustomPrompt || '',
                 });
                 const raw = await requestAiCompletion({
@@ -3431,6 +3432,7 @@ export const extractWizardMethods = {
                     sendSafetySettings: Boolean(state.sendGeminiSafetyNone !== false),
                     taskName: '智能提取预设',
                     featureKey: 'extractWardrobe',
+                    skipGlobalFraming: !(state.jailbreakEnabled !== false && (state.jailbreakPresetId || 'global') === 'global'),
                     responseLength: 1800,
                     quietName: 'Comfy Prompt Studio Extract',
                     hooks: this.extractAiHooks(state),
@@ -3759,7 +3761,7 @@ export const extractWizardMethods = {
                     systemPrompt: rawSystemPrompt,
                     userPrompt: rawUserPrompt,
                     jailbreakEnabled: state.jailbreakEnabled !== false,
-                    jailbreakPresetId: state.jailbreakPresetId || 'standard_nsfw',
+                    jailbreakPresetId: state.jailbreakPresetId || 'global',
                     jailbreakCustomPrompt: state.jailbreakCustomPrompt || '',
                 });
                 try {
@@ -3773,6 +3775,7 @@ export const extractWizardMethods = {
                         sendSafetySettings: Boolean(state.sendGeminiSafetyNone !== false),
                         taskName: `重试第 ${entry.batch}/${totalBatches} 批`,
                         featureKey: 'extractWardrobe',
+                        skipGlobalFraming: !(state.jailbreakEnabled !== false && (state.jailbreakPresetId || 'global') === 'global'),
                         responseLength: 2000,
                         quietName: 'Comfy Prompt Studio Retry Batch',
                         hooks: this.extractAiHooks(state),
@@ -4092,7 +4095,7 @@ export const extractWizardMethods = {
                 systemPrompt: rawSystemPrompt,
                 userPrompt: rawUserPrompt,
                 jailbreakEnabled: state.jailbreakEnabled !== false,
-                jailbreakPresetId: state.jailbreakPresetId || 'standard_nsfw',
+                jailbreakPresetId: state.jailbreakPresetId || 'global',
                 jailbreakCustomPrompt: state.jailbreakCustomPrompt || '',
             });
             const raw = await requestAiCompletion({
@@ -4105,6 +4108,7 @@ export const extractWizardMethods = {
                 sendSafetySettings: Boolean(state.sendGeminiSafetyNone !== false),
                 taskName: '仅重生成重复项',
                 featureKey: 'extractWardrobe',
+                skipGlobalFraming: !(state.jailbreakEnabled !== false && (state.jailbreakPresetId || 'global') === 'global'),
                 responseLength: 1800,
                 quietName: 'Comfy Prompt Studio Regen Dups',
                 hooks: this.extractAiHooks(state),
