@@ -40,7 +40,7 @@ import { setComfyPrompt, resetComfyPrompt } from './promptHub.js';
 import { extractJsonObject } from './extractPrompts.js';
 import { composeDirectorPrompt, applySoloShield } from './directorEngine.js';
 import { collectAtEntries, expandAtKeywords, enforceBilingualAliases } from './atKeywordEngine.js';
-import { normalizeCharacter, outfitPromptText, composeCharacterVisualPrompt, isFaceCloseupPromptText } from './wardrobe.js';
+import { normalizeCharacter, outfitPromptText, composeCharacterVisualPrompt, isFaceCloseupPromptText, detectShotFraming } from './wardrobe.js';
 import { saveCharacter, getHistoryById } from './db.js';
 import { bindUnifiedImageGestures, openUnifiedLightbox } from './imageActions.js';
 import { toast, openModal } from './uiKit.js';
@@ -453,7 +453,7 @@ export function assembleComicPanelPrompt(panel, {
         prompt = prompt ? `${prompt}, ${forbid}` : forbid;
     }
     const rawSlotPrompt = buildComicRawSlotPrompt(panel, characters, outfits);
-    return { prompt, rawSlotPrompt, characterIds: built.characterIds, outfitIds: built.outfitIds };
+    return { prompt, rawSlotPrompt, characterIds: built.characterIds, outfitIds: built.outfitIds, framing: built.framing || 'full' };
 }
 
 function buildComicPageCorePrompt(panels = [], {
@@ -566,7 +566,9 @@ function buildComicPageCorePrompt(panels = [], {
         }
         // R8.2: never repeat full ~80-word appearance per panel; bind concise visual referent + camera/position/outfit/action/environment; no "Setting:" colon header.
         // R8.4.2: pure spatial panel anchor (zero panel numbers / Chinese beat stamps — mode C would otherwise paint them into corners).
-        const fields = [camera, ...clauses, environment, lightingMood, textBit].filter(Boolean);
+        const fields = manualRawPrompt
+            ? [...clauses, textBit].filter(Boolean)
+            : [camera, ...clauses, environment, lightingMood, textBit].filter(Boolean);
         const slotLabel = n === 1
             ? 'full-page panel'
             : n === 2
@@ -804,7 +806,7 @@ export function normalizeStoryAspect(raw) {
 }
 
 /** R8.5: compact staging reference block matched from local pose/scene presets + play library (dedupe selected plays, max 3). */
-export function matchLocalStagingReferences(storyText, { posePresets = [], scenePresets = [], style = 'moss', maxTotal = 3 } = {}) {
+export function matchLocalStagingReferences(storyText, { posePresets = [], scenePresets = [], style = 'moss', maxTotal = 3, excludeSelectedPlays = false } = {}) {
     const text = String(storyText || '');
     if (!text.trim()) return '';
     const refs = [];
@@ -833,12 +835,14 @@ export function matchLocalStagingReferences(storyText, { posePresets = [], scene
     scan(posePresets);
     scan(scenePresets);
     let selectedNames = [];
-    try { selectedNames = (getSelectedStatusbarPlays() || []).map((x) => String(x?.name || '').trim()).filter(Boolean); } catch { selectedNames = []; }
+    if (excludeSelectedPlays) {
+        try { selectedNames = (getSelectedStatusbarPlays() || []).map((x) => String(x?.name || '').trim()).filter(Boolean); } catch { selectedNames = []; }
+    }
     let playRefs = [];
     try { playRefs = matchPlayLibraryByText(text, { limit: 2, style }) || []; } catch { playRefs = []; }
     for (const ref of playRefs) {
         const nm = String(ref || '').split(':')[0].trim();
-        if (selectedNames.includes(nm)) continue;
+        if (excludeSelectedPlays && selectedNames.includes(nm)) continue;
         add(ref, ref);
     }
     const list = refs.slice(0, Math.max(0, Number(maxTotal) || 3));
@@ -920,14 +924,15 @@ export function assembleStoryboardItemPrompt(item, {
     const charById = new Map((characters || []).map((c) => [String(c.id), c]));
     const outfitById = new Map((outfits || []).map((o) => [String(o.id), o]));
 
-    const includeBody = includeBodyOverride === false
-        ? false
-        : !isFaceCloseupPromptText(`${String(item?.scenePrompt || '')} ${String(item?.camera || '')}`);
+    // R8.6: 5-state framing-aware cropping (lower_body / face_closeup / from_behind / upper_body / full).
+    const firstSubjectPos = String(item?.subjects?.[0]?.position || '');
+    const framing = detectShotFraming(`${String(item?.camera || '')} ${String(item?.scenePrompt || '')} ${firstSubjectPos}`);
+    const includeBody = includeBodyOverride === false ? false : framing !== 'face_closeup';
 
     // R8 2.2: structured subjects[] path (per-character binding, MOSS prose; backward-compatible flat items fall through).
     if (Array.isArray(item?.subjects) && item.subjects.length) {
-        const structured = assembleStructuredScenePrompt(item, { characters, outfits, customKeywords, currentCardKey, style, soloLock, includeBody, contextText });
-        if (structured.prompt) return { prompt: structured.prompt, characterIds: structured.characterIds, outfitIds: structured.outfitIds };
+        const structured = assembleStructuredScenePrompt(item, { characters, outfits, customKeywords, currentCardKey, style, soloLock, includeBody, contextText, framing });
+        if (structured.prompt) return { prompt: structured.prompt, characterIds: structured.characterIds, outfitIds: structured.outfitIds, framing };
     }
 
     // 1-2. 多键容错匹配 + 正文/场景裸人名自动补全（同时处理 matchedCharacterIds / characterMentions / scene 内 @名与裸名 / 主角）。
@@ -955,7 +960,7 @@ export function assembleStoryboardItemPrompt(item, {
     const matchedCharIds = new Set(resolved.ordered.map((c) => String(c.id)));
     const appearanceParts = [];
     for (const c of resolved.ordered) {
-        const visual = composeCharacterVisualPrompt(c, { includeBody });
+        const visual = composeCharacterVisualPrompt(c, { includeBody, framing });
         if (visual) appearanceParts.push(visual);
     }
 
@@ -977,6 +982,7 @@ export function assembleStoryboardItemPrompt(item, {
         prompt: composed,
         characterIds: [...matchedCharIds],
         outfitIds: matchedOutfitIds,
+        framing,
     };
 }
 
@@ -1132,6 +1138,7 @@ export function assembleStructuredScenePrompt(item, {
     soloLock = false,
     includeBody = true,
     contextText = '',
+    framing = 'auto',
 } = {}) {
     const entries = collectAtEntries({ characters, outfits, customKeywords, currentCardKey });
     const lookup = (raw) => {
@@ -1155,6 +1162,10 @@ export function assembleStructuredScenePrompt(item, {
     const rawSubjects = Array.isArray(item?.subjects) ? item.subjects : [];
     const rawEnvironment = cleanEn(expandAtKeywords(String(item?.environment || ''), entries, { enabled: true }).text);
     const camera = cleanEn(item?.camera || '');
+    const effFraming = framing && framing !== 'auto'
+        ? framing
+        : detectShotFraming(`${String(item?.camera || '')} ${String(item?.scenePrompt || '')} ${String(rawSubjects[0]?.position || '')}`);
+    const effIncludeBody = includeBody !== false && effFraming !== 'face_closeup';
     const isIndoorScene = INDOOR_SCENE_RE.test(`${rawEnvironment} ${camera} ${rawSubjects.map((s) => String(s?.action || '')).join(' ')}`);
     const allowRainScene = RAIN_MENTION_RE.test(String(contextText || ''));
     const environment = sanitizeStorySceneText(rawEnvironment, { indoor: isIndoorScene, allowRain: allowRainScene });
@@ -1173,7 +1184,7 @@ export function assembleStructuredScenePrompt(item, {
             visual = protagonistForegroundPhrase(sub, contextText);
         } else if (char && lockedEn) {
             matchedCharIds.add(String(char.id));
-            visual = composeCharacterVisualPrompt(char, { includeBody });
+            visual = composeCharacterVisualPrompt(char, { includeBody: effIncludeBody, framing: effFraming });
         } else {
             if (char) matchedCharIds.add(String(char.id));
             visual = cleanEn(sub.appearanceFallback);
@@ -1226,7 +1237,7 @@ export function assembleStructuredScenePrompt(item, {
         prompt = applySoloShield(prompt, { enabled: true, style, characterCount: matchedCharIds.size });
     }
     prompt = cleanupFinalPromptText(prompt);
-    return { prompt, characterIds: [...matchedCharIds], outfitIds: matchedOutfitIds, structured: true };
+    return { prompt, characterIds: [...matchedCharIds], outfitIds: matchedOutfitIds, structured: true, framing: effFraming };
 }
 
 export function computeStoryFingerprint(text) {
@@ -1917,12 +1928,18 @@ export const chatIllustrationMethods = {
         if (!msg) return;
         msg.extra = msg.extra || {};
         msg.extra.cpsImages = Array.isArray(msg.extra.cpsImages) ? msg.extra.cpsImages : [];
+        const inheritedSwipe = oldItem.swipeId !== undefined && oldItem.swipeId !== null && Number.isInteger(Number(oldItem.swipeId))
+            ? Number(oldItem.swipeId)
+            : (Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0);
         const newEntry = {
             id: replaceInPlace ? oldItem.id : makeId('ci'),
             historyId: res?.historyId || res?.record?.id || '',
             diskPath: res?.diskPath || res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || '',
             title: oldItem.title || '场景插画',
             anchorParagraph: oldItem.anchorParagraph ?? 0,
+            aspect: oldItem.aspect || '',
+            directorNote: oldItem.directorNote || '',
+            swipeId: inheritedSwipe,
             positive: prompt || res?.positive || oldItem.positive || '',
             rawPrompt: rawPrompt || oldItem.rawPrompt || oldItem.positive || '',
             seed: res?.seed ?? -1,
@@ -2014,6 +2031,7 @@ export const chatIllustrationMethods = {
                 scenePresets: this.scenePresets || [],
                 style,
                 maxTotal: 3,
+                excludeSelectedPlays: cfg.referenceSelectedPlays === true,
             });
             if (stagingRefs) userPrompt = `${userPrompt}\n\n${stagingRefs}`;
         }
@@ -2351,6 +2369,7 @@ export const chatIllustrationMethods = {
                     anchorParagraph: entry.item.anchorParagraph ?? 0,
                     aspect: entry.item.aspect || '',
                     directorNote: entry.item.directorNote || '',
+                    framing: entry.framing || 'full',
                     positive: entry.prompt,
                     rawPrompt: entry.rawPrompt || '',
                     characterIds: entry.characterIds,
@@ -2379,10 +2398,13 @@ export const chatIllustrationMethods = {
                 try {
                     const entryAspect = String(entry.item?.aspect || '').trim();
                     const aspectDims = cfg.autoAspectRatio !== false && entryAspect && PANEL_ASPECTS[entryAspect] ? PANEL_ASPECTS[entryAspect] : null;
+                    const entryFraming = String(entry.framing || 'full');
+                    const stripFacialPre = entryFraming === 'lower_body' || entryFraming === 'from_behind';
                     await this.generate?.({
                         overridePositive: entry.prompt,
                         rawPrompt: entry.rawPrompt || '',
                         ...(aspectDims ? { overrideWidth: aspectDims.w, overrideHeight: aspectDims.h } : {}),
+                        ...(stripFacialPre ? { stripFacialPreWords: true } : {}),
                         overrideProfileId: taskProfileId || undefined,
                         disableDynamicState: true,
                         source: 'chat-illustration',

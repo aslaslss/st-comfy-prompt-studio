@@ -416,6 +416,24 @@ function stripAntiTextPhrasesForNativeComic(text) {
     return out;
 }
 
+/**
+ * R8.6: strips front-facing facial-feature phrases from fixed pre prompt for lower-body / from-behind shots
+ * (request-scoped only; never mutates saved presets).
+ */
+function stripFacialFeaturePhrases(text) {
+    let out = String(text || '');
+    if (!out.trim()) return '';
+    out = out
+        .replace(/(?:,\s*)?\b(?:strikingly\s+attractive\s+)?(?:natural\s+)?facial\s+features\b/gi, '')
+        .replace(/(?:,\s*)?\b(?:beautiful|detailed|refined)\s+face\b/gi, '')
+        .replace(/\s*,\s*,+/g, ', ')
+        .replace(/\s+,/g, ',')
+        .replace(/^[,\s]+|[,\s]+$/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    return out;
+}
+
 export class PromptStudioApp {
     constructor() {
         this.root = null;
@@ -6648,6 +6666,9 @@ export class PromptStudioApp {
         if (options.allowNativeComicText === true) {
             fixedSnapshot.pre = stripAntiTextPhrasesForNativeComic(fixedSnapshot.pre);
             fixedSnapshot.post = stripAntiTextPhrasesForNativeComic(fixedSnapshot.post);
+        }
+        if (options.stripFacialPreWords === true) {
+            fixedSnapshot.pre = stripFacialFeaturePhrases(fixedSnapshot.pre);
         }
         const workflowValidation = validateWorkflowJson(workflowRecord.json);
         if (!workflowValidation.ok) throw new Error(`当前工作流不可用：${workflowValidation.error}`);

@@ -651,31 +651,144 @@ export function normalizeCharacter(raw = {}) {
 }
 
 /**
- * Unified visual prompt for a character: combines pure-face `appearance` and pure-body `body`
- * (when includeBody is true), trimming and removing duplicate comma-separated fragments.
+ * R8.6: read-only cleaner that strips legacy height/weight measurements from body text
+ * (e.g. "around 168cm and 55kg") without ever mutating IndexedDB records.
  */
-export function composeCharacterVisualPrompt(char, { includeBody = true } = {}) {
-    if (!char || typeof char !== 'object') return '';
-    const app = String(char.appearance || '').trim();
-    const body = includeBody ? String(char.body || '').trim() : '';
-    const parts = [];
-    const seen = new Set();
-    for (const piece of [app, body]) {
-        if (!piece) continue;
-        for (const seg of piece.split(',')) {
-            const s = seg.trim();
-            if (!s) continue;
-            const k = s.toLowerCase();
-            if (seen.has(k)) continue;
-            seen.add(k);
-            parts.push(s);
-        }
-    }
-    return parts.join(', ');
+export function stripLegacyBodyNumbers(text) {
+    let s = String(text || '');
+    if (!s.trim()) return '';
+    s = s
+        .replace(/\b(?:around|about|approx\.?|approximately|roughly)?\s*\d{2,3}(?:\.\d+)?\s*cm\b(?:\s*(?:and|\/|&|,)\s*\d{2,3}(?:\.\d+)?\s*kg\b)?/gi, '')
+        .replace(/\b\d{2,3}(?:\.\d+)?\s*kg\b/gi, '')
+        .replace(/\b(?:around|about)\s*(?=,|$)/gi, '')
+        .replace(/,\s*(?:and|or)\s*(?=,|$)/gi, '')
+        .replace(/\s*,\s*,+/g, ', ')
+        .replace(/\s+,/g, ',')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/^[,\s]+|[,\s]+$/g, '')
+        .trim();
+    return s;
 }
 
 export function isFaceCloseupPromptText(text = '') {
     return /(extreme close[- ]?up|close[- ]?up on face|face closeup|facial close[- ]?up|headshot|face only|portrait of (?:a|an|the) face)/i.test(String(text || ''));
+}
+
+/**
+ * R8.6: 5-state shot framing detector (lower_body > face_closeup > from_behind > upper_body > full).
+ * Uses only the shot/camera description text; never mutates any data.
+ */
+export function detectShotFraming(text = '') {
+    const s = String(text || '');
+    if (!s.trim()) return 'full';
+    const hasFullBody = /\bfull[- ]?body\b/i.test(s);
+    if (!hasFullBody && /(?:cropped\s+from\s+(?:the\s+)?(?:lower\s+)?waist\s+down|waist\s+down|lower[- ]?body(?:\s+only|\s+shot|\s+focus)?|mid[- ]?thigh\s+shot|thigh\s+focus|crotch\s+focus|pussy\s+focus|ass\s+focus|leg\s+focus|foot\s+focus|feet\s+focus|headless|head\s+out\s+of\s+frame)/i.test(s)) {
+        return 'lower_body';
+    }
+    if (isFaceCloseupPromptText(s)) return 'face_closeup';
+    if (/(?:from\s+behind|back\s+view|rear\s+view|seen\s+from\s+behind)/i.test(s) && !/looking\s+back|over\s+(?:her|his)\s+shoulder/i.test(s)) {
+        return 'from_behind';
+    }
+    if (/(?:upper[- ]?body|bust\s+shot|chest[- ]?up|medium\s+close[- ]?up|waist[- ]?up|shoulders?\s+up)/i.test(s)) {
+        return 'upper_body';
+    }
+    return 'full';
+}
+
+const FACIAL_FEATURE_RE = /(?:oval\s+face|jawline|brows?|eyes?|irises?|catchlights?|lashes?|nose|lips?|cheekbones?|makeup)/i;
+const UPPER_BODY_FEATURE_RE = /\b(?:shoulders?|neck|collarbone|bust|breasts?|chest|forearms?|wrists?|arms?)\b/i;
+const LOWER_BODY_FEATURE_RE = /\b(?:hips?|thighs?|legs?|calves|ankles?|feet|foot|toes)\b/i;
+
+function splitPromptSegments(text) {
+    return String(text || '').split(',').map((seg) => seg.trim()).filter(Boolean);
+}
+
+function filterSegments(segments, excludeRe) {
+    return segments.filter((seg) => !excludeRe.test(seg));
+}
+
+function buildLowerBodyAnchor(char) {
+    const app = String(char?.appearance || '');
+    const genderSrc = `${char?.gender || ''} ${app}`;
+    const gender = /female|woman|girl|女/i.test(genderSrc) ? 'woman' : /male|man|boy|男/i.test(genderSrc) ? 'man' : 'person';
+    const ethnicMap = [
+        [/east\s+asian|chinese|japanese|korean|东亚|中国|日本|韩国/i, 'East Asian'],
+        [/european|caucasian|western|欧美|欧洲/i, 'European'],
+        [/mixed|half[- ]|混血/i, 'mixed-race'],
+        [/latin|hispanic/i, 'Latina'],
+        [/southeast\s+asian|thai|vietnamese/i, 'Southeast Asian'],
+    ];
+    let ethnic = '';
+    for (const [re, label] of ethnicMap) {
+        if (re.test(app)) { ethnic = label; break; }
+    }
+    const skinMap = [
+        [/\b(?:fair|pale|porcelain|ivory|white)[- ]?(?:skinned|skin)?\b/i, 'fair-skinned'],
+        [/\b(?:tan|tanned|bronze|sun-?kissed)\b/i, 'tanned'],
+        [/\bolive\b/i, 'olive-skinned'],
+        [/\b(?:dark|ebony)[- ]?(?:skinned|skin)?\b/i, 'dark-skinned'],
+    ];
+    let skin = '';
+    for (const [re, label] of skinMap) {
+        if (re.test(app)) { skin = label; break; }
+    }
+    const isYoung = /\b(?:young|youthful|petite|teen)\b/i.test(app);
+    const core = [skin, ethnic].filter(Boolean).join(' ');
+    const noun = [core, isYoung ? 'young' : '', gender].filter(Boolean).join(' ').trim() || gender;
+    return `a ${noun}`;
+}
+
+/**
+ * Unified visual prompt for a character: combines pure-face `appearance` and pure-body `body`
+ * (when includeBody is true), trimming and removing duplicate comma-separated fragments.
+ * R8.6: adds `framing`-aware filtering (lower_body / face_closeup / from_behind / upper_body / full / auto)
+ * and strips legacy height/weight numbers from body (read-only).
+ */
+export function composeCharacterVisualPrompt(char, { includeBody = true, framing = 'auto' } = {}) {
+    if (!char || typeof char !== 'object') return '';
+    const rawApp = stripLegacyBodyNumbers(String(char.appearance || '').trim());
+    const rawBody = stripLegacyBodyNumbers(String(char.body || '').trim());
+    const mode = String(framing || 'auto');
+    const appSegs = splitPromptSegments(rawApp);
+    const bodySegs = splitPromptSegments(rawBody);
+    let outApp = appSegs;
+    let outBody = includeBody ? bodySegs : [];
+    if (!includeBody) {
+        outApp = appSegs;
+        outBody = [];
+    } else if (mode === 'lower_body') {
+        outApp = [buildLowerBodyAnchor(char)];
+        outBody = filterSegments(bodySegs, UPPER_BODY_FEATURE_RE);
+    } else if (mode === 'face_closeup') {
+        outApp = appSegs;
+        outBody = [];
+    } else if (mode === 'from_behind') {
+        outApp = filterSegments(appSegs, FACIAL_FEATURE_RE);
+        if (!outApp.some((seg) => /\b(?:woman|man|girl|boy|person)\b/i.test(seg))) {
+            outApp = [buildLowerBodyAnchor(char), ...outApp];
+        }
+        outBody = bodySegs;
+    } else if (mode === 'upper_body') {
+        outApp = appSegs;
+        outBody = filterSegments(bodySegs, LOWER_BODY_FEATURE_RE);
+    } else {
+        outApp = appSegs;
+        outBody = bodySegs;
+    }
+    const parts = [];
+    const seen = new Set();
+    for (const piece of [outApp.join(', '), outBody.join(', ')]) {
+        if (!piece) continue;
+        for (const seg of piece.split(',')) {
+            const segTrim = seg.trim();
+            if (!segTrim) continue;
+            const k = segTrim.toLowerCase();
+            if (seen.has(k)) continue;
+            seen.add(k);
+            parts.push(segTrim);
+        }
+    }
+    return parts.join(', ');
 }
 
 export function normalizeOutfit(raw = {}) {
