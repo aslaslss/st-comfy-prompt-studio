@@ -158,7 +158,13 @@ export const settingsMethods = {
         });
         const doScroll = () => {
             try {
-                if (sectionEl.isConnected) sectionEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+                if (!root.isConnected || !sectionEl.isConnected) return;
+                // R8.3.1: scroll only the inner #cps-settings-root on mobile so the outer shell/header stays pinned.
+                if (this.shell) this.shell.scrollTop = 0;
+                if (this.root) this.root.scrollTop = 0;
+                const rootRect = root.getBoundingClientRect();
+                const secRect = sectionEl.getBoundingClientRect();
+                root.scrollTop = Math.max(0, root.scrollTop + secRect.top - rootRect.top - 8);
             } catch {
                 // ignore in headless/non-scrolling environments
             }

@@ -995,6 +995,7 @@ export class PromptStudioApp {
         root.innerHTML = this.shellTemplate();
         document.body.appendChild(root);
         this.root = root;
+        this.shell = root.querySelector('#cps-shell');
         this.mounted = true;
         this.onDocumentKeyDown = (event) => this.handleDocumentKeyDown(event);
         document.addEventListener('keydown', this.onDocumentKeyDown);
@@ -3772,7 +3773,17 @@ export class PromptStudioApp {
                 this.root?.querySelectorAll('.cps-detail-subnav-btn').forEach((button) => {
                     button.classList.toggle('is-active', button === el);
                 });
-                section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                // R8.3.1: only scroll the inner wardrobe scroll container (no outer shell scrolling on mobile).
+                const scroller = this.root?.querySelector('.cps-wardrobe-scroll') || this.root?.querySelector('#cps-wardrobe-root');
+                if (section && scroller) {
+                    try {
+                        const scRect = scroller.getBoundingClientRect();
+                        const secRect = section.getBoundingClientRect();
+                        scroller.scrollTop = Math.max(0, scroller.scrollTop + secRect.top - scRect.top - 8);
+                    } catch { /* ignore */ }
+                }
+                if (this.root) this.root.scrollTop = 0;
+                if (this.shell) this.shell.scrollTop = 0;
                 return;
             }
             case 'character-gallery-open': {
