@@ -56,11 +56,11 @@ export const COMIC_ART_STYLES = Object.freeze({
     manhwa_adult: Object.freeze({
         id: 'manhwa_adult',
         label: '韩漫·成人全彩（秘密教学/美丽新世界系）',
-        pre: 'high-end Korean adult webtoon manhwa art style, sleek ultra-clean fine dark-brown linework, glossy airbrushed cel-shaded rendering, luminous porcelain skin with warm peach-pink blush gradients and soft wet specular highlights on cheeks lips collarbone and curves, expressive watery eyes with crisp bright catchlights, lush voluminous glossy hair, glamorous curvy proportions, soft dreamy cinematic bloom and rim lighting, clean softly blurred modern interior background',
-        post: 'polished commercial Korean manhwa illustration finish, rich vibrant warm color grading, silky skin sheen, sensual atmospheric depth, razor-sharp focus on faces expressions and tactile clothing folds, clean high-resolution webtoon artwork, no watermark',
+        pre: 'pure 2D Korean adult webtoon manhwa illustration, flat 2D hand-drawn digital comic art, crisp ultra-fine dark-brown ink outlines, clean 2D cel-shading with warm peach-pink blush gradients, luminous anime-styled porcelain skin, large expressive 2D manhwa eyes with crisp white catchlights, sleek glossy drawn hair strands, glamorous curvy webtoon proportions, simplified 2D painted modern interior background and flat cel-shaded props, strictly 2D drawn webtoon artwork not 3D not photo',
+        post: 'polished commercial 2D Korean manhwa webtoon finish, crisp 2D cel coloring, vibrant warm color palette, clean flat illustrated shading on both characters and backgrounds, sharp focus on faces expressions and clothing folds, strictly 2D comic illustration, no watermark, strictly no panel numbers or corner badges',
         negative: 'photorealistic, real photo, live action, 3d cgi render, rough sketch, heavy thick black western comic ink, monochrome, grayscale, halftone screentone dots, flat muddy coloring, dull matte dry skin, wrinkles, aged face, ugly face, distorted anatomy, extra fingers, watermark, signature',
         pageShell: 'cohesive {n}-panel full-color Korean webtoon comic page with crisp white gutters and clean panel borders, consistent character designs across all panels, reading left to right top to bottom',
-        nativeSuffix: 'crisp native Chinese dialogue inside clean white speech bubbles and vivid colored webtoon SFX lettering, glossy high-resolution Korean manhwa art, no watermark',
+        nativeSuffix: 'crisp native Chinese dialogue inside clean white speech bubbles placed strictly inside each matching panel and vivid colored 2D webtoon SFX lettering, pure 2D Korean manhwa art, no watermark, strictly no panel numbers or corner badges',
         storyboardHint: 'Korean adult webtoon manhwa style (Secret Class / A Wonderful New World aesthetic): sensual glossy skin highlights, expressive alluring glances, dramatic romantic/intimate close-ups and curvy flattering framing.',
         skipAdultBody: false,
     }),
@@ -71,7 +71,7 @@ export const COMIC_ART_STYLES = Object.freeze({
         post: 'authentic serialized Japanese shonen jump manga print quality, razor-sharp black ink strokes on crisp white paper, explosive visual kinetic energy, dramatic lighting contrast, clean panel gutters, no watermark',
         negative: 'full color, colorful, watercolor, oil painting, photorealistic, real photo, live action, 3d render, soft airbrushed cel shading, blurry soft edges, pastel palette, muddy gray wash, deformed hands, extra fingers, watermark',
         pageShell: 'dynamic {n}-panel black-and-white Japanese shonen action manga page with bold inked borders, high-energy diagonal momentum and consistent character designs, reading left to right top to bottom',
-        nativeSuffix: 'crisp native Chinese dialogue inside bold manga speech bubbles and explosive black-and-white manga SFX lettering, razor-sharp inked shonen manga art, no watermark',
+        nativeSuffix: 'crisp native Chinese dialogue inside bold manga speech bubbles and explosive black-and-white manga SFX lettering, razor-sharp inked shonen manga art, no watermark, strictly no panel numbers or corner badges',
         storyboardHint: 'Japanese shonen action manga style: bold dynamic angles, dramatic foreshortening, intense expressions, high-energy action staging and punchy impactful dialogue.',
         skipAdultBody: false,
     }),
@@ -82,7 +82,7 @@ export const COMIC_ART_STYLES = Object.freeze({
         post: 'museum-grade Japanese manga tankobon print scan quality, ultra-crisp fine ink precision, sumptuous tonal depth across blacks grays and pure whites, refined drapery folds and atmospheric screentone lighting, no watermark',
         negative: 'full color, colorful, neon colors, photorealistic, real photo, 3d cgi, crude rough sketch, amateur drawing, thick clumsy outlines, flat unshaded gray, muddy blurry wash, ugly face, distorted anatomy, extra fingers, watermark',
         pageShell: 'masterfully inked {n}-panel monochrome Japanese manga page with razor-clean black panel borders, rich layered screentones and consistent character designs across all panels, reading left to right top to bottom',
-        nativeSuffix: 'crisp native Chinese dialogue inside clean refined manga speech bubbles and expressive hand-lettered manga SFX, master-tier fine-inked Japanese manga art, no watermark',
+        nativeSuffix: 'crisp native Chinese dialogue inside clean refined manga speech bubbles and expressive hand-lettered manga SFX, master-tier fine-inked Japanese manga art, no watermark, strictly no panel numbers or corner badges',
         storyboardHint: 'Master-tier Japanese seinen/doujinshi manga style: focus on intense facial micro-expressions, glossy eye reflections, delicate blush/sweat details, intricate drapery folds, and refined sensual framing.',
         skipAdultBody: false,
     }),
@@ -93,7 +93,7 @@ export const COMIC_ART_STYLES = Object.freeze({
         post: 'polished full-color Japanese anime key-visual comic quality, vivid harmonious color palette, crisp highlights, clean readable composition, high-resolution digital anime illustration, no watermark',
         negative: 'photorealistic, real photo, live action, 3d cgi, monochrome, grayscale, rough messy sketch, dull washed-out colors, flat amateur coloring, distorted face, extra fingers, watermark',
         pageShell: 'cohesive {n}-panel full-color Japanese anime comic page with clean panel borders and consistent character designs, reading left to right top to bottom',
-        nativeSuffix: 'crisp native Chinese dialogue inside clean white speech bubbles and vibrant colored anime SFX lettering, theatrical full-color anime comic art, no watermark',
+        nativeSuffix: 'crisp native Chinese dialogue inside clean white speech bubbles and vibrant colored anime SFX lettering, theatrical full-color anime comic art, no watermark, strictly no panel numbers or corner badges',
         storyboardHint: 'Full-color theatrical Japanese anime comic style: vivid expressive framing, clean anime visual acting and luminous lighting.',
         skipAdultBody: false,
     }),
@@ -104,7 +104,7 @@ export const COMIC_ART_STYLES = Object.freeze({
         post: 'shot on 35mm cinema lens, rich cinematic color grading, subtle organic film grain, authentic film storyboard composition, realistic photographic depth, no watermark',
         negative: 'anime, manga, cartoon, 2d illustration, cel shading, inked lineart, comic drawing, chibi, 3d cgi plastic skin, overly airbrushed, deformed face, extra fingers, watermark',
         pageShell: 'cohesive {n}-panel cinematic live-action movie storyboard grid with clean dark borders and consistent real-life actors across all frames, reading left to right top to bottom',
-        nativeSuffix: 'clean white Chinese dialogue speech bubbles and crisp colored comic SFX overlaid on cinematic live-action film frames, no watermark',
+        nativeSuffix: 'clean white Chinese dialogue speech bubbles and crisp colored comic SFX overlaid on cinematic live-action film frames, no watermark, strictly no panel numbers or corner badges',
         storyboardHint: 'Cinematic live-action film photography style: realistic 35mm camera framing, natural unposed acting, realistic environmental lighting.',
         skipAdultBody: false,
     }),
@@ -115,7 +115,7 @@ export const COMIC_ART_STYLES = Object.freeze({
         post: 'charming high-resolution chibi comic illustration finish, clean vibrant colors, crisp adorable facial expressions, tidy uncluttered cute backgrounds, no watermark',
         negative: 'realistic adult body proportions, tall realistic anatomy, photorealistic, real photo, live action, 3d cgi, gritty dark horror, harsh heavy shadows, wrinkles, realistic muscular details, scary face, distorted limbs, extra fingers, watermark',
         pageShell: 'adorable {n}-panel full-color chibi comic page with clean rounded panel borders and consistent cute chibi character designs across all panels, reading left to right top to bottom',
-        nativeSuffix: 'cute white Chinese speech bubbles with playful dialogue and colorful bouncy chibi SFX lettering, adorable full-color chibi comic art, no watermark',
+        nativeSuffix: 'cute white Chinese speech bubbles with playful dialogue and colorful bouncy chibi SFX lettering, adorable full-color chibi comic art, no watermark, strictly no panel numbers or corner badges',
         storyboardHint: 'Adorable super-deformed 2-head-tall chibi comic style (works for any panel count): use lively exaggerated cute comedic expressions (sparkling eyes, puffed cheeks, sweat drops, flustered blush) and punchy witty Chinese dialogue; keep character hair/eyes/signature marks recognizable in chibi form.',
         skipAdultBody: true,
     }),
@@ -135,6 +135,7 @@ export function listComicArtStyles(customStyles = []) {
             nativeSuffix: String(s.nativeSuffix || ''),
             storyboardHint: String(s.storyboardHint || ''),
             skipAdultBody: s.skipAdultBody === true,
+            boundProfileId: String(s.boundProfileId || '').trim(),
             custom: true,
         }));
     return [...builtin, ...custom];
@@ -142,7 +143,7 @@ export function listComicArtStyles(customStyles = []) {
 
 export function getComicArtStyle(id, customStyles = []) {
     const key = String(id || 'profile');
-    if (COMIC_ART_STYLES[key]) return { ...COMIC_ART_STYLES[key], custom: false };
+    if (COMIC_ART_STYLES[key]) return { ...COMIC_ART_STYLES[key], boundProfileId: String(COMIC_ART_STYLES[key].boundProfileId || ''), custom: false };
     const found = (Array.isArray(customStyles) ? customStyles : []).find((s) => s && String(s.id) === key);
     if (found) {
         return {
@@ -155,10 +156,11 @@ export function getComicArtStyle(id, customStyles = []) {
             nativeSuffix: String(found.nativeSuffix || ''),
             storyboardHint: String(found.storyboardHint || ''),
             skipAdultBody: found.skipAdultBody === true,
+            boundProfileId: String(found.boundProfileId || '').trim(),
             custom: true,
         };
     }
-    return { ...COMIC_ART_STYLES.profile, custom: false };
+    return { ...COMIC_ART_STYLES.profile, boundProfileId: '', custom: false };
 }
 
 export function resolveComicArtStyle(id, { customArtStyles = [], styleOverrides = {} } = {}) {
@@ -172,6 +174,10 @@ export function resolveComicArtStyle(id, { customArtStyles = [], styleOverrides 
         if (typeof ov.pre === 'string') { base.pre = ov.pre; base.hasOverride = true; base.overriddenFields.pre = true; }
         if (typeof ov.post === 'string') { base.post = ov.post; base.hasOverride = true; base.overriddenFields.post = true; }
         if (typeof ov.negative === 'string') { base.negative = ov.negative; base.hasOverride = true; base.overriddenFields.negative = true; }
+        if (typeof ov.boundProfileId === 'string') {
+            base.boundProfileId = ov.boundProfileId.trim();
+            base.hasOverride = true;
+        }
         if (typeof ov.label === 'string' && ov.label) base.label = ov.label;
     }
     return base;

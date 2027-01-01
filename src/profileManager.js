@@ -2227,6 +2227,7 @@ export function normalizeChatIllustrationSettings(input) {
             nativeSuffix: String(st.nativeSuffix || ''),
             storyboardHint: String(st.storyboardHint || ''),
             skipAdultBody: st.skipAdultBody === true,
+            boundProfileId: String(st.boundProfileId || '').trim().slice(0, 64),
         }));
     const comicStyleOverrides = {};
     if (isPlainObject(raw.comicStyleOverrides)) {
@@ -2236,6 +2237,7 @@ export function normalizeChatIllustrationSettings(input) {
             for (const field of ['pre', 'post', 'negative']) {
                 if (typeof val[field] === 'string') entry[field] = val[field];
             }
+            if (typeof val.boundProfileId === 'string') entry.boundProfileId = val.boundProfileId.trim().slice(0, 64);
             if (typeof val.label === 'string' && val.label) entry.label = val.label;
             if (Object.keys(entry).length) comicStyleOverrides[String(key)] = entry;
         }
@@ -2249,6 +2251,8 @@ export function normalizeChatIllustrationSettings(input) {
         countMode: ['1', '2', '3', 'custom', 'smart'].includes(String(raw.countMode || '')) ? String(raw.countMode) : '1',
         customCount: clampNumber(raw.customCount, 1, 4, 1),
         smartMaxCount: clampNumber(raw.smartMaxCount, 1, 4, 3),
+        autoAspectRatio: raw.autoAspectRatio !== false,
+        autoMatchStagingRefs: raw.autoMatchStagingRefs !== false,
         autoAddNewChar: raw.autoAddNewChar === true,
         collapsePolicy: ['all_open', 'latest2', 'all_collapsed'].includes(raw.collapsePolicy) ? raw.collapsePolicy : 'latest2',
         systemPrompt,

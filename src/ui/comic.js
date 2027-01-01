@@ -86,6 +86,20 @@ function comicImageKey(historyId, diskPath) {
     return String(historyId || diskPath || '');
 }
 
+/** R8.4.2: explicit workshop profile > art style boundProfileId (if profile exists) > comic task profile. */
+export function resolveComicGenerationProfileId(profileId = '', art = null) {
+    const explicit = String(profileId || '').trim();
+    if (explicit) return explicit;
+    const bound = String(art?.boundProfileId || '').trim();
+    if (bound) {
+        try {
+            const profiles = getProfiles?.() || {};
+            if (profiles[bound]) return bound;
+        } catch { /* ignore */ }
+    }
+    return resolveProfileIdForTask('comic') || '';
+}
+
 export const comicMethods = {
     /* ------------------------------------------------------------------ */
     /* Shared helpers                                                      */
@@ -446,12 +460,13 @@ export const comicMethods = {
             : (structuredOutfitIds.length ? structuredOutfitIds : panel.outfitIds || []))
             .filter((id) => (this.outfits || []).some((o) => o.id === id));
         panel.status = 'loading';
+        const effProfile = resolveComicGenerationProfileId(profileId, art);
         const res = await this.generate?.({
             overridePositive: positive,
             overrideSeed: seed,
             overrideWidth: useProfileNativeDims ? undefined : dims.w,
             overrideHeight: useProfileNativeDims ? undefined : dims.h,
-            overrideProfileId: resolveProfileIdForTask('comic', profileId || comic.profileId || '') || undefined,
+            overrideProfileId: effProfile || undefined,
             characterIds: activeCharIds,
             outfitIds: activeOutfitIds,
             silentPreview: true,
@@ -524,7 +539,7 @@ export const comicMethods = {
         comic.single = { status: 'loading', native: isNative, prompt: built.prompt, pages: [], historyId: '', diskPath: '', seed: -1 };
         const pages = Array.isArray(built.pages) && built.pages.length ? built.pages : [{ prompt: built.prompt, start: 0, count: (comic.panels || []).length }];
         const outPages = [];
-        const effProfile = resolveProfileIdForTask('comic', profileId || comic.profileId || '') || undefined;
+        const effProfile = resolveComicGenerationProfileId(profileId, art) || undefined;
         const progressCb = typeof comic._onProgress === 'function' ? comic._onProgress : onProgress;
         for (let pi = 0; pi < pages.length; pi += 1) {
             const pg = pages[pi];
@@ -625,7 +640,7 @@ export const comicMethods = {
         if (!pg) return null;
         const oldPage = comic.single.pages[targetIdx] || {};
         const pageCount = Number(pg.count) || Number(oldPage.count) || 4;
-        const effProfile = resolveProfileIdForTask('comic', profileId || comic.profileId || '') || undefined;
+        const effProfile = resolveComicGenerationProfileId(profileId, art) || undefined;
         const dims = isNative
             ? this.resolveNativeComicPageDims(comic, pageCount, effProfile || '')
             : { w: 1024, h: 1024 };
@@ -1418,6 +1433,10 @@ export const comicMethods = {
             <div class="cps-comic-ws-styleeditor" data-comic-style-editor-panel>
                 <div class="cps-comic-ws-styleeditor-head">
                     <label class="cps-check cps-check-compact"><input type="checkbox" data-comic-style-editor="keepTriggerToken" ${cfg.comicKeepTriggerToken !== false ? 'checked' : ''}><span>保留档案开头触发词（如 s2msun9）</span></label>
+                    <label class="cps-inline-field cps-comic-style-bound"><span>本画风绑定档案（可选）</span><select class="cps-input cps-select cps-select-sm" data-comic-style-editor="boundProfileId">
+                        <option value="">不单独绑定（跟随当前漫画档案）</option>
+                        ${profiles.map((p) => `<option value="${htmlValue(p.id)}" ${String(curArt.boundProfileId || '') === p.id ? 'selected' : ''}>${htmlValue(p.name)}</option>`).join('')}
+                    </select></label>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-comic-style-reset>恢复本画风默认</button>
                     <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-comic-style-save>另存为新画风</button>
                     ${isCustomArtStyle ? '<button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-comic-style-delete>删除此自定义画风</button>' : ''}
@@ -1661,6 +1680,7 @@ export const comicMethods = {
                         nativeSuffix: curArtNow.nativeSuffix || '',
                         storyboardHint: curArtNow.storyboardHint || '',
                         skipAdultBody: curArtNow.skipAdultBody === true,
+                        boundProfileId: curArtNow.boundProfileId || '',
                     },
                 ];
                 const ovMap = { ...(cfgNow.comicStyleOverrides || {}) };

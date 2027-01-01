@@ -34,8 +34,8 @@ import {
     resolveFeatureAiRoute,
 } from './stIntegration.js';
 import { loadShujukuTables, extractDirectDatabaseAssets } from './loreDatabaseAdapter.js';
-import { partitionComicPages, getComicArtStyle, resolveComicArtStyle, listComicArtStyles } from './comicComposer.js';
-import { buildSelectedPlayPromptHint } from './playLibraryBridge.js';
+import { partitionComicPages, getComicArtStyle, resolveComicArtStyle, listComicArtStyles, PANEL_ASPECTS } from './comicComposer.js';
+import { buildSelectedPlayPromptHint, matchPlayLibraryByText, getSelectedStatusbarPlays } from './playLibraryBridge.js';
 import { setComfyPrompt, resetComfyPrompt } from './promptHub.js';
 import { extractJsonObject } from './extractPrompts.js';
 import { composeDirectorPrompt, applySoloShield } from './directorEngine.js';
@@ -369,6 +369,7 @@ export function parseComicResponse(raw, { panelCount = 4 } = {}) {
         const aspect = ['21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3'].includes(String(p?.aspect || '')) ? String(p.aspect) : '1:1';
         return {
             panelIndex: idx + 1,
+            directorNote: String(p?.directorNote || '').trim().slice(0, 80),
             beat: String(p?.beat || ['起', '承', '转', '合'][idx % 4]).trim().slice(0, 4),
             aspect,
             matchedCharacterIds: Array.isArray(p?.matchedCharacterIds) ? p.matchedCharacterIds.map(String).filter(Boolean) : [],
@@ -389,6 +390,7 @@ export function parseComicResponse(raw, { panelCount = 4 } = {}) {
     return {
         title: String(parsed.title || '').trim().slice(0, 30),
         layout: String(parsed.layout || '').trim(),
+        directorNote: String(parsed.directorNote || '').trim().slice(0, 80),
         anchorParagraph: Number.isFinite(Number(parsed.anchorParagraph)) ? Number(parsed.anchorParagraph) : 0,
         panels,
     };
@@ -462,7 +464,6 @@ function buildComicPageCorePrompt(panels = [], {
     style = 'moss',
     soloLock = false,
     contextText = '',
-    pageOffset = 0,
     nativeText = false,
     artStyle = 'profile',
     artStyleResolved = null,
@@ -530,9 +531,13 @@ function buildComicPageCorePrompt(panels = [], {
                 const role = String(sub.role || 'character').trim() || 'character';
                 const char = findLibraryCharForSubject(sub, characters);
                 if (role === 'protagonist_foreground' && !char) {
+                    const baseDesc = protagonistForegroundPhrase(sub, contextText);
                     const pos = expandClean(sub.position || '', { indoor, allowRain });
                     const act = expandClean(sub.action || '', { indoor, allowRain });
-                    clauses.push(['the protagonist as a faceless foreground silhouette', pos, act].filter(Boolean).join(', '));
+                    let protOutfit = expandClean(sub.outfit || '', { indoor, allowRain });
+                    if (!protOutfit) protOutfit = PROTAGONIST_DEFAULT_OUTFIT;
+                    const outfitClause = formatSubjectOutfitClause(protOutfit);
+                    clauses.push([baseDesc, pos, outfitClause, act].filter(Boolean).join(', '));
                     continue;
                 }
                 const ref = shortReferentForSubject(sub, char);
@@ -560,8 +565,16 @@ function buildComicPageCorePrompt(panels = [], {
             if (sfxText) textBit += `${textBit ? ', ' : ''}bold colorful comic SFX lettering "${sfxText.slice(0, 10)}"`;
         }
         // R8.2: never repeat full ~80-word appearance per panel; bind concise visual referent + camera/position/outfit/action/environment; no "Setting:" colon header.
+        // R8.4.2: pure spatial panel anchor (zero panel numbers / Chinese beat stamps — mode C would otherwise paint them into corners).
         const fields = [camera, ...clauses, environment, lightingMood, textBit].filter(Boolean);
-        return `panel ${pageOffset + idx + 1} (${p.beat || ''}): ${fields.join(', ')}`;
+        const slotLabel = n === 1
+            ? 'full-page panel'
+            : n === 2
+                ? ['left panel', 'right panel'][idx]
+                : n === 3
+                    ? ['top-left panel', 'top-right panel', 'bottom wide panel'][idx]
+                    : ['top-left panel', 'top-right panel', 'bottom-left panel', 'bottom-right panel'][idx] || 'next panel';
+        return `${slotLabel}: ${fields.join(', ')}`;
     }).filter(Boolean);
     const visuals = [];
     for (const c of allChars.values()) {
@@ -590,7 +603,7 @@ function buildComicPageCorePrompt(panels = [], {
         ? `cohesive ${n}-panel full-color comic page with clean panel borders and consistent character designs, reading left to right top to bottom`
         : `clean ${n}-panel comic page layout divided by crisp black borders and white gutters, reading left to right top to bottom`;
     const nativeSuffix = String(art?.nativeSuffix || '').trim()
-        || 'crisp native Chinese dialogue inside clean white speech bubbles and vivid colored comic sound-effect lettering, high-resolution inked comic art, no watermark';
+        || 'crisp native Chinese dialogue inside clean white speech bubbles and vivid colored comic sound-effect lettering, high-resolution inked comic art, no watermark, strictly no panel numbers or corner badges';
     const coreParts = nativeText
         ? [
             shellLine || defaultShell,
@@ -620,7 +633,7 @@ export function buildComicSinglePrompt(panels = [], opts = {}) {
     if (count <= 4) pages = [{ start: 0, count }];
     const builtPages = pages.map((pg, idx) => {
         const slice = list.slice(pg.start, pg.start + pg.count);
-        const res = buildComicPageCorePrompt(slice, { ...opts, pageOffset: pg.start, nativeText: false });
+        const res = buildComicPageCorePrompt(slice, { ...opts, nativeText: false });
         return { ...res, start: pg.start, count: slice.length, pageIndex: idx };
     });
     return {
@@ -642,7 +655,7 @@ export function buildNativeComicPagePrompt(panels = [], opts = {}) {
     if (count <= 4) pages = [{ start: 0, count }];
     const builtPages = pages.map((pg, idx) => {
         const slice = list.slice(pg.start, pg.start + pg.count);
-        const res = buildComicPageCorePrompt(slice, { ...opts, pageOffset: pg.start, nativeText: true });
+        const res = buildComicPageCorePrompt(slice, { ...opts, nativeText: true });
         return { ...res, start: pg.start, count: slice.length, pageIndex: idx };
     });
     return {
@@ -759,6 +772,80 @@ export function renderStoryboardTemplate(template, vars = {}) {
     });
 }
 
+/** R8.5: normalizes storyboard/image aspect tokens (e.g. "2:3" / "832x1216") into a valid PANEL_ASPECTS key, invalid -> "". */
+export function normalizeStoryAspect(raw) {
+    const s = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
+    if (!s) return '';
+    if (PANEL_ASPECTS[s]) return s;
+    const ratioMatch = s.match(/^(\d{1,2})[:：/](\d{1,2})$/);
+    if (ratioMatch) {
+        const key = `${Number(ratioMatch[1])}:${Number(ratioMatch[2])}`;
+        return PANEL_ASPECTS[key] ? key : '';
+    }
+    const dimMatch = s.match(/(\d{2,4})[x×*](\d{2,4})/);
+    if (dimMatch) {
+        const w = Number(dimMatch[1]);
+        const h = Number(dimMatch[2]);
+        if (w > 0 && h > 0) {
+            for (const [key, dim] of Object.entries(PANEL_ASPECTS)) {
+                if (dim.w === w && dim.h === h) return key;
+            }
+            const ratio = w / h;
+            let best = '';
+            let bestDiff = Infinity;
+            for (const [key, dim] of Object.entries(PANEL_ASPECTS)) {
+                const diff = Math.abs(Math.log(ratio / (dim.w / dim.h)));
+                if (diff < bestDiff) { bestDiff = diff; best = key; }
+            }
+            if (best && bestDiff <= 0.08) return best;
+        }
+    }
+    return '';
+}
+
+/** R8.5: compact staging reference block matched from local pose/scene presets + play library (dedupe selected plays, max 3). */
+export function matchLocalStagingReferences(storyText, { posePresets = [], scenePresets = [], style = 'moss', maxTotal = 3 } = {}) {
+    const text = String(storyText || '');
+    if (!text.trim()) return '';
+    const refs = [];
+    const seen = new Set();
+    const add = (label, dedupeKey) => {
+        if (!label) return;
+        const key = String(dedupeKey || label).toLowerCase().replace(/\s+/g, ' ').trim();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        refs.push(String(label));
+    };
+    const scan = (presets) => {
+        for (const p of Array.isArray(presets) ? presets : []) {
+            if (!p) continue;
+            const names = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]
+                .map((v) => String(v || '').trim())
+                .filter((v) => v.length >= 2);
+            if (!names.length) continue;
+            const hit = names.filter((n) => text.includes(n)).sort((a, b) => b.length - a.length)[0];
+            if (!hit) continue;
+            const prompt = String(p.prompt || p.promptText || p.text || '').trim();
+            if (!prompt) continue;
+            add(`${p.name || hit}: ${prompt}`, prompt);
+        }
+    };
+    scan(posePresets);
+    scan(scenePresets);
+    let selectedNames = [];
+    try { selectedNames = (getSelectedStatusbarPlays() || []).map((x) => String(x?.name || '').trim()).filter(Boolean); } catch { selectedNames = []; }
+    let playRefs = [];
+    try { playRefs = matchPlayLibraryByText(text, { limit: 2, style }) || []; } catch { playRefs = []; }
+    for (const ref of playRefs) {
+        const nm = String(ref || '').split(':')[0].trim();
+        if (selectedNames.includes(nm)) continue;
+        add(ref, ref);
+    }
+    const list = refs.slice(0, Math.max(0, Number(maxTotal) || 3));
+    if (!list.length) return '';
+    return `[OPTIONAL STAGING REFERENCES (matched from local presets & play library — use ONLY if it matches the exact moment in the text; translate/adapt cleanly into the target style without copying character names or clothes)]\n${list.map((x) => `- ${x}`).join('\n')}`;
+}
+
 /**
  * Pure helper: parses AI storyboard JSON (supports array or `{ items: [...] }` or single object).
  */
@@ -800,6 +887,8 @@ export function parseStoryboardResponse(raw, maxItems = 4) {
         anchorParagraph: Number.isFinite(Number(item?.anchorParagraph)) ? Math.max(0, Math.round(Number(item.anchorParagraph))) : idx,
         anchorQuote: String(item?.anchorQuote || '').trim(),
         title: String(item?.title || `分镜 ${idx + 1}`).trim(),
+        directorNote: String(item?.directorNote || '').trim().slice(0, 80),
+        aspect: normalizeStoryAspect(item?.aspect || item?.size || ''),
         matchedCharacterIds: Array.isArray(item?.matchedCharacterIds) ? item.matchedCharacterIds.map(String).filter(Boolean) : [],
         characterMentions: Array.isArray(item?.characterMentions) ? item.characterMentions.map(String).filter(Boolean) : [],
         matchedOutfitId: String(item?.matchedOutfitId || '').trim(),
@@ -911,6 +1000,22 @@ function characterGenderNoun(char) {
     if (/male|man|boy|男/.test(g)) return 'man';
     return 'person';
 }
+
+/** R8.4.2: explicit first-person protagonist gender resolver (defaults to male; only explicit user/fallback text switches to female). */
+function isFemaleProtagonistContext(sub, contextText = '') {
+    const own = `${sub?.gender || ''} ${sub?.appearanceFallback || ''} ${sub?.name || ''}`;
+    if (/(?:^|\s)(?:female|woman|girl)(?:\s|$|[,.，。])/i.test(own) || /女/.test(own)) return true;
+    const ctx = String(contextText || '');
+    return /\b(?:female|woman)\s+(?:protagonist|user|player|mc)\b|\b(?:protagonist|user|player|mc)\s+(?:is\s+)?(?:a\s+)?(?:female|woman)\b/i.test(ctx);
+}
+
+function protagonistForegroundPhrase(sub, contextText = '') {
+    return isFemaleProtagonistContext(sub, contextText)
+        ? 'a faceless young woman (female first-person protagonist, head cropped out of frame, viewed from behind)'
+        : 'a faceless young man (male first-person protagonist, head cropped out of frame, viewed from behind)';
+}
+
+const PROTAGONIST_DEFAULT_OUTFIT = 'casual dark t-shirt and pants';
 
 function detectHairAnchor(text) {
     const s = String(text || '').toLowerCase();
@@ -1063,7 +1168,10 @@ export function assembleStructuredScenePrompt(item, {
         const char = lookup(sub.id) || lookup(sub.name);
         const lockedEn = char && char.hasEnAppearance !== false && Boolean(String(char.appearance || '').trim());
         let visual = '';
-        if (char && lockedEn) {
+        const isUnlistedProtagonist = role === 'protagonist_foreground' && !char;
+        if (isUnlistedProtagonist) {
+            visual = protagonistForegroundPhrase(sub, contextText);
+        } else if (char && lockedEn) {
             matchedCharIds.add(String(char.id));
             visual = composeCharacterVisualPrompt(char, { includeBody });
         } else {
@@ -1077,10 +1185,10 @@ export function assembleStructuredScenePrompt(item, {
             }
         }
         if (!visual) {
-            if (role === 'protagonist_foreground') visual = 'the protagonist as a faceless male silhouette, POV framing, torso only';
-            else if (sub.name) visual = 'a background figure';
+            if (sub.name) visual = 'a background figure';
         }
         let outfit = cleanEn(expandAtKeywords(String(sub.outfit || ''), entries, { enabled: true }).text);
+        if (!outfit && isUnlistedProtagonist) outfit = PROTAGONIST_DEFAULT_OUTFIT;
         outfit = outfit.replace(/^(?:wearing|dressed in|clad in)\s+/i, '').trim();
         subjects.push({
             name: String(sub.name || char?.name || '').trim(),
@@ -1900,6 +2008,15 @@ export const chatIllustrationMethods = {
             const avoidList = (Array.isArray(avoidTitles) ? avoidTitles : []).map((t) => String(t || '').trim()).filter(Boolean);
             userPrompt = `${userPrompt}\n\n[TARGET PARAGRAPH LOCK] The reader clicked "+" to add ONE illustration anchored to paragraph P${targetP}. Draw a new moment from paragraph P${targetP} only. Set "anchorParagraph": ${targetP} for every returned item. Avoid reusing these existing illustration titles for this paragraph: ${avoidList.join(' / ') || '(none)'}. Return exactly 1 item.`;
         }
+        if (cfg.autoMatchStagingRefs !== false) {
+            const stagingRefs = matchLocalStagingReferences(cleanText, {
+                posePresets: this.posePresets || [],
+                scenePresets: this.scenePresets || [],
+                style,
+                maxTotal: 3,
+            });
+            if (stagingRefs) userPrompt = `${userPrompt}\n\n${stagingRefs}`;
+        }
         let routeMax = 0;
         try {
             const route = resolveFeatureAiRoute('chatIllustration');
@@ -2232,6 +2349,8 @@ export const chatIllustrationMethods = {
                     loading: true,
                     title: entry.item.title || '场景插画',
                     anchorParagraph: entry.item.anchorParagraph ?? 0,
+                    aspect: entry.item.aspect || '',
+                    directorNote: entry.item.directorNote || '',
                     positive: entry.prompt,
                     rawPrompt: entry.rawPrompt || '',
                     characterIds: entry.characterIds,
@@ -2258,9 +2377,12 @@ export const chatIllustrationMethods = {
             for (const { ph, entry } of placeholders) {
                 if (!msg.extra.cpsImages.some((x) => x.id === ph.id)) continue; // cancelled by user
                 try {
+                    const entryAspect = String(entry.item?.aspect || '').trim();
+                    const aspectDims = cfg.autoAspectRatio !== false && entryAspect && PANEL_ASPECTS[entryAspect] ? PANEL_ASPECTS[entryAspect] : null;
                     await this.generate?.({
                         overridePositive: entry.prompt,
                         rawPrompt: entry.rawPrompt || '',
+                        ...(aspectDims ? { overrideWidth: aspectDims.w, overrideHeight: aspectDims.h } : {}),
                         overrideProfileId: taskProfileId || undefined,
                         disableDynamicState: true,
                         source: 'chat-illustration',
@@ -2434,6 +2556,16 @@ export const chatIllustrationMethods = {
                 <div class="cps-field cps-field-note">
                     <label>新角色自动入库</label>
                     <label class="cps-check"><input type="checkbox" data-ci-bind="autoAddNewChar" ${cfg.autoAddNewChar ? 'checked' : ''}><span>识别到库外全新角色时自动入库</span></label>
+                </div>
+            </div>
+            <div class="cps-settings-grid cps-settings-grid-3">
+                <div class="cps-field cps-field-note">
+                    <label>动态画幅</label>
+                    <label class="cps-check"><input type="checkbox" data-ci-bind="autoAspectRatio" ${cfg.autoAspectRatio !== false ? 'checked' : ''}><span>按构图自动匹配正文插图画幅（2:3 / 3:2 / 1:1 / 3:4 / 4:3；关闭则沿用档案宽高）</span></label>
+                </div>
+                <div class="cps-field cps-field-note">
+                    <label>构图关键词参考</label>
+                    <label class="cps-check"><input type="checkbox" data-ci-bind="autoMatchStagingRefs" ${cfg.autoMatchStagingRefs !== false ? 'checked' : ''}><span>分镜时按正文关键词自动匹配本地动作/场景预设与状态栏玩法库（最多 3 条参考）</span></label>
                 </div>
             </div>
             <div class="cps-settings-grid cps-settings-grid-3">

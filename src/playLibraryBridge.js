@@ -250,6 +250,81 @@ export async function translatePlayToPrompt(play = {}, targetStyle = 'moss', { h
     return { ...saved, cacheHit: false };
 }
 
+/** R8.5: match 458 play library strictly by explicit name / core keyword hits; cached translation preferred, else <=80-char Chinese gist. */
+function extractPlayKeywords(play) {
+    const raw = [];
+    const name = String(play?.name || '').trim();
+    if (name) {
+        raw.push(name);
+        const base = name.replace(/[（(][^）)]*[）)]/g, '').trim();
+        if (base) raw.push(base);
+        for (const part of name.split(/[、,，/／|｜·・\s]+/)) if (part) raw.push(part.trim());
+    }
+    const direct = play?.keywords;
+    if (Array.isArray(direct)) for (const k of direct) raw.push(String(k || ''));
+    else if (typeof direct === 'string') for (const k of direct.split(/[、,，/／|｜\s]+/)) raw.push(k);
+    const content = String(play?.content || '');
+    for (const line of (content.match(/^\s*(?:keywords?|tags?|关键词|标签)\s*[:：]\s*(.+)$/gim) || [])) {
+        const val = line.split(/[:：]/).slice(1).join(':');
+        for (const k of val.split(/[、,，/／|｜\s]+/)) raw.push(String(k || '').replace(/^[-*•\s]+/, '').replace(/[\[\]'"“”‘’]/g, ''));
+    }
+    const plain = content
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/[a-zA-Z0-9_:{}\-\n\r\t]+/g, ' ')
+        .replace(/[：:；;，,。.!！?？、/\\|()（）\[\]【】"“”'‘’]+/g, ' ');
+    for (const tok of plain.split(/\s+/)) {
+        const t = tok.trim();
+        if (t.length >= 2 && t.length <= 8) raw.push(t);
+    }
+    const stop = new Set(['女方', '男方', '双方', '两人', '二人', '一起', '然后', '可以', '进行', '需要', '自己', '对方', '身体', '动作', '姿势', '时候', '同时', '以及', '或者', '如果', '因为', '所以', '这样', '那样', '两个', '一个', '女方们', '男方们', '小穴', '阴道', '后面', '前面', '上面', '下面', '女性', '男性']);
+    const out = [];
+    for (const k of raw) {
+        const t = String(k || '').trim().replace(/^[-*•\s]+/, '');
+        if (t.length < 2) continue;
+        if (stop.has(t)) continue;
+        if (!out.includes(t)) out.push(t);
+    }
+    return out;
+}
+
+export function matchPlayLibraryByText(storyText, { limit = 2, style = 'moss' } = {}) {
+    const text = String(storyText || '');
+    if (!text.trim()) return [];
+    let plays = [];
+    try { plays = getPlayLibraryPlays(); } catch { plays = []; }
+    if (!Array.isArray(plays) || !plays.length) return [];
+    const cache = getPlayTranslationCacheSync() || {};
+    const scored = [];
+    for (const play of plays) {
+        if (!play?.name) continue;
+        const keywords = extractPlayKeywords(play);
+        let score = 0;
+        let bestLen = 0;
+        for (const kw of keywords) {
+            if (kw.length < 2) continue;
+            if (!text.includes(kw)) continue;
+            const isNameHit = play.name.includes(kw);
+            const len = kw.length;
+            score += isNameHit ? len * 10 : len * 2;
+            if (len > bestLen) bestLen = len;
+        }
+        if (score <= 0) continue;
+        const cached = cache[playCacheKey(play.name, style)];
+        const cachedPrompt = String(cached?.prompt || '').trim();
+        let refText = cachedPrompt;
+        if (!refText) {
+            let plain = String(play.content || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            if (plain.startsWith(play.name)) plain = plain.slice(play.name.length).replace(/^[\s:：\-]+/, '');
+            plain = plain.replace(/\b(?:basics|steps|eroticism_focus|girl1|girl2|boy|description|tags?|keywords?)\b\s*[:：]?/gi, ' ').replace(/\s+/g, ' ').trim();
+            const room = Math.max(16, 80 - play.name.length - 2);
+            refText = plain.slice(0, room);
+        }
+        scored.push({ name: play.name, text: `${play.name}: ${refText}`, score, bestLen, nameLen: play.name.length });
+    }
+    scored.sort((a, b) => b.bestLen - a.bestLen || b.score - a.score || b.nameLen - a.nameLen);
+    return scored.slice(0, Math.max(0, Number(limit) || 0)).map((x) => x.text);
+}
+
 export function buildSelectedPlayPromptHint() {
     const selected = getSelectedStatusbarPlays();
     if (!selected.length) return '';
