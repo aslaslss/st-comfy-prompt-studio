@@ -3638,3 +3638,28 @@ html body.cps-light-theme .cps-chat-illust-cap{color:rgba(40,48,64,0.86)}
 .cps-comic-page-pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--cps-line-soft);border-radius:999px;padding:3px 6px 3px 10px;background:var(--cps-bg-raised);font-size:12px;color:var(--cps-text-soft)}
 .cps-comic-page-pill .cps-btn{padding:2px 8px;font-size:11px}
 @media (max-width:768px){.cps-comic-ws-styleeditor-grid{grid-template-columns:1fr}}
+
+/* R8.7: pending/error illustration cards + draw-all button */
+.cps-chat-illust-drawall{flex:0 0 auto;height:24px;padding:0 8px;border-radius:6px;border:1px solid rgba(199,125,75,0.5);background:rgba(199,125,75,0.16);color:inherit;font:inherit;font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.cps-chat-illust-drawall:hover{background:rgba(199,125,75,0.28)}
+.cps-chat-illust-card.is-pending,.cps-chat-illust-card.is-error{border-style:dashed;border-color:rgba(199,125,75,0.42);background:rgba(20,22,28,0.78);min-height:170px}
+html body.cps-light-theme .cps-chat-illust-card.is-pending,html body.cps-light-theme .cps-chat-illust-card.is-error{background:rgba(255,255,255,0.94);border-color:rgba(199,125,75,0.5)}
+.cps-chat-illust-card.is-error{border-color:rgba(240,110,125,0.55)}
+.cps-ci-pending{padding:10px 10px 9px;display:flex;flex-direction:column;gap:6px;min-width:0;height:100%;box-sizing:border-box}
+.cps-ci-pending-head{display:flex;align-items:flex-start;gap:6px;padding-right:22px;min-width:0}
+.cps-ci-pending-title{font-size:12px;font-weight:700;line-height:1.35;word-break:break-word;flex:1 1 auto;min-width:0}
+.cps-ci-pending-aspect{flex:0 0 auto;font-size:10px;line-height:1.4;padding:1px 5px;border-radius:999px;border:1px solid rgba(148,163,184,0.4);opacity:0.85}
+.cps-ci-pending-prompt{font-size:11px;line-height:1.45;color:rgba(226,232,240,0.82);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;flex:1 1 auto}
+html body.cps-light-theme .cps-ci-pending-prompt{color:rgba(40,48,64,0.82)}
+.cps-ci-pending-error{font-size:10.5px;line-height:1.4;color:#f88b96;word-break:break-word}
+.cps-ci-pending-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.cps-ci-pending-actions .cps-btn{height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;gap:4px}
+@media (max-width:768px){.cps-chat-illust-drawall{height:22px;font-size:10px;padding:0 6px}
+.cps-ci-pending{padding:8px 8px 7px}
+.cps-ci-pending-title{font-size:11px}
+.cps-ci-pending-prompt{font-size:10.5px;-webkit-line-clamp:2}
+.cps-ci-pending-actions .cps-btn{height:24px;font-size:10.5px;padding:0 6px}}
+/* R8.7: robust scroll containers for workflow visualizer + combobox/search/autocomplete menus */
+.cps-viz-inspector{min-height:0!important;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}
+.cps-viz-body[data-mobile-view="inspector"] .cps-viz-inspector{min-height:0!important;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}
+.cps-search-combo-menu,.cps-combo-menu,.cps-ac-list{overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}

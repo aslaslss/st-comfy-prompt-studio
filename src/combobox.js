@@ -12,8 +12,9 @@
  *  - focus / click on the input or the toggle button opens the FULL list and
  *    highlights the current value (no filtering until the user actually types);
  *  - typing filters options by case-insensitive substring;
- *  - options are selected on `pointerdown` with preventDefault() so mobile
- *    blur/focusout timing can never close the list before the tap lands;
+ *  - touch/pen pointerdown never calls preventDefault() so native scrolling and
+ *    inertia stay smooth; selection is committed on pointerup only after a
+ *    non-drag gesture (movement <= 8px) lands on the same option;
  *  - selecting / clearing dispatches bubbling `input` + `change` events so the
  *    existing data-bind and inspector handlers keep working unchanged.
  */
@@ -93,10 +94,16 @@ export function createComboboxManager({ getList } = {}) {
         lastTogglePointerAt: 0,
         lastClearPointerAt: 0,
         lastPointerSelectAt: 0,
+        lastDragSuppressClickAt: 0,
     };
     let popover = null;
     let attached = false;
     let suppressFocusOpen = false;
+    let pointerInPopover = false;
+    let dragState = { active: false, pointerId: null, startX: 0, startY: 0, moved: false, item: null, pointerType: '' };
+    const resetDragState = () => {
+        dragState = { active: false, pointerId: null, startX: 0, startY: 0, moved: false, item: null, pointerType: '' };
+    };
 
     function focusInput(input) {
         if (isTouchViewport()) return;
@@ -119,7 +126,10 @@ export function createComboboxManager({ getList } = {}) {
         popover.hidden = true;
         document.body.appendChild(popover);
         popover.addEventListener('pointerdown', onPopoverPointerDown);
-        popover.addEventListener('mousedown', (event) => event.preventDefault());
+        popover.addEventListener('pointermove', onPopoverPointerMove, { passive: true });
+        popover.addEventListener('pointerup', onPopoverPointerUp);
+        popover.addEventListener('pointercancel', onPopoverPointerUp);
+        popover.addEventListener('mousedown', onPopoverMouseDown);
         popover.addEventListener('click', onPopoverClick);
         return popover;
     }
@@ -249,6 +259,8 @@ export function createComboboxManager({ getList } = {}) {
     }
 
     function close() {
+        resetDragState();
+        pointerInPopover = false;
         if (!state.open && (!popover || popover.hidden)) return;
         const input = state.input;
         state.open = false;
@@ -289,20 +301,71 @@ export function createComboboxManager({ getList } = {}) {
         input.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
+    function onPopoverMouseDown(event) {
+        // Only block focus-loss when pressing an actual option; never preventDefault on
+        // the scrollbar track/thumb so desktop dragging and wheel scrolling work normally.
+        if (event.target?.closest?.('.cps-combo-item')) event.preventDefault();
+    }
+
     function onPopoverPointerDown(event) {
-        const item = event.target?.closest?.('.cps-combo-item');
-        if (!item) return;
-        // Prevent the input from blurring before the tap is handled (mobile).
-        event.preventDefault();
-        event.stopPropagation();
-        select(item.dataset.value ?? '');
+        pointerInPopover = true;
+        const item = event.target?.closest?.('.cps-combo-item') || null;
+        if (!item) {
+            resetDragState();
+            return;
+        }
+        // Never call preventDefault() here (especially for touch/pen): native scroll must stay smooth.
+        dragState = {
+            active: true,
+            pointerId: event.pointerId ?? null,
+            startX: Number(event.clientX) || 0,
+            startY: Number(event.clientY) || 0,
+            moved: false,
+            item,
+            pointerType: String(event.pointerType || ''),
+        };
+    }
+
+    function onPopoverPointerMove(event) {
+        if (!dragState.active) return;
+        if (dragState.pointerId !== null && event.pointerId !== undefined && event.pointerId !== dragState.pointerId) return;
+        const dx = (Number(event.clientX) || 0) - dragState.startX;
+        const dy = (Number(event.clientY) || 0) - dragState.startY;
+        if (Math.hypot(dx, dy) > 8) dragState.moved = true;
+    }
+
+    function onPopoverPointerUp(event) {
+        const isCancel = event.type === 'pointercancel';
+        const wasActive = dragState.active;
+        const moved = dragState.moved || isCancel;
+        const startItem = dragState.item;
+        const endItem = event.target?.closest?.('.cps-combo-item') || null;
+        const sameItem = Boolean(startItem && endItem && startItem === endItem);
+        // R8.7.1: a drag/scroll release may still be followed by a click event; suppress selection for 450ms.
+        if (moved) state.lastDragSuppressClickAt = Date.now();
+        resetDragState();
+        setTimeout(() => { pointerInPopover = false; }, 120);
+        if (!isCancel && wasActive && !moved && sameItem) {
+            select(startItem.dataset.value ?? '');
+        }
     }
 
     function onPopoverClick(event) {
         if (Date.now() - state.lastPointerSelectAt < 500) return;
+        if (Date.now() - state.lastDragSuppressClickAt < 450) return;
         const item = event.target?.closest?.('.cps-combo-item');
         if (!item) return;
         select(item.dataset.value ?? '');
+    }
+
+    function onGlobalPointerEnd(event) {
+        if (!pointerInPopover) return;
+        const target = event.target;
+        const inside = Boolean(popover && target instanceof Node && popover.contains(target));
+        if (inside) return;
+        // R8.7.1: pointerdown inside the popover but released outside means popover's own pointerup never fires; reset stale state.
+        resetDragState();
+        setTimeout(() => { pointerInPopover = false; }, 120);
     }
 
     function onDocPointerDown(event) {
@@ -378,6 +441,8 @@ export function createComboboxManager({ getList } = {}) {
         if (!(target instanceof Element) || target !== state.input) return;
         setTimeout(() => {
             if (!state.open) return;
+            // User is dragging the scrollbar or scrolling inside the popover: never close the list.
+            if (pointerInPopover) return;
             const active = document.activeElement;
             if (active === state.input) return;
             if (popover && active && popover.contains(active)) return;
@@ -443,6 +508,8 @@ export function createComboboxManager({ getList } = {}) {
         document.addEventListener('keydown', onDocKeyDown, true);
         window.addEventListener('scroll', onScroll, true);
         window.addEventListener('resize', onResize);
+        window.addEventListener('pointerup', onGlobalPointerEnd, true);
+        window.addEventListener('pointercancel', onGlobalPointerEnd, true);
         activeManager = manager;
         return manager;
     }
@@ -464,7 +531,11 @@ export function createComboboxManager({ getList } = {}) {
             document.removeEventListener('keydown', onDocKeyDown, true);
             window.removeEventListener('scroll', onScroll, true);
             window.removeEventListener('resize', onResize);
+            window.removeEventListener('pointerup', onGlobalPointerEnd, true);
+            window.removeEventListener('pointercancel', onGlobalPointerEnd, true);
         }
+        resetDragState();
+        pointerInPopover = false;
         if (activeManager === manager) activeManager = null;
     }
 

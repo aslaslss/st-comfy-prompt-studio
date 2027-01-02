@@ -1818,12 +1818,31 @@ export const chatIllustrationMethods = {
         // R8.2: silently prune stale loading/planning skeletons not owned by a live running task (e.g. after page refresh).
         if (Array.isArray(msg.extra?.cpsImages)) {
             const isRunningNow = this._chatIllustRunning instanceof Set && this._chatIllustRunning.has(seqKey);
-            const beforeCount = msg.extra.cpsImages.length;
-            msg.extra.cpsImages = msg.extra.cpsImages.filter((img) => {
-                if (!img || (img.loading !== true && img.planning !== true)) return true;
-                return isRunningNow;
-            });
-            if (msg.extra.cpsImages.length !== beforeCount) ctx.saveChatDebounced?.();
+            let mutated = false;
+            const kept = [];
+            for (const img of msg.extra.cpsImages) {
+                if (!img) { kept.push(img); continue; }
+                const hasPrompt = Boolean(String(img.positive || '').trim() || String(img.rawPrompt || '').trim());
+                const isSkeleton = img.planning === true || (img.loading === true && !hasPrompt);
+                // R8.7.1: cards currently being drawn manually (drawPendingChatIllustration) must never be打回 pending on re-render.
+                const isCardActive = isRunningNow || (this._chatIllustDrawingIds instanceof Set && this._chatIllustDrawingIds.has(img.id));
+                if (isSkeleton) {
+                    if (isCardActive) kept.push(img);
+                    else mutated = true;
+                    continue;
+                }
+                if (img.loading === true && hasPrompt && !isCardActive) {
+                    img.loading = false;
+                    img.status = 'pending';
+                    img.errorMsg = '';
+                    mutated = true;
+                }
+                kept.push(img);
+            }
+            if (mutated) {
+                msg.extra.cpsImages = kept;
+                ctx.saveChatDebounced?.();
+            }
         }
         const currentSwipe = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
         // R8.2: swipe isolation — only show illustrations belonging to the current swipe (legacy items without swipeId remain visible).
@@ -1857,6 +1876,11 @@ export const chatIllustrationMethods = {
         el.querySelectorAll('.cps-chat-illust-wrap').forEach((node) => node.remove());
         this.renderChatMessageComics?.(Number(mesId), { forceRender });
 
+        const hasPromptText = (img) => Boolean(String(img?.positive || '').trim() || String(img?.rawPrompt || '').trim());
+        const promptPreviewText = (img) => {
+            const raw = String(img?.positive || img?.rawPrompt || '').replace(/\s+/g, ' ').trim();
+            return raw.length > 150 ? `${raw.slice(0, 150)}…` : raw;
+        };
         const buildCardHtml = (img, idx) => {
             if (img.loading) {
                 const skeletonLabel = img.planning
@@ -1868,6 +1892,33 @@ export const chatIllustrationMethods = {
                         <button type="button" class="cps-chat-illust-del" data-cps-img-delete data-illust-id="${htmlValue(img.id)}" title="取消/移除">×</button>
                     </div>`;
             }
+            const hasPrompt = hasPromptText(img);
+            const cardStatus = String(img.status || '');
+            const pendingState = cardStatus === 'error'
+                ? 'error'
+                : (cardStatus === 'pending' || (!cardStatus && hasPrompt && !img.historyId)) ? 'pending' : '';
+            if (!img.url && hasPrompt && pendingState) {
+                const status = pendingState;
+                const errText = status === 'error' && img.errorMsg
+                    ? `<div class="cps-ci-pending-error" title="${htmlValue(img.errorMsg)}">失败原因：${htmlValue(String(img.errorMsg).slice(0, 90))}</div>`
+                    : '';
+                return `
+                <div class="cps-chat-illust-card is-${status}" data-cps-illust-status="${status}" data-illust-index="${idx}" data-illust-id="${htmlValue(img.id)}">
+                    <button type="button" class="cps-chat-illust-del" data-cps-img-delete data-illust-id="${htmlValue(img.id)}" title="删除提示词卡片">×</button>
+                    <div class="cps-ci-pending">
+                        <div class="cps-ci-pending-head">
+                            <span class="cps-ci-pending-title">${htmlValue(img.title || '待出图')}</span>
+                            ${img.aspect ? `<span class="cps-ci-pending-aspect">${htmlValue(img.aspect)}</span>` : ''}
+                        </div>
+                        <div class="cps-ci-pending-prompt">${htmlValue(promptPreviewText(img))}</div>
+                        ${errText}
+                        <div class="cps-ci-pending-actions">
+                            <button type="button" class="cps-btn cps-btn-primary cps-btn-xs" data-cps-illust-draw="${htmlValue(img.id)}">${status === 'error' ? '↻ 重试出图' : '⚡ 点击出图'}</button>
+                            <button type="button" class="cps-btn cps-btn-ghost cps-btn-xs" data-cps-illust-edit="${htmlValue(img.id)}">✏️ 微调</button>
+                        </div>
+                    </div>
+                </div>`;
+            }
             return `
                 <div class="cps-chat-illust-card" data-cps-img-action data-illust-index="${idx}" data-illust-id="${htmlValue(img.id)}" data-history-id="${htmlValue(img.historyId || '')}">
                     ${img.url ? `<img src="${htmlValue(img.url)}" alt="${htmlValue(img.title || '场景插画')}" loading="lazy">` : `<div class="cps-chat-illust-skeleton">图片缓存已清理</div>`}
@@ -1876,7 +1927,7 @@ export const chatIllustrationMethods = {
                 </div>`;
         };
 
-        const createContainer = (listHtml, count, { anchorParagraph = null, existingTitles = [] } = {}) => {
+        const createContainer = (listHtml, count, { anchorParagraph = null, existingTitles = [], pendingCount = 0, forceShowDrawAll = false } = {}) => {
             const wrap = document.createElement('div');
             wrap.className = `cps-chat-illust-wrap ${collapsed ? 'is-collapsed' : ''}`;
             wrap.dataset.mesId = String(mesId);
@@ -1893,6 +1944,7 @@ export const chatIllustrationMethods = {
                         <span>🖼️ 场景插画 (${count})</span>
                         <span class="cps-meta">${collapsed ? '展开 ▾' : '收起 ▴'}</span>
                     </button>
+                    ${pendingCount >= 2 || forceShowDrawAll ? `<button type="button" class="cps-chat-illust-drawall" data-cps-illust-draw-all title="按顺序绘制本组全部待出图卡片">⚡ 全部出图</button>` : ''}
                     <button type="button" class="cps-chat-illust-add${isBusy ? ' is-busy' : ''}" data-ci-add title="再补画 1 张插图"${isBusy ? ' disabled' : ''}>${isBusy ? '<i class="fa-solid fa-spinner fa-spin"></i>' : '<i class="fa-solid fa-plus"></i>'}</button>
                 </div>
                 <div class="cps-chat-illust-grid" ${collapsed ? 'hidden' : ''}>${listHtml}</div>`;
@@ -1915,6 +1967,44 @@ export const chatIllustrationMethods = {
                     avoidTitles: titles.slice(),
                     triggerBtn: addBtn,
                 }).catch((e) => this.reportError?.(e, '生成正文插图失败'));
+            });
+            // R8.7: pending/error card actions (draw single / draw all / quick edit / card tap).
+            wrap.addEventListener('click', (event) => {
+                const target = event.target instanceof Element ? event.target : null;
+                if (!target) return;
+                const drawAll = target.closest('[data-cps-illust-draw-all]');
+                if (drawAll) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.drawAllPendingChatIllustrations(Number(mesId), { forceRender: true }).catch((e) => this.reportError?.(e, '批量出图失败'));
+                    return;
+                }
+                const drawBtn = target.closest('[data-cps-illust-draw]');
+                if (drawBtn) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.drawPendingChatIllustration(Number(mesId), drawBtn.dataset.cpsIllustDraw || '', { forceRender: true }).catch((e) => this.reportError?.(e, '生成正文插图失败'));
+                    return;
+                }
+                const editBtn = target.closest('[data-cps-illust-edit]');
+                if (editBtn) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const id = editBtn.dataset.cpsIllustEdit || '';
+                    const item = (Array.isArray(msg.extra?.cpsImages) ? msg.extra.cpsImages : []).find((x) => x && x.id === id);
+                    if (item) {
+                        this.openQuickImageEditDrawer({ ...item, mesId: Number(mesId) }, {
+                            onRegenerated: (res, info) => this.onChatIllustrationRegenerated(Number(mesId), item, res, info),
+                        });
+                    }
+                    return;
+                }
+                const pendingCard = target.closest('.cps-chat-illust-card.is-pending, .cps-chat-illust-card.is-error');
+                if (pendingCard && !target.closest('button')) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.drawPendingChatIllustration(Number(mesId), pendingCard.dataset.illustId || '', { forceRender: true }).catch((e) => this.reportError?.(e, '生成正文插图失败'));
+                }
             });
 
             bindUnifiedImageGestures(wrap, {
@@ -1966,10 +2056,22 @@ export const chatIllustrationMethods = {
                     if (!grouped.has(pIdx)) grouped.set(pIdx, []);
                     grouped.get(pIdx).push({ item, idx });
                 });
+                // R8.7.1: when pending cards are split across paragraphs (each paragraph < 2), show one floor-level "⚡ 全部出图" button on the first paragraph that has pending cards.
+                const pendingCountOfGroup = (group) => group.filter(({ item }) => item && !item.url && item.loading !== true && hasPromptText(item)).length;
+                const floorPendingCount = resolvedItems.filter((item) => item && !item.url && item.loading !== true && hasPromptText(item)).length;
+                let anyGroupHasDrawAll = false;
+                for (const group of grouped.values()) {
+                    if (pendingCountOfGroup(group) >= 2) { anyGroupHasDrawAll = true; break; }
+                }
+                const needFloorDrawAll = floorPendingCount >= 2 && !anyGroupHasDrawAll;
+                let floorDrawAllPlaced = false;
                 for (const [pIdx, group] of grouped.entries()) {
                     const html = group.map(({ item, idx }) => buildCardHtml(item, idx)).join('');
                     const existingTitles = group.map(({ item }) => String(item?.title || '').trim()).filter(Boolean);
-                    const wrap = createContainer(html, group.length, { anchorParagraph: pIdx, existingTitles });
+                    const pendingCount = pendingCountOfGroup(group);
+                    const forceShowDrawAll = needFloorDrawAll && !floorDrawAllPlaced && pendingCount >= 1;
+                    if (forceShowDrawAll) floorDrawAllPlaced = true;
+                    const wrap = createContainer(html, group.length, { anchorParagraph: pIdx, existingTitles, pendingCount, forceShowDrawAll });
                     paragraphs[pIdx].insertAdjacentElement('afterend', wrap);
                 }
                 return;
@@ -1978,7 +2080,8 @@ export const chatIllustrationMethods = {
 
         const allHtml = resolvedItems.map((img, idx) => buildCardHtml(img, idx)).join('');
         const allTitles = resolvedItems.map((item) => String(item?.title || '').trim()).filter(Boolean);
-        mesText.insertAdjacentElement('afterend', createContainer(allHtml, resolvedItems.length, { anchorParagraph: null, existingTitles: allTitles }));
+        const allPendingCount = resolvedItems.filter((item) => item && !item.url && item.loading !== true && hasPromptText(item)).length;
+        mesText.insertAdjacentElement('afterend', createContainer(allHtml, resolvedItems.length, { anchorParagraph: null, existingTitles: allTitles, pendingCount: allPendingCount }));
     },
 
     async onChatIllustrationRegenerated(mesId, oldItem, res, { replaceInPlace = true, prompt = '', rawPrompt = '' } = {}) {
@@ -1997,7 +2100,11 @@ export const chatIllustrationMethods = {
             title: oldItem.title || '场景插画',
             anchorParagraph: oldItem.anchorParagraph ?? 0,
             aspect: oldItem.aspect || '',
+            framing: oldItem.framing || 'full',
             directorNote: oldItem.directorNote || '',
+            loading: false,
+            status: 'done',
+            errorMsg: '',
             swipeId: inheritedSwipe,
             positive: prompt || res?.positive || oldItem.positive || '',
             rawPrompt: rawPrompt || oldItem.rawPrompt || oldItem.positive || '',
@@ -2016,6 +2123,103 @@ export const chatIllustrationMethods = {
         }
         ctx.saveChatDebounced?.();
         this.renderChatMessageIllustrations(mesId);
+    },
+
+    /** R8.7: draw one pending/error illustration card (keep prompt on failure, never delete the card). */
+    async drawPendingChatIllustration(mesId, illustId, { forceRender = true } = {}) {
+        const ctx = getSTContext();
+        const msg = ctx?.chat?.[Number(mesId)];
+        if (!msg || !illustId) return false;
+        // R8.7.1: per-card in-flight guard so rapid double clicks never submit generate() twice.
+        if (!(this._chatIllustDrawingIds instanceof Set)) this._chatIllustDrawingIds = new Set();
+        if (this._chatIllustDrawingIds.has(illustId)) return false;
+        msg.extra = msg.extra || {};
+        msg.extra.cpsImages = Array.isArray(msg.extra.cpsImages) ? msg.extra.cpsImages : [];
+        const target = msg.extra.cpsImages.find((x) => x && x.id === illustId);
+        if (!target) return false;
+        const prompt = String(target.positive || target.rawPrompt || '').trim();
+        if (!prompt) return false;
+        if (target.loading === true && target.status === 'loading') return false;
+        const cfg = getChatIllustrationSettings();
+        const aspect = String(target.aspect || '').trim();
+        const aspectDims = cfg.autoAspectRatio !== false && aspect && PANEL_ASPECTS[aspect] ? PANEL_ASPECTS[aspect] : null;
+        const framing = String(target.framing || 'full');
+        const stripFacialPre = framing === 'lower_body' || framing === 'from_behind';
+        const taskProfileId = resolveProfileIdForTask('chatIllustration');
+        this._chatIllustDrawingIds.add(illustId);
+        try {
+            target.loading = true;
+            target.status = 'loading';
+            target.errorMsg = '';
+            ctx.saveChatDebounced?.();
+            this.renderChatMessageIllustrations(Number(mesId), { forceRender: Boolean(forceRender) });
+            try {
+                await this.generate?.({
+                    overridePositive: prompt,
+                    rawPrompt: target.rawPrompt || '',
+                    ...(aspectDims ? { overrideWidth: aspectDims.w, overrideHeight: aspectDims.h } : {}),
+                    ...(stripFacialPre ? { stripFacialPreWords: true } : {}),
+                    overrideProfileId: taskProfileId || undefined,
+                    disableDynamicState: true,
+                    source: 'chat-illustration',
+                    taskType: 'chatIllustration',
+                    characterIds: Array.isArray(target.characterIds) ? target.characterIds : [],
+                    outfitIds: Array.isArray(target.outfitIds) ? target.outfitIds : [],
+                    silentPreview: true,
+                    silentExternal: true,
+                    returnResult: true,
+                    onSuccess: (res) => {
+                        const cur = msg.extra?.cpsImages?.find((x) => x && x.id === illustId);
+                        if (!cur) return;
+                        cur.loading = false;
+                        cur.status = 'done';
+                        cur.errorMsg = '';
+                        cur.historyId = res?.historyId || res?.record?.id || '';
+                        cur.diskPath = res?.diskPath || res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || cur.diskPath || '';
+                        cur.seed = res?.seed ?? -1;
+                        cur.profileId = res?.profileId || res?.record?.profileId || taskProfileId || '';
+                        cur.rawPrompt = target.rawPrompt || cur.rawPrompt || '';
+                        cur.width = res?.width || res?.record?.gen?.width || 0;
+                        cur.height = res?.height || res?.record?.gen?.height || 0;
+                        ctx.saveChatDebounced?.();
+                        this.renderChatMessageIllustrations(Number(mesId), { forceRender: Boolean(forceRender) });
+                    },
+                });
+                return true;
+            } catch (err) {
+                const cur = msg.extra?.cpsImages?.find((x) => x && x.id === illustId);
+                if (cur) {
+                    cur.loading = false;
+                    cur.status = 'error';
+                    cur.errorMsg = String(err?.message || err).slice(0, 120);
+                    ctx.saveChatDebounced?.();
+                    this.renderChatMessageIllustrations(Number(mesId), { forceRender: Boolean(forceRender) });
+                    try { toast(`出图失败：${cur.errorMsg}（提示词已保留，可点击重试）`, 'warning'); } catch { /* ignore */ }
+                }
+                return false;
+            }
+        } finally {
+            this._chatIllustDrawingIds.delete(illustId);
+        }
+    },
+
+    /** R8.7: sequentially draw all pending/error illustration cards on a floor. */
+    async drawAllPendingChatIllustrations(mesId, { forceRender = true } = {}) {
+        const ctx = getSTContext();
+        const msg = ctx?.chat?.[Number(mesId)];
+        if (!msg?.extra?.cpsImages) return 0;
+        const currentSwipe = Number.isInteger(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
+        const targets = msg.extra.cpsImages.filter((x) => x
+            && (x.swipeId === undefined || Number(x.swipeId) === currentSwipe)
+            && x.loading !== true
+            && (x.status === 'pending' || x.status === 'error')
+            && Boolean(String(x.positive || '').trim() || String(x.rawPrompt || '').trim()));
+        let drawn = 0;
+        for (const card of targets) {
+            const ok = await this.drawPendingChatIllustration(Number(mesId), card.id, { forceRender });
+            if (ok) drawn += 1;
+        }
+        return drawn;
     },
 
     async runStoryboardForMessage(mesId, { forceCount = 0, targetParagraph = null, avoidTitles = [] } = {}) {
@@ -2297,9 +2501,12 @@ export const chatIllustrationMethods = {
             if (!(auto && !manualMode)) return;
             if (!msg.extra) return;
             if (Number(msg.extra.cpsAutoDoneSwipe) !== swipeId) return;
-            const generated = Array.isArray(msg.extra.cpsImages)
-                && msg.extra.cpsImages.some((x) => x && !x.loading && (x.historyId || x.seed >= 0));
-            if (generated) return;
+            // R8.7: any prompt card (pending/error/done) for this swipe keeps auto-done state so we never burn storyboard tokens twice.
+            const hasPromptCard = Array.isArray(msg.extra.cpsImages)
+                && msg.extra.cpsImages.some((x) => x
+                    && (x.swipeId === undefined || Number(x.swipeId) === swipeId)
+                    && (String(x.positive || '').trim() || String(x.rawPrompt || '').trim()));
+            if (hasPromptCard) return;
             delete msg.extra.cpsAutoDoneSwipe;
             delete msg.extra.cpsAutoDoneSig;
             ctx.saveChatDebounced?.();
@@ -2419,11 +2626,13 @@ export const chatIllustrationMethods = {
             }
             msg.extra.cpsImages = Array.isArray(msg.extra.cpsImages) ? msg.extra.cpsImages : [];
 
-            // Insert progressive skeleton placeholders first
+            // R8.7: immediately create persistent pending cards with prompts (never lose prompts on offline/refresh fail).
             const placeholders = items.map((entry) => {
                 const ph = {
                     id: makeId('ci'),
-                    loading: true,
+                    loading: false,
+                    status: 'pending',
+                    errorMsg: '',
                     title: entry.item.title || '场景插画',
                     anchorParagraph: entry.item.anchorParagraph ?? 0,
                     aspect: entry.item.aspect || '',
@@ -2448,54 +2657,15 @@ export const chatIllustrationMethods = {
             } else {
                 for (const { ph } of placeholders) msg.extra.cpsImages.push(ph);
             }
+            ctx.saveChatDebounced?.();
             this.renderChatMessageIllustrations(mesId, { forceRender: Boolean(forceRender) });
-
-            // Generate each image progressively via existing ComfyUI queue
-            const taskProfileId = resolveProfileIdForTask('chatIllustration');
-            for (const { ph, entry } of placeholders) {
-                if (!msg.extra.cpsImages.some((x) => x.id === ph.id)) continue; // cancelled by user
-                try {
-                    const entryAspect = String(entry.item?.aspect || '').trim();
-                    const aspectDims = cfg.autoAspectRatio !== false && entryAspect && PANEL_ASPECTS[entryAspect] ? PANEL_ASPECTS[entryAspect] : null;
-                    const entryFraming = String(entry.framing || 'full');
-                    const stripFacialPre = entryFraming === 'lower_body' || entryFraming === 'from_behind';
-                    await this.generate?.({
-                        overridePositive: entry.prompt,
-                        rawPrompt: entry.rawPrompt || '',
-                        ...(aspectDims ? { overrideWidth: aspectDims.w, overrideHeight: aspectDims.h } : {}),
-                        ...(stripFacialPre ? { stripFacialPreWords: true } : {}),
-                        overrideProfileId: taskProfileId || undefined,
-                        disableDynamicState: true,
-                        source: 'chat-illustration',
-                        taskType: 'chatIllustration',
-                        characterIds: entry.characterIds,
-                        outfitIds: entry.outfitIds,
-                        silentPreview: true,
-                        silentExternal: true,
-                        returnResult: true,
-                        onSuccess: (res) => {
-                            const target = msg.extra.cpsImages.find((x) => x.id === ph.id);
-                            if (!target) return;
-                            target.loading = false;
-                            target.historyId = res?.historyId || res?.record?.id || '';
-                            // R8.2 cross-device: persist server disk path so illustrations survive cleared IndexedDB / other devices.
-                            target.diskPath = res?.diskPath || res?.record?.images?.[0]?.diskPath || res?.images?.[0]?.diskPath || '';
-                            target.seed = res?.seed ?? -1;
-                            target.profileId = res?.profileId || res?.record?.profileId || taskProfileId || '';
-                            target.rawPrompt = entry.rawPrompt || target.rawPrompt || '';
-                            target.width = res?.width || res?.record?.gen?.width || 0;
-                            target.height = res?.height || res?.record?.gen?.height || 0;
-                            ctx.saveChatDebounced?.();
-                            this.renderChatMessageIllustrations(mesId, { forceRender: Boolean(forceRender) });
-                        },
-                    });
-                } catch (err) {
-                    const idx = msg.extra.cpsImages.findIndex((x) => x.id === ph.id);
-                    if (idx >= 0) msg.extra.cpsImages.splice(idx, 1);
-                    rollbackAutoDone();
-                    this.renderChatMessageIllustrations(mesId, { forceRender: Boolean(forceRender) });
-                    this.reportError?.(err, '生成正文插图失败');
-                }
+            if (cfg.autoSubmitComfy === false) {
+                try { toast(`已生成 ${placeholders.length} 张分镜提示词卡片，点击卡片即可出图`, 'success'); } catch { /* ignore */ }
+                return;
+            }
+            for (const { ph } of placeholders) {
+                if (!msg.extra.cpsImages.some((x) => x && x.id === ph.id)) continue; // cancelled by user
+                await this.drawPendingChatIllustration(Number(mesId), ph.id, { forceRender: Boolean(forceRender) });
             }
         } catch (error) {
             if (dropPlanningEntry()) {
@@ -2601,6 +2771,7 @@ export const chatIllustrationMethods = {
                     <label>自动生成开关</label>
                     <label class="cps-check"><input type="checkbox" data-ci-bind="autoIllustOnReply" ${wantsAutoIllust(cfg) ? 'checked' : ''}><span>随正文自动生成插图</span></label>
                     <label class="cps-check"><input type="checkbox" data-ci-bind="autoComicOnReply" ${wantsAutoComic(cfg) ? 'checked' : ''}><span>随正文自动生成多宫格漫画</span></label>
+                    <label class="cps-check"><input type="checkbox" data-ci-bind="autoSubmitComfy" ${cfg.autoSubmitComfy !== false ? 'checked' : ''}><span>分镜出词后自动提交 ComfyUI 出图（关闭则仅生成待出图提示词框，点击卡片再画；断连/失败始终保留提示词不丢失）</span></label>
                     <span class="cps-meta">两项可独立开启；全关即仅手动点击楼层画笔/漫画图标触发。</span>
                 </div>
                 <div class="cps-field">

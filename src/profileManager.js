@@ -2253,6 +2253,7 @@ export function normalizeChatIllustrationSettings(input) {
         smartMaxCount: clampNumber(raw.smartMaxCount, 1, 4, 3),
         autoAspectRatio: raw.autoAspectRatio !== false,
         autoMatchStagingRefs: raw.autoMatchStagingRefs !== false,
+        autoSubmitComfy: raw.autoSubmitComfy !== false,
         autoAddNewChar: raw.autoAddNewChar === true,
         collapsePolicy: ['all_open', 'latest2', 'all_collapsed'].includes(raw.collapsePolicy) ? raw.collapsePolicy : 'latest2',
         systemPrompt,
