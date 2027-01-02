@@ -671,7 +671,7 @@ export function stripLegacyBodyNumbers(text) {
 }
 
 export function isFaceCloseupPromptText(text = '') {
-    return /(extreme close[- ]?up|close[- ]?up on face|face closeup|facial close[- ]?up|headshot|face only|portrait of (?:a|an|the) face)/i.test(String(text || ''));
+    return /(extreme close[- ]?up|tight close[- ]?up|close[- ]?up(?: vertical)? portrait|close[- ]?up on face|face[- ]?close[- ]?up|facial close[- ]?up|headshot|face only|portrait of (?:a|an|the) face)/i.test(String(text || ''));
 }
 
 /**

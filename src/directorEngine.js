@@ -139,13 +139,20 @@ export const SCENE_CONNECTORS = Object.freeze([
 
 /** Normalizes full-width Chinese punctuation used between English / @ tokens. */
 export function cleanDirectorSlotPunctuation(text) {
-    return String(text || '')
+    const src = String(text || '');
+    const protectedQuotes = [];
+    const masked = src.replace(/"[^"]*"/g, (m) => {
+        protectedQuotes.push(m);
+        return `\u0000${protectedQuotes.length - 1}\u0000`;
+    });
+    const cleaned = masked
         .replace(/[，、]/g, ', ')
         .replace(/；/g, '; ')
         .replace(/\s*,\s*/g, ', ')
         .replace(/\s*;\s*/g, '; ')
         .replace(/\s+/g, ' ')
         .trim();
+    return cleaned.replace(/\u0000(\d+)\u0000/g, (_, idx) => protectedQuotes[Number(idx)] ?? '');
 }
 
 /** Normalizes separators between consecutive @character tokens to connectorCharacter. */

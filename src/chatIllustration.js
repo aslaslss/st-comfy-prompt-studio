@@ -535,7 +535,15 @@ function buildComicPageCorePrompt(panels = [], {
                     const pos = expandClean(sub.position || '', { indoor, allowRain });
                     const act = expandClean(sub.action || '', { indoor, allowRain });
                     let protOutfit = expandClean(sub.outfit || '', { indoor, allowRain });
-                    if (!protOutfit) protOutfit = PROTAGONIST_DEFAULT_OUTFIT;
+                    const subFraming = detectShotFraming(`${p?.camera || ''} ${p?.scenePrompt || ''} ${pos}`);
+                    if (!protOutfit && shouldDefaultProtagonistOutfit({
+                        framing: subFraming,
+                        pos,
+                        act,
+                        scene: `${p?.scenePrompt || ''} ${envRaw} ${contextText || ''}`,
+                    })) {
+                        protOutfit = PROTAGONIST_DEFAULT_OUTFIT;
+                    }
                     const outfitClause = formatSubjectOutfitClause(protOutfit);
                     clauses.push([baseDesc, pos, outfitClause, act].filter(Boolean).join(', '));
                     continue;
@@ -555,13 +563,21 @@ function buildComicPageCorePrompt(panels = [], {
         }
         let textBit = '';
         if (nativeText) {
-            const quoteBits = [];
+            const grouped = { speech: [], thought: [], shout: [], narration: [] };
             for (const b of p.bubbles || []) {
                 if (!b?.text) continue;
-                quoteBits.push(`"${String(b.text).slice(0, 24)}"`);
+                const style = String(b.style || 'speech').trim().toLowerCase();
+                const key = Object.prototype.hasOwnProperty.call(grouped, style) ? style : 'speech';
+                const safeBubbleText = String(b.text).replace(/"/g, "'").slice(0, 24);
+                grouped[key].push(`"${safeBubbleText}"`);
             }
+            const styleBits = [];
+            if (grouped.speech.length) styleBits.push(`clean white Chinese speech bubble containing ${grouped.speech.join(' / ')}`);
+            if (grouped.thought.length) styleBits.push(`cloud-shaped Chinese thought bubble containing ${grouped.thought.join(' / ')}`);
+            if (grouped.shout.length) styleBits.push(`jagged Chinese shout bubble containing ${grouped.shout.join(' / ')}`);
+            if (grouped.narration.length) styleBits.push(`clean rectangular Chinese narration caption box containing ${grouped.narration.join(' / ')}`);
+            if (styleBits.length) textBit = styleBits.join(', ');
             const sfxText = p.sfx && (p.sfx.text || typeof p.sfx === 'string') ? String(p.sfx.text || p.sfx).trim() : '';
-            if (quoteBits.length) textBit = `native white Chinese speech bubble(s) containing ${quoteBits.join(' / ')}`;
             if (sfxText) textBit += `${textBit ? ', ' : ''}bold colorful comic SFX lettering "${sfxText.slice(0, 10)}"`;
         }
         // R8.2: never repeat full ~80-word appearance per panel; bind concise visual referent + camera/position/outfit/action/environment; no "Setting:" colon header.
@@ -1015,13 +1031,47 @@ function isFemaleProtagonistContext(sub, contextText = '') {
     return /\b(?:female|woman)\s+(?:protagonist|user|player|mc)\b|\b(?:protagonist|user|player|mc)\s+(?:is\s+)?(?:a\s+)?(?:female|woman)\b/i.test(ctx);
 }
 
-function protagonistForegroundPhrase(sub, contextText = '') {
-    return isFemaleProtagonistContext(sub, contextText)
-        ? 'a faceless young woman (female first-person protagonist, head cropped out of frame, viewed from behind)'
-        : 'a faceless young man (male first-person protagonist, head cropped out of frame, viewed from behind)';
+function cleanProtagonistFallbackText(val) {
+    return String(val || '')
+        .replace(/[\u4e00-\u9fff]+/g, ' ')
+        .replace(STYLE_NOISE_RE, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/^[,\s;]+|[,\s;]+$/g, '')
+        .trim();
 }
 
-const PROTAGONIST_DEFAULT_OUTFIT = 'casual dark t-shirt and pants';
+function protagonistForegroundPhrase(sub, contextText = '') {
+    const fallback = cleanProtagonistFallbackText(sub?.appearanceFallback || '');
+    if (fallback && /\b(?:man|male|boy|woman|female|girl)\b/i.test(fallback)) {
+        const hasAnon = /\b(?:faceless|cropped|behind|jawline|pov|silhouette|partial|edge)\b/i.test(fallback);
+        if (hasAnon) return fallback;
+        if (/^(?:a|an|the)\s+/i.test(fallback)) return fallback.replace(/^(a|an|the)\s+/i, '$1 faceless ');
+        return `faceless ${fallback}`;
+    }
+    return isFemaleProtagonistContext(sub, contextText) ? 'a faceless young woman' : 'a faceless young man';
+}
+
+const PROTAGONIST_DEFAULT_OUTFIT = 'casual dark t-shirt';
+const PROTAGONIST_PARTIAL_ONLY_RE = /\b(?:hands?|fingers?|wrists?|jawline|lips?)\b/i;
+const PROTAGONIST_BROAD_BODY_RE = /\b(?:torso|chest|shoulders?|back|arms?|upper[- ]?body|full[- ]?body|body)\b/i;
+const NUDE_SCENE_RE = /\b(?:nude|naked|unclothed|undressed|topless|bottomless|bare\s+(?:chest|chested))\b/i;
+
+function isPartialProtagonistShot(pos = '', act = '') {
+    const pa = `${pos || ''} ${act || ''}`.trim();
+    if (!pa) return false;
+    if (!PROTAGONIST_PARTIAL_ONLY_RE.test(pa)) return false;
+    // R8.6.2: only inspect the protagonist's own placement/visible body in `pos`;
+    // never let `act` words describing the heroine's back/shoulder/chest cancel partial-shot detection.
+    return !PROTAGONIST_BROAD_BODY_RE.test(String(pos || ''));
+}
+
+function shouldDefaultProtagonistOutfit({ framing = 'auto', pos = '', act = '', scene = '' } = {}) {
+    if (framing === 'lower_body') return false;
+    if (framing === 'face_closeup') return false;
+    if (isPartialProtagonistShot(pos, act)) return false;
+    if (NUDE_SCENE_RE.test(`${scene || ''} ${pos || ''} ${act || ''}`)) return false;
+    return true;
+}
 
 function detectHairAnchor(text) {
     const s = String(text || '').toLowerCase();
@@ -1198,16 +1248,25 @@ export function assembleStructuredScenePrompt(item, {
         if (!visual) {
             if (sub.name) visual = 'a background figure';
         }
+        const subPosition = cleanEn(sub.position);
+        const subAction = sanitizeStorySceneText(cleanEn(expandAtKeywords(String(sub.action || ''), entries, { enabled: true }).text), { indoor: isIndoorScene, allowRain: allowRainScene });
         let outfit = cleanEn(expandAtKeywords(String(sub.outfit || ''), entries, { enabled: true }).text);
-        if (!outfit && isUnlistedProtagonist) outfit = PROTAGONIST_DEFAULT_OUTFIT;
+        if (!outfit && isUnlistedProtagonist && shouldDefaultProtagonistOutfit({
+            framing: effFraming,
+            pos: subPosition,
+            act: subAction,
+            scene: `${rawEnvironment} ${camera} ${contextText || ''}`,
+        })) {
+            outfit = PROTAGONIST_DEFAULT_OUTFIT;
+        }
         outfit = outfit.replace(/^(?:wearing|dressed in|clad in)\s+/i, '').trim();
         subjects.push({
             name: String(sub.name || char?.name || '').trim(),
             role,
-            position: cleanEn(sub.position),
+            position: subPosition,
             visual,
             outfit,
-            action: sanitizeStorySceneText(cleanEn(expandAtKeywords(String(sub.action || ''), entries, { enabled: true }).text), { indoor: isIndoorScene, allowRain: allowRainScene }),
+            action: subAction,
         });
     }
     let prompt = '';
